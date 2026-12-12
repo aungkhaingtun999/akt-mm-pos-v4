@@ -1,0 +1,1379 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Barcode,
+  Bookmark,
+  Check,
+  CreditCard,
+  MessageSquare,
+  Minus,
+  Package,
+  Plus,
+  Search,
+  ShoppingBag,
+  Trash2,
+  UtensilsCrossed,
+  X,
+} from 'lucide-react';
+import type {
+  CartItem,
+  Customer,
+  HeldTicket,
+  Order,
+  PaymentMethod,
+  Product,
+  ProductVariant,
+  RestaurantTable,
+  SelectedModifier,
+  ShiftSession,
+  Tenant,
+} from '../types/pos';
+import type { CopyDict } from '../lib/i18n';
+import { formatMmk, formatTimeShort } from '../lib/format';
+
+interface PosTerminalProps {
+  tenant: Tenant;
+  products: Product[];
+  tables: RestaurantTable[];
+  customers: Customer[];
+  heldTickets: HeldTicket[];
+  activeShift: ShiftSession | undefined;
+  copy: CopyDict;
+  canApplyDiscount: boolean;
+  maintenanceReadOnly: boolean;
+  onCompleteOrder: (payload: {
+    tenantId: string;
+    customerId?: string;
+    customerName: string;
+    customerPhone?: string;
+    tableId?: string;
+    serviceType?: 'dine_in' | 'takeaway';
+    paymentMethod: PaymentMethod;
+    cashTenderedMmk?: number;
+    splitCashMmk?: number;
+    splitDigitalMmk?: number;
+    upfrontPaidMmk?: number;
+    discountMmk: number;
+    items: Array<{
+      productId: string;
+      variantId: string;
+      quantity: number;
+      modifiers: SelectedModifier[];
+      note?: string;
+    }>;
+  }) => Promise<Order>;
+  onHoldTicket: (payload: {
+    tenantId: string;
+    label: string;
+    customerName: string;
+    customerPhone?: string;
+    tableId?: string;
+    serviceType?: 'dine_in' | 'takeaway';
+    discountMmk: number;
+    items: CartItem[];
+  }) => Promise<void>;
+  onDeleteHeldTicket: (ticketId: string) => Promise<void>;
+  onUpdateTableStatus: (tableId: string, status: 'available' | 'occupied' | 'billing') => Promise<void>;
+  onGoToSuperAdmin: () => void;
+  onShowReceipt: (order: Order) => void;
+}
+
+export const PosTerminal: React.FC<PosTerminalProps> = ({
+  tenant,
+  products,
+  tables,
+  customers,
+  heldTickets,
+  activeShift,
+  copy,
+  canApplyDiscount,
+  maintenanceReadOnly,
+  onCompleteOrder,
+  onHoldTicket,
+  onDeleteHeldTicket,
+  onUpdateTableStatus,
+  onGoToSuperAdmin,
+  onShowReceipt,
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [discountInput, setDiscountInput] = useState<string>('0');
+  const [cashTenderedInput, setCashTenderedInput] = useState<string>('');
+  const [splitCashInput, setSplitCashInput] = useState<string>('');
+  const [creditUpfrontInput, setCreditUpfrontInput] = useState<string>('');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
+  const [customerName, setCustomerName] = useState<string>('');
+  const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [selectedTableId, setSelectedTableId] = useState<string>('');
+  const [serviceType, setServiceType] = useState<'dine_in' | 'takeaway'>('dine_in');
+  const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
+  const [showHeldModal, setShowHeldModal] = useState(false);
+
+  // Mode-specific modals
+  const [fashionModalProduct, setFashionModalProduct] = useState<Product | null>(null);
+  const [selectedSize, setSelectedSize] = useState<string>('');
+  const [selectedColor, setSelectedColor] = useState<string>('');
+  const [restaurantModalProduct, setRestaurantModalProduct] = useState<Product | null>(null);
+  const [selectedVariantId, setSelectedVariantId] = useState<string>('');
+  const [selectedModifiers, setSelectedModifiers] = useState<Record<string, SelectedModifier[]>>({});
+
+  const [submitting, setSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+
+  const isSuspended = tenant.status === 'suspended' || maintenanceReadOnly;
+
+  const categories = useMemo(() => {
+    const cats = Array.from(new Set(products.map((p) => p.category)));
+    return ['ALL', ...cats];
+  }, [products]);
+
+  const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return products.filter((p) => {
+      const catMatch = selectedCategory === 'ALL' || p.category === selectedCategory;
+      if (!catMatch) return false;
+      if (!q) return true;
+      return (
+        p.title.toLowerCase().includes(q) ||
+        p.variants.some((v) => v.sku.toLowerCase().includes(q) || v.barcode.toLowerCase().includes(q))
+      );
+    });
+  }, [products, selectedCategory, searchQuery]);
+
+  const addVariantToCart = (product: Product, variant: ProductVariant, modifiers: SelectedModifier[] = []) => {
+    if (isSuspended) {
+      setFeedback({ type: 'error', message: copy.suspendedBannerTitle });
+      return;
+    }
+    if (variant.inventoryQty <= 0) {
+      setFeedback({ type: 'error', message: `${product.title} (${variant.title}) is out of stock.` });
+      return;
+    }
+
+    const modKey = modifiers.map((m) => `${m.groupName}:${m.optionLabel}`).sort().join('|');
+    const cartKey = `${variant.id}__${modKey}`;
+    const modExtra = modifiers.reduce((sum, m) => sum + m.extraMmk, 0);
+    const unitPriceMmk = variant.priceMmk + modExtra;
+
+    setCart((prev) => {
+      const existing = prev.find((item) => item.cartKey === cartKey);
+      if (existing) {
+        if (existing.quantity + 1 > variant.inventoryQty) {
+          setFeedback({ type: 'error', message: `Only ${variant.inventoryQty} left in stock for ${variant.sku}.` });
+          return prev;
+        }
+        return prev.map((item) =>
+          item.cartKey === cartKey ? { ...item, quantity: item.quantity + 1 } : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          cartKey,
+          productId: product.id,
+          variantId: variant.id,
+          title: product.title,
+          variantTitle: variant.title,
+          sku: variant.sku,
+          unitPriceMmk,
+          quantity: 1,
+          modifiers,
+        },
+      ];
+    });
+    setFeedback(null);
+  };
+
+  const handleProductCardClick = (product: Product) => {
+    if (tenant.businessMode === 'fashion' && product.variants.length > 1) {
+      const firstAvail = product.variants.find((v) => v.inventoryQty > 0) || product.variants[0];
+      setSelectedSize(firstAvail.options.Size || '');
+      setSelectedColor(firstAvail.options.Color || '');
+      setFashionModalProduct(product);
+      return;
+    }
+
+    if (tenant.businessMode === 'restaurant' && (product.modifiers?.length || product.variants.length > 1)) {
+      setSelectedVariantId(product.variants[0].id);
+      const initialMods: Record<string, SelectedModifier[]> = {};
+      product.modifiers?.forEach((group) => {
+        if (group.required && group.options.length > 0) {
+          initialMods[group.id] = [
+            {
+              groupName: group.name,
+              optionLabel: group.options[0].label,
+              extraMmk: group.options[0].extraMmk,
+            },
+          ];
+        }
+      });
+      setSelectedModifiers(initialMods);
+      setRestaurantModalProduct(product);
+      return;
+    }
+
+    const defaultVariant = product.variants[0];
+    if (defaultVariant) {
+      addVariantToCart(product, defaultVariant);
+    }
+  };
+
+  const handleBarcodeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = barcodeInput.trim().toLowerCase();
+    if (!code) return;
+    for (const product of products) {
+      const matched = product.variants.find(
+        (v) => v.barcode.toLowerCase() === code || v.sku.toLowerCase() === code
+      );
+      if (matched) {
+        addVariantToCart(product, matched);
+        setBarcodeInput('');
+        return;
+      }
+    }
+    setFeedback({ type: 'error', message: `No SKU or barcode matched "${barcodeInput.trim()}".` });
+  };
+
+  const updateCartQty = (cartKey: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((item) => {
+          if (item.cartKey !== cartKey) return item;
+          const prod = products.find((p) => p.id === item.productId);
+          const variant = prod?.variants.find((v) => v.id === item.variantId);
+          const nextQty = item.quantity + delta;
+          if (nextQty <= 0) return null;
+          if (variant && nextQty > variant.inventoryQty) {
+            setFeedback({ type: 'error', message: `Max stock reached (${variant.inventoryQty}).` });
+            return item;
+          }
+          return { ...item, quantity: nextQty };
+        })
+        .filter((item): item is CartItem => item !== null)
+    );
+  };
+
+  const subtotalMmk = useMemo(
+    () => cart.reduce((sum, item) => sum + item.unitPriceMmk * item.quantity, 0),
+    [cart]
+  );
+  const exemptSubtotalMmk = useMemo(
+    () =>
+      cart.reduce((sum, item) => {
+        const prod = products.find((p) => p.id === item.productId);
+        return prod?.taxExempt ? sum + item.unitPriceMmk * item.quantity : sum;
+      }, 0),
+    [cart, products]
+  );
+  const discountMmk = Math.min(subtotalMmk, Math.max(0, Number(discountInput) || 0));
+  const netAfterDiscount = Math.max(0, subtotalMmk - discountMmk);
+  const taxable = Math.max(0, netAfterDiscount - exemptSubtotalMmk);
+  const taxMmk = Math.round((taxable * tenant.taxRatePercent) / 100);
+  const totalMmk = netAfterDiscount + taxMmk;
+
+  const cashTenderedMmk = Number(cashTenderedInput) > 0 ? Number(cashTenderedInput) : totalMmk;
+  const changeDueMmk = Math.max(0, cashTenderedMmk - totalMmk);
+
+  const selectedCustomer = useMemo(
+    () =>
+      customers.find(
+        (c) =>
+          (selectedCustomerId && c.id === selectedCustomerId) ||
+          (customerPhone.trim() && c.phone === customerPhone.trim())
+      ),
+    [customers, selectedCustomerId, customerPhone]
+  );
+
+  const upfrontPaidMmk =
+    paymentMethod === 'credit'
+      ? Math.min(totalMmk, Math.max(0, Math.round(Number(creditUpfrontInput) || 0)))
+      : 0;
+  const creditAddedMmk = paymentMethod === 'credit' ? Math.max(0, totalMmk - upfrontPaidMmk) : 0;
+  const creditCustomerValid =
+    paymentMethod !== 'credit' ||
+    Boolean(selectedCustomer) ||
+    (Boolean(customerName.trim()) && Boolean(customerPhone.trim()));
+  const creditLimitExceeded =
+    paymentMethod === 'credit' &&
+    Boolean(selectedCustomer?.creditLimitMmk) &&
+    (selectedCustomer?.creditLimitMmk || 0) > 0 &&
+    (selectedCustomer?.creditBalanceMmk || 0) + creditAddedMmk > (selectedCustomer?.creditLimitMmk || 0);
+
+  const handleCheckout = async () => {
+    if (cart.length === 0 || isSuspended) return;
+    if (paymentMethod === 'credit' && !creditCustomerValid) {
+      setFeedback({
+        type: 'error',
+        message: 'Credit checkout requires selecting a customer or entering both Name & Phone.',
+      });
+      return;
+    }
+    if (creditLimitExceeded && selectedCustomer) {
+      setFeedback({
+        type: 'error',
+        message: `Credit limit (${formatMmk(selectedCustomer.creditLimitMmk || 0)}) exceeded for ${selectedCustomer.name}.`,
+      });
+      return;
+    }
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      const order = await onCompleteOrder({
+        tenantId: tenant.id,
+        customerId: selectedCustomerId || undefined,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim() || undefined,
+        tableId: tenant.businessMode === 'restaurant' && serviceType === 'dine_in' ? selectedTableId || undefined : undefined,
+        serviceType: tenant.businessMode === 'restaurant' ? serviceType : undefined,
+        paymentMethod,
+        cashTenderedMmk: paymentMethod === 'cash' ? cashTenderedMmk : undefined,
+        splitCashMmk: paymentMethod === 'split' ? Number(splitCashInput) || Math.round(totalMmk / 2) : undefined,
+        splitDigitalMmk:
+          paymentMethod === 'split'
+            ? Math.max(0, totalMmk - (Number(splitCashInput) || Math.round(totalMmk / 2)))
+            : undefined,
+        upfrontPaidMmk: paymentMethod === 'credit' ? upfrontPaidMmk : undefined,
+        discountMmk,
+        items: cart.map((item) => ({
+          productId: item.productId,
+          variantId: item.variantId,
+          quantity: item.quantity,
+          modifiers: item.modifiers,
+          note: item.note,
+        })),
+      });
+
+      setCart([]);
+      setDiscountInput('0');
+      setCashTenderedInput('');
+      setSplitCashInput('');
+      setCreditUpfrontInput('');
+      setSelectedCustomerId('');
+      setCustomerName('');
+      setCustomerPhone('');
+      setFeedback({ type: 'success', message: `Order ${order.displayId} completed.` });
+      onShowReceipt(order);
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to complete order.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleParkTicket = async () => {
+    if (cart.length === 0 || isSuspended) return;
+    setSubmitting(true);
+    try {
+      const tblLabel = tables.find((t) => t.id === selectedTableId)?.label;
+      const label = tblLabel || customerName.trim() || `${cart.length} items (${formatMmk(totalMmk)})`;
+      await onHoldTicket({
+        tenantId: tenant.id,
+        label,
+        customerName: customerName.trim() || 'Walk-in Customer',
+        customerPhone: customerPhone.trim() || undefined,
+        tableId: selectedTableId || undefined,
+        serviceType: tenant.businessMode === 'restaurant' ? serviceType : undefined,
+        discountMmk,
+        items: cart,
+      });
+      setCart([]);
+      setDiscountInput('0');
+      setSelectedCustomerId('');
+      setCustomerName('');
+      setCustomerPhone('');
+      setFeedback({ type: 'success', message: `Parked "${label}" to Held Bills.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to park ticket.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Fashion Variant Matrix helpers
+  const fashionSizes = useMemo(() => {
+    if (!fashionModalProduct) return [];
+    return Array.from(new Set(fashionModalProduct.variants.map((v) => v.options.Size).filter(Boolean)));
+  }, [fashionModalProduct]);
+
+  const fashionColors = useMemo(() => {
+    if (!fashionModalProduct) return [];
+    return Array.from(new Set(fashionModalProduct.variants.map((v) => v.options.Color).filter(Boolean)));
+  }, [fashionModalProduct]);
+
+  const matchedFashionVariant = useMemo(() => {
+    if (!fashionModalProduct) return undefined;
+    return fashionModalProduct.variants.find(
+      (v) =>
+        (!selectedSize || v.options.Size === selectedSize) &&
+        (!selectedColor || v.options.Color === selectedColor)
+    );
+  }, [fashionModalProduct, selectedSize, selectedColor]);
+
+  return (
+    <div className="space-y-4">
+      {isSuspended && (
+        <div className="flex flex-col gap-3 rounded-xl border border-red-200 bg-red-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+            <div>
+              <h3 className="text-sm font-semibold text-red-900">{copy.suspendedBannerTitle}</h3>
+              <p className="mt-0.5 text-xs text-red-700">{copy.suspendedBannerBody}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onGoToSuperAdmin}
+            className="rounded-lg bg-red-600 px-4 py-2 text-xs font-medium text-white hover:bg-red-700 whitespace-nowrap shrink-0"
+          >
+            {copy.goToSuperAdmin}
+          </button>
+        </div>
+      )}
+
+      {!activeShift && !isSuspended && (
+        <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+          <span>No cash drawer shift is currently open for {tenant.name}. Sales still record, or open a shift from the top bar to track drawer variance.</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+        {/* Left Catalog Workspace */}
+        <div className="space-y-4 lg:col-span-8">
+          {/* Mode-Specific Top Strip */}
+          {tenant.businessMode === 'retail' && (
+            <form
+              onSubmit={handleBarcodeSubmit}
+              className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:flex-row sm:items-center"
+            >
+              <div className="relative flex-1">
+                <Barcode className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={barcodeInput}
+                  onChange={(e) => setBarcodeInput(e.target.value)}
+                  placeholder={copy.barcodePlaceholder}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto">
+                <span className="text-[11px] text-slate-500 whitespace-nowrap">Quick scan:</span>
+                {products.slice(0, 3).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => p.variants[0] && addVariantToCart(p, p.variants[0])}
+                    className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                  >
+                    {p.variants[0]?.barcode}
+                  </button>
+                ))}
+              </div>
+            </form>
+          )}
+
+          {tenant.businessMode === 'restaurant' && (
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                  <UtensilsCrossed className="h-4 w-4 text-slate-600" />
+                  <span>Floor &amp; Table Selector</span>
+                </div>
+                <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+                  <button
+                    type="button"
+                    onClick={() => setServiceType('dine_in')}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                      serviceType === 'dine_in' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                    }`}
+                  >
+                    Dine-In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setServiceType('takeaway');
+                      setSelectedTableId('');
+                    }}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                      serviceType === 'takeaway' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                    }`}
+                  >
+                    {copy.takeaway}
+                  </button>
+                </div>
+              </div>
+
+              {serviceType === 'dine_in' && (
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+                  {tables.map((tbl) => {
+                    const isSelected = selectedTableId === tbl.id;
+                    const statusText =
+                      tbl.status === 'available'
+                        ? 'Free'
+                        : tbl.status === 'occupied'
+                        ? 'Occupied'
+                        : 'Billing';
+                    return (
+                      <button
+                        key={tbl.id}
+                        type="button"
+                        onClick={() => setSelectedTableId(isSelected ? '' : tbl.id)}
+                        onDoubleClick={() =>
+                          onUpdateTableStatus(
+                            tbl.id,
+                            tbl.status === 'available' ? 'occupied' : 'available'
+                          )
+                        }
+                        className={`rounded-lg border p-2 text-left transition-colors ${
+                          isSelected
+                            ? 'border-blue-600 bg-blue-50 text-blue-950'
+                            : 'border-slate-200 bg-slate-50 hover:bg-white'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold text-slate-900 whitespace-nowrap">{tbl.label}</div>
+                        <div className="mt-0.5 flex items-center justify-between text-[11px]">
+                          <span className="text-slate-500">{tbl.seats}p</span>
+                          <span
+                            className={
+                              tbl.status === 'available'
+                                ? 'text-emerald-700'
+                                : tbl.status === 'occupied'
+                                ? 'text-amber-700'
+                                : 'text-blue-700'
+                            }
+                          >
+                            {statusText}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Search & Category Filter */}
+          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={copy.searchProducts}
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1">
+              {categories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    selectedCategory === cat
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {cat === 'ALL' ? copy.allCategories : cat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Product Grid */}
+          {filteredProducts.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
+              <Package className="mx-auto h-8 w-8 text-slate-300" />
+              <p className="mt-2 text-sm font-medium text-slate-700">No matching products found</p>
+              <p className="mt-1 text-xs text-slate-500">Clear your search filter or add items in Catalog &amp; Stock.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+              {filteredProducts.map((product) => {
+                const totalStock = product.variants.reduce((sum, v) => sum + v.inventoryQty, 0);
+                const lowestPrice = Math.min(...product.variants.map((v) => v.priceMmk));
+                const isLowStock = product.variants.some(
+                  (v) => v.inventoryQty > 0 && v.inventoryQty <= v.lowStockThreshold
+                );
+                const isOut = totalStock <= 0;
+
+                return (
+                  <button
+                    key={product.id}
+                    type="button"
+                    disabled={isSuspended || isOut}
+                    onClick={() => handleProductCardClick(product)}
+                    className={`group flex flex-col overflow-hidden rounded-xl border bg-white text-left transition-colors ${
+                      isSuspended || isOut
+                        ? 'cursor-not-allowed border-slate-200 opacity-60'
+                        : 'border-slate-200 hover:border-blue-600'
+                    }`}
+                  >
+                    <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100">
+                      {product.thumbnailUrl ? (
+                        <img
+                          src={product.thumbnailUrl}
+                          alt={product.title}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full flex-col justify-between bg-slate-100 p-4">
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {product.variants[0]?.sku}
+                          </span>
+                          <div className="text-sm font-semibold text-slate-700">{product.category}</div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-1 flex-col justify-between p-3.5">
+                      <div>
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                          <span>{product.category}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono">{product.variants.length} var</span>
+                          {product.expiryDate && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>Exp {product.expiryDate.slice(0, 7)}</span>
+                            </>
+                          )}
+                        </div>
+                        <h3 className="mt-1 line-clamp-2 text-sm font-semibold text-slate-900">
+                          {product.title}
+                        </h3>
+                      </div>
+
+                      <div className="mt-3 flex items-baseline justify-between border-t border-slate-100 pt-2.5">
+                        <span className="font-mono text-sm font-semibold tabular-nums text-slate-900">
+                          {formatMmk(lowestPrice)}
+                        </span>
+                        <span
+                          className={`font-mono text-[11px] tabular-nums ${
+                            isOut
+                              ? 'font-medium text-red-600'
+                              : isLowStock
+                              ? 'font-medium text-amber-700'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {isOut ? 'Out of stock' : `${totalStock} in stock`}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Right Checkout Cart Panel */}
+        <div className="rounded-xl border border-slate-200 bg-white lg:sticky lg:top-6 lg:col-span-4">
+          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">{copy.cartTitle}</h2>
+              <p className="text-[11px] text-slate-500">
+                {tenant.name} · {copy.modeLabels[tenant.businessMode]}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {heldTickets.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowHeldModal(true)}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                >
+                  <Bookmark className="h-3 w-3" />
+                  <span>
+                    {copy.heldBills} ({heldTickets.length})
+                  </span>
+                </button>
+              )}
+              {cart.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCart([])}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-red-600"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Clear</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="p-4 space-y-4">
+            {/* Customer Loyalty Quick-Pick & Manual Entry */}
+            <div className="space-y-2">
+              {customers.length > 0 && (
+                <select
+                  value={selectedCustomerId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedCustomerId(id);
+                    const found = customers.find((c) => c.id === id);
+                    if (found) {
+                      setCustomerName(found.name);
+                      setCustomerPhone(found.phone);
+                    } else {
+                      setCustomerName('');
+                      setCustomerPhone('');
+                    }
+                  }}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 focus:border-blue-600 focus:bg-white focus:outline-none"
+                >
+                  <option value="">{copy.selectCustomer}</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} · {c.phone} ({c.loyaltyPoints} pts)
+                    </option>
+                  ))}
+                </select>
+              )}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder={copy.customerName}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={customerPhone}
+                  onChange={(e) => setCustomerPhone(e.target.value)}
+                  placeholder={copy.customerPhone}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {tenant.businessMode === 'restaurant' && serviceType === 'dine_in' && (
+              <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                <span className="text-slate-600">Assigned Table</span>
+                <span className="font-semibold text-slate-900">
+                  {tables.find((t) => t.id === selectedTableId)?.label || 'Not selected (Select above)'}
+                </span>
+              </div>
+            )}
+
+            {/* Cart Items */}
+            {cart.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-4 py-8 text-center">
+                <ShoppingBag className="mx-auto h-6 w-6 text-slate-300" />
+                <p className="mt-2 text-xs text-slate-500">{copy.emptyCart}</p>
+              </div>
+            ) : (
+              <div className="max-h-[260px] divide-y divide-slate-100 overflow-y-auto pr-1">
+                {cart.map((item) => (
+                  <div key={item.cartKey} className="py-2.5 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-semibold text-slate-900">{item.title}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {item.variantTitle} · <span className="font-mono">{formatMmk(item.unitPriceMmk)}</span>
+                        </div>
+                        {item.modifiers.length > 0 && (
+                          <div className="mt-0.5 text-[10px] text-slate-500">
+                            {item.modifiers.map((m) => m.optionLabel).join(' · ')}
+                          </div>
+                        )}
+                        {item.note && (
+                          <div className="mt-0.5 text-[10px] text-blue-700">Note: {item.note}</div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingNoteKey((prev) => (prev === item.cartKey ? null : item.cartKey))
+                          }
+                          className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 text-slate-500 hover:bg-slate-100"
+                          title={copy.addItemNote}
+                          aria-label="Add item note"
+                        >
+                          <MessageSquare className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateCartQty(item.cartKey, -1)}
+                          className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100"
+                          aria-label="Decrease quantity"
+                        >
+                          <Minus className="h-3 w-3" />
+                        </button>
+                        <span className="w-6 text-center font-mono text-xs font-semibold tabular-nums">
+                          {item.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateCartQty(item.cartKey, 1)}
+                          className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100"
+                          aria-label="Increase quantity"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {editingNoteKey === item.cartKey && (
+                      <input
+                        type="text"
+                        value={item.note || ''}
+                        onChange={(e) =>
+                          setCart((prev) =>
+                            prev.map((c) =>
+                              c.cartKey === item.cartKey ? { ...c, note: e.target.value } : c
+                            )
+                          )
+                        }
+                        placeholder="Kitchen / gift note (e.g. No ice, extra bag)..."
+                        className="w-full rounded border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Totals Breakdown */}
+            <div className="space-y-2 border-t border-slate-200 pt-3 text-xs">
+              <div className="flex justify-between text-slate-600">
+                <span>{copy.subtotal}</span>
+                <span className="font-mono tabular-nums">{formatMmk(subtotalMmk)}</span>
+              </div>
+              <div className="flex items-center justify-between text-slate-600">
+                <span>{copy.discount} (Ks)</span>
+                <input
+                  type="number"
+                  min={0}
+                  disabled={!canApplyDiscount}
+                  title={canApplyDiscount ? undefined : 'Discount permission disabled for your role'}
+                  value={canApplyDiscount ? discountInput : '0'}
+                  onChange={(e) => setDiscountInput(e.target.value)}
+                  className="w-24 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-right font-mono text-xs tabular-nums text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                />
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>
+                  {copy.tax} ({tenant.taxRatePercent}%)
+                </span>
+                <span className="font-mono tabular-nums">{formatMmk(taxMmk)}</span>
+              </div>
+              <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-bold text-slate-900">
+                <span>{copy.total}</span>
+                <span className="font-mono tabular-nums">{formatMmk(totalMmk)}</span>
+              </div>
+            </div>
+
+            {/* Payment Method */}
+            <div className="space-y-2.5 border-t border-slate-200 pt-3">
+              <div className="grid grid-cols-6 gap-1 rounded-lg bg-slate-100 p-1">
+                {(['cash', 'kbzpay', 'wavepay', 'card', 'split', 'credit'] as PaymentMethod[]).map((method) => (
+                  <button
+                    key={method}
+                    type="button"
+                    onClick={() => setPaymentMethod(method)}
+                    className={`rounded-md py-1.5 text-[11px] font-medium uppercase transition-colors ${
+                      paymentMethod === method
+                        ? method === 'credit'
+                          ? 'bg-amber-600 text-white shadow-sm'
+                          : 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {method === 'kbzpay' ? 'KBZ' : method === 'wavepay' ? 'Wave' : method}
+                  </button>
+                ))}
+              </div>
+
+              {paymentMethod === 'cash' && totalMmk > 0 && (
+                <div className="space-y-2 rounded-lg bg-slate-50 p-3">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-600">{copy.cashTendered}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={cashTenderedInput}
+                      onChange={(e) => setCashTenderedInput(e.target.value)}
+                      placeholder={String(totalMmk)}
+                      className="w-28 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-right font-mono text-xs tabular-nums text-slate-900 focus:border-blue-600 focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[totalMmk, 5000, 10000, 20000, 50000].map((amt, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setCashTenderedInput(String(amt))}
+                        className="rounded border border-slate-200 bg-white px-2 py-1 font-mono text-[11px] tabular-nums text-slate-700 hover:bg-slate-100"
+                      >
+                        {idx === 0 ? 'Exact' : formatMmk(amt)}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex justify-between text-xs font-semibold text-slate-900">
+                    <span>{copy.changeDue}</span>
+                    <span className="font-mono tabular-nums text-emerald-700">
+                      {formatMmk(changeDueMmk)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {paymentMethod === 'split' && totalMmk > 0 && (
+                <div className="space-y-2 rounded-lg bg-slate-50 p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600">Cash Portion</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={totalMmk}
+                      value={splitCashInput}
+                      onChange={(e) => setSplitCashInput(e.target.value)}
+                      placeholder={String(Math.round(totalMmk / 2))}
+                      className="w-28 rounded-md border border-slate-200 bg-white px-2 py-1 text-right font-mono tabular-nums"
+                    />
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Digital (KBZ/Wave)</span>
+                    <span className="font-mono tabular-nums">
+                      {formatMmk(
+                        Math.max(0, totalMmk - (Number(splitCashInput) || Math.round(totalMmk / 2)))
+                      )}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {paymentMethod === 'credit' && (
+                <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs">
+                  <div className="flex items-center justify-between font-semibold text-amber-900">
+                    <span>{copy.creditPaymentLabel}</span>
+                    <span className="font-mono tabular-nums">+{formatMmk(creditAddedMmk)}</span>
+                  </div>
+                  {!creditCustomerValid && (
+                    <div className="text-[11px] text-red-700">
+                      Select a saved customer above or enter Name + Phone to record credit.
+                    </div>
+                  )}
+                  {selectedCustomer && (
+                    <div className="flex justify-between text-[11px] text-slate-700">
+                      <span>Current Debt ({selectedCustomer.name})</span>
+                      <span className="font-mono tabular-nums font-semibold">
+                        {formatMmk(selectedCustomer.creditBalanceMmk)}
+                        {selectedCustomer.creditLimitMmk ? ` / ${formatMmk(selectedCustomer.creditLimitMmk)}` : ''}
+                      </span>
+                    </div>
+                  )}
+                  {creditLimitExceeded && (
+                    <div className="text-[11px] font-semibold text-red-700">
+                      Credit limit exceeded! Collect a larger upfront deposit or raise customer credit limit.
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-slate-700">Upfront Cash Paid (Ks)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={totalMmk}
+                      value={creditUpfrontInput}
+                      onChange={(e) => setCreditUpfrontInput(e.target.value)}
+                      placeholder="0"
+                      className="w-28 rounded-md border border-slate-200 bg-white px-2 py-1 text-right font-mono tabular-nums text-slate-900"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {feedback && (
+              <div
+                className={`rounded-lg px-3 py-2 text-xs ${
+                  feedback.type === 'error'
+                    ? 'border border-red-200 bg-red-50 text-red-800'
+                    : 'border border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                {feedback.message}
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={cart.length === 0 || isSuspended || submitting}
+                onClick={handleParkTicket}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+              >
+                <Bookmark className="h-3.5 w-3.5" />
+                <span>{copy.holdBill}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={cart.length === 0 || isSuspended || submitting || !creditCustomerValid || creditLimitExceeded}
+                onClick={handleCheckout}
+                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap"
+              >
+                <CreditCard className="h-4 w-4" />
+                <span>
+                  {submitting
+                    ? 'Processing...'
+                    : tenant.businessMode === 'restaurant'
+                    ? copy.sendToKitchenBtn
+                    : copy.checkoutBtn}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Fashion Variant Matrix Modal */}
+      {fashionModalProduct && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">{fashionModalProduct.title}</h3>
+                <p className="mt-0.5 text-xs text-slate-500">Select Size &amp; Color variant</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFashionModalProduct(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              {fashionSizes.length > 0 && (
+                <div>
+                  <div className="mb-1.5 text-xs font-medium text-slate-700">Size</div>
+                  <div className="flex flex-wrap gap-2">
+                    {fashionSizes.map((size) => (
+                      <button
+                        key={size}
+                        type="button"
+                        onClick={() => setSelectedSize(size)}
+                        className={`rounded-lg border px-3.5 py-2 text-xs font-semibold ${
+                          selectedSize === size
+                            ? 'border-blue-700 bg-blue-50 text-blue-900'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {size}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {fashionColors.length > 0 && (
+                <div>
+                  <div className="mb-1.5 text-xs font-medium text-slate-700">Color</div>
+                  <div className="flex flex-wrap gap-2">
+                    {fashionColors.map((color) => (
+                      <button
+                        key={color}
+                        type="button"
+                        onClick={() => setSelectedColor(color)}
+                        className={`rounded-lg border px-3.5 py-2 text-xs font-semibold ${
+                          selectedColor === color
+                            ? 'border-blue-700 bg-blue-50 text-blue-900'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {color}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                {matchedFashionVariant ? (
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-mono text-slate-700">{matchedFashionVariant.sku}</div>
+                      <div
+                        className={
+                          matchedFashionVariant.inventoryQty > 0 ? 'text-emerald-700' : 'text-red-600'
+                        }
+                      >
+                        {matchedFashionVariant.inventoryQty > 0
+                          ? `${matchedFashionVariant.inventoryQty} available`
+                          : 'Out of stock'}
+                      </div>
+                    </div>
+                    <div className="font-mono text-sm font-bold text-slate-900">
+                      {formatMmk(matchedFashionVariant.priceMmk)}
+                    </div>
+                  </div>
+                ) : (
+                  <span className="text-slate-500">This Size/Color combination is not stocked.</span>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setFashionModalProduct(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!matchedFashionVariant || matchedFashionVariant.inventoryQty <= 0}
+                onClick={() => {
+                  if (matchedFashionVariant) {
+                    addVariantToCart(fashionModalProduct, matchedFashionVariant);
+                    setFashionModalProduct(null);
+                  }
+                }}
+                className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:bg-slate-300"
+              >
+                Add to Ticket
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Restaurant Modifier Modal */}
+      {restaurantModalProduct && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">{restaurantModalProduct.title}</h3>
+                <p className="mt-0.5 text-xs text-slate-500">Choose serving &amp; kitchen modifiers</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRestaurantModalProduct(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              {restaurantModalProduct.variants.length > 1 && (
+                <div>
+                  <div className="mb-1.5 text-xs font-medium text-slate-700">Portion / Serving</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {restaurantModalProduct.variants.map((v) => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setSelectedVariantId(v.id)}
+                        className={`rounded-lg border p-2.5 text-left text-xs ${
+                          selectedVariantId === v.id
+                            ? 'border-blue-700 bg-blue-50 text-blue-950'
+                            : 'border-slate-200 bg-white text-slate-700'
+                        }`}
+                      >
+                        <div className="font-semibold">{v.title}</div>
+                        <div className="mt-0.5 font-mono text-[11px] text-slate-600">
+                          {formatMmk(v.priceMmk)}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {restaurantModalProduct.modifiers?.map((group) => (
+                <div key={group.id}>
+                  <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-700">
+                    <span>{group.name}</span>
+                    <span className="text-[11px] text-slate-400">
+                      {group.required ? 'Required' : 'Optional'}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {group.options.map((opt) => {
+                      const current = selectedModifiers[group.id] || [];
+                      const isPicked = current.some((m) => m.optionLabel === opt.label);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedModifiers((prev) => {
+                              if (group.required) {
+                                return {
+                                  ...prev,
+                                  [group.id]: [
+                                    { groupName: group.name, optionLabel: opt.label, extraMmk: opt.extraMmk },
+                                  ],
+                                };
+                              }
+                              const list = prev[group.id] || [];
+                              const exists = list.some((m) => m.optionLabel === opt.label);
+                              return {
+                                ...prev,
+                                [group.id]: exists
+                                  ? list.filter((m) => m.optionLabel !== opt.label)
+                                  : [
+                                      ...list,
+                                      { groupName: group.name, optionLabel: opt.label, extraMmk: opt.extraMmk },
+                                    ],
+                              };
+                            });
+                          }}
+                          className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-xs ${
+                            isPicked
+                              ? 'border-blue-700 bg-blue-50 text-blue-950'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <Check className={`h-3.5 w-3.5 ${isPicked ? 'opacity-100' : 'opacity-0'}`} />
+                            <span>{opt.label}</span>
+                          </span>
+                          <span className="font-mono text-[11px] tabular-nums text-slate-600">
+                            {opt.extraMmk > 0 ? `+${formatMmk(opt.extraMmk)}` : 'Included'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRestaurantModalProduct(null)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosenVariant =
+                    restaurantModalProduct.variants.find((v) => v.id === selectedVariantId) ||
+                    restaurantModalProduct.variants[0];
+                  if (chosenVariant) {
+                    const flatMods = Object.values(selectedModifiers).flat();
+                    addVariantToCart(restaurantModalProduct, chosenVariant, flatMods);
+                  }
+                  setRestaurantModalProduct(null);
+                }}
+                className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+              >
+                Add to Order
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Held / Parked Tickets Recall Modal */}
+      {showHeldModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="text-sm font-semibold text-slate-900">
+                {copy.heldBills} ({heldTickets.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowHeldModal(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 max-h-[360px] divide-y divide-slate-100 overflow-y-auto text-xs">
+              {heldTickets.length === 0 ? (
+                <div className="py-8 text-center text-slate-500">No held tickets remaining.</div>
+              ) : (
+                heldTickets.map((ticket) => {
+                  const sum = ticket.items.reduce(
+                    (acc, i) => acc + i.unitPriceMmk * i.quantity,
+                    0
+                  );
+                  return (
+                    <div key={ticket.id} className="flex items-center justify-between gap-3 py-3">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-900 truncate">{ticket.label}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {ticket.items.length} items · {formatMmk(sum)} · {formatTimeShort(ticket.createdAt)}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setCart(ticket.items);
+                            setCustomerName(ticket.customerName);
+                            setCustomerPhone(ticket.customerPhone || '');
+                            setDiscountInput(String(ticket.discountMmk || 0));
+                            if (ticket.tableId) setSelectedTableId(ticket.tableId);
+                            if (ticket.serviceType) setServiceType(ticket.serviceType);
+                            await onDeleteHeldTicket(ticket.id);
+                            setShowHeldModal(false);
+                          }}
+                          className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800"
+                        >
+                          {copy.recallBill}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteHeldTicket(ticket.id)}
+                          className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:text-red-600"
+                          aria-label="Discard held ticket"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

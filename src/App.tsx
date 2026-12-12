@@ -1,0 +1,1600 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BarChart3,
+  Boxes,
+  Building2,
+  ClipboardList,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  LogOut,
+  Menu,
+  Settings,
+  ShieldCheck,
+  ShoppingCart,
+  Sliders,
+  Users,
+  X,
+} from 'lucide-react';
+import type {
+  AuthStatus,
+  AuthUser,
+  BusinessMode,
+  CartItem,
+  Customer,
+  ExpenseCategory,
+  KitchenStatus,
+  LanguageCode,
+  MedusaStatus,
+  OperatorRole,
+  Order,
+  PaymentMethod,
+  PlanTier,
+  PlatformConfig,
+  PosDatabase,
+  ProductVariant,
+  RefundSettlementMethod,
+  SelectedModifier,
+  StaffPermissions,
+  TenantFeatureFlags,
+  TenantStatus,
+} from './types/pos';
+import { COPY } from './lib/i18n';
+import { PosTerminal } from './components/PosTerminal';
+import { OrdersKitchenView } from './components/OrdersKitchenView';
+import { CatalogInventoryView, type BulkImportResult } from './components/CatalogInventoryView';
+import { CustomersView } from './components/CustomersView';
+import { ShiftsReportsView } from './components/ShiftsReportsView';
+import { StoreSettingsView } from './components/StoreSettingsView';
+import { SuperAdminView } from './components/SuperAdminView';
+import { AdminControlView } from './components/AdminControlView';
+import { RentalAdminApp } from './components/RentalAdminApp';
+import { RoleSwitcherModal } from './components/RoleSwitcherModal';
+import { LoginScreen } from './components/LoginScreen';
+import { ReceiptModal } from './components/ReceiptModal';
+
+type NavSection =
+  | 'pos'
+  | 'orders'
+  | 'catalog'
+  | 'customers'
+  | 'shifts'
+  | 'settings'
+  | 'admin'
+  | 'superadmin';
+type PortalMode = 'pos' | 'rental_admin';
+
+interface BootstrapPayload extends PosDatabase {
+  medusa: MedusaStatus;
+  currentUser?: AuthUser;
+}
+
+const FULL_PERMISSIONS: StaffPermissions = {
+  viewCostPrice: true,
+  applyDiscount: true,
+  processRefund: true,
+  manageCatalog: true,
+  closeShift: true,
+  editSettings: true,
+};
+
+export default function App() {
+  // Auth state lives strictly in React memory (never persisted in localStorage/sessionStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+
+  const [urlStoreId] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return new URLSearchParams(window.location.search).get('store')?.trim() || '';
+  });
+
+  const [data, setData] = useState<BootstrapPayload | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [activeTenantId, setActiveTenantId] = useState<string>(urlStoreId || 'ten_mingalar_mart');
+  const [activeSection, setActiveSection] = useState<NavSection>('pos');
+  const [lang, setLang] = useState<LanguageCode>('en');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
+
+  const [roleModalOpen, setRoleModalOpen] = useState(false);
+  const [changePassOpen, setChangePassOpen] = useState(false);
+  const [cpCurrent, setCpCurrent] = useState('');
+  const [cpNew, setCpNew] = useState('');
+  const [cpConfirm, setCpConfirm] = useState('');
+  const [cpShow, setCpShow] = useState(false);
+  const [cpError, setCpError] = useState<string | null>(null);
+  const [cpBusy, setCpBusy] = useState(false);
+  const [cpDone, setCpDone] = useState(false);
+
+  const [portalMode, setPortalMode] = useState<PortalMode>(() =>
+    typeof window !== 'undefined' && window.location.hash === '#admin-control'
+      ? 'rental_admin'
+      : 'pos'
+  );
+
+  const operatorRole: OperatorRole = authUser?.role || 'cashier';
+  const operatorId: string = authUser?.id || '';
+  const operatorName: string = authUser?.name || '';
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (portalMode === 'rental_admin' && operatorRole === 'super_admin') {
+      if (window.location.hash !== '#admin-control') {
+        window.history.replaceState(null, '', '#admin-control');
+      }
+    } else if (window.location.hash === '#admin-control') {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }, [portalMode, operatorRole]);
+
+  const copy = COPY[lang];
+
+  const fetchAuthStatus = useCallback(async () => {
+    try {
+      const qs = urlStoreId ? `?store=${encodeURIComponent(urlStoreId)}` : '';
+      const res = await fetch(`/api/auth/status${qs}`);
+      if (!res.ok) throw new Error('Unable to verify server authentication status.');
+      const json = (await res.json()) as AuthStatus;
+      setAuthStatus(json);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to reach server.');
+    } finally {
+      setAuthChecked(true);
+    }
+  }, [urlStoreId]);
+
+  useEffect(() => {
+    fetchAuthStatus();
+  }, [fetchAuthStatus]);
+
+  const handleSignOut = useCallback(async () => {
+    const tok = authToken;
+    setAuthToken(null);
+    setAuthUser(null);
+    setData(null);
+    setActiveSection('pos');
+    setPortalMode('pos');
+    if (tok) {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tok}` },
+      }).catch(() => undefined);
+    }
+    await fetchAuthStatus();
+  }, [authToken, fetchAuthStatus]);
+
+  const fetchBootstrap = useCallback(async () => {
+    if (!authToken) return;
+    try {
+      setLoadError(null);
+      setLoading(true);
+      const res = await fetch('/api/bootstrap', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.status === 401) {
+        setAuthToken(null);
+        setAuthUser(null);
+        setData(null);
+        await fetchAuthStatus();
+        return;
+      }
+      if (!res.ok) throw new Error('Failed to load workspace data.');
+      const json = (await res.json()) as BootstrapPayload;
+      setData(json);
+      if (json.currentUser) {
+        setAuthUser(json.currentUser);
+      }
+      setActiveTenantId((prev) =>
+        json.tenants.some((t) => t.id === prev) ? prev : json.tenants[0]?.id || ''
+      );
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to connect to server.');
+    } finally {
+      setLoading(false);
+    }
+  }, [authToken, fetchAuthStatus]);
+
+  useEffect(() => {
+    if (authToken) {
+      fetchBootstrap();
+    }
+  }, [authToken, fetchBootstrap]);
+
+  const activeTenant = useMemo(() => {
+    if (!data) return undefined;
+    return data.tenants.find((t) => t.id === activeTenantId) || data.tenants[0];
+  }, [data, activeTenantId]);
+
+  const tenantProducts = useMemo(() => {
+    if (!data || !activeTenant) return [];
+    return data.products.filter((p) => p.tenantId === activeTenant.id);
+  }, [data, activeTenant]);
+
+  const tenantOrders = useMemo(() => {
+    if (!data || !activeTenant) return [];
+    return data.orders.filter((o) => o.tenantId === activeTenant.id);
+  }, [data, activeTenant]);
+
+  const tenantTables = useMemo(() => {
+    if (!data || !activeTenant) return [];
+    return data.tables.filter((t) => t.tenantId === activeTenant.id);
+  }, [data, activeTenant]);
+
+  const tenantShifts = useMemo(() => {
+    if (!data || !activeTenant) return [];
+    return data.shifts.filter((s) => s.tenantId === activeTenant.id);
+  }, [data, activeTenant]);
+
+  const tenantStaff = useMemo(() => {
+    if (!data || !activeTenant) return [];
+    return data.staff.filter((s) => s.tenantId === activeTenant.id);
+  }, [data, activeTenant]);
+
+  const tenantCustomers = useMemo(() => {
+    if (!data || !activeTenant) return [];
+    return (data.customers || []).filter((c) => c.tenantId === activeTenant.id);
+  }, [data, activeTenant]);
+
+  const tenantExpenses = useMemo(() => {
+    if (!data || !activeTenant) return [];
+    return (data.expenses || []).filter((e) => e.tenantId === activeTenant.id);
+  }, [data, activeTenant]);
+
+  const tenantHeldTickets = useMemo(() => {
+    if (!data || !activeTenant) return [];
+    return (data.heldTickets || []).filter((h) => h.tenantId === activeTenant.id);
+  }, [data, activeTenant]);
+
+  const tenantCreditTransactions = useMemo(() => {
+    if (!data || !activeTenant) return [];
+    return (data.creditTransactions || []).filter((c) => c.tenantId === activeTenant.id);
+  }, [data, activeTenant]);
+
+  const tenantItemLedger = useMemo(() => {
+    if (!data || !activeTenant) return [];
+    return (data.itemLedger || []).filter((l) => l.tenantId === activeTenant.id);
+  }, [data, activeTenant]);
+
+  const activeShift = useMemo(
+    () => tenantShifts.find((s) => s.status === 'open'),
+    [tenantShifts]
+  );
+
+  const activePermissions: StaffPermissions = useMemo(() => {
+    if (operatorRole === 'super_admin') return FULL_PERMISSIONS;
+    if (authUser?.permissions) return authUser.permissions;
+    return {
+      viewCostPrice: false,
+      applyDiscount: false,
+      processRefund: false,
+      manageCatalog: false,
+      closeShift: true,
+      editSettings: false,
+    };
+  }, [operatorRole, authUser]);
+
+  const authHeaders = useCallback((): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (authToken) {
+      headers.Authorization = `Bearer ${authToken}`;
+    }
+    return headers;
+  }, [authToken]);
+
+  // Mutations
+  const handleCompleteOrder = async (payload: {
+    tenantId: string;
+    customerId?: string;
+    customerName: string;
+    customerPhone?: string;
+    tableId?: string;
+    serviceType?: 'dine_in' | 'takeaway';
+    paymentMethod: PaymentMethod;
+    cashTenderedMmk?: number;
+    splitCashMmk?: number;
+    splitDigitalMmk?: number;
+    upfrontPaidMmk?: number;
+    discountMmk: number;
+    items: Array<{
+      productId: string;
+      variantId: string;
+      quantity: number;
+      modifiers: SelectedModifier[];
+      note?: string;
+    }>;
+  }): Promise<Order> => {
+    const res = await fetch('/api/orders', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Checkout failed.');
+    await fetchBootstrap();
+    return json.order as Order;
+  };
+
+  const handleHoldTicket = async (payload: {
+    tenantId: string;
+    label: string;
+    customerName: string;
+    customerPhone?: string;
+    tableId?: string;
+    serviceType?: 'dine_in' | 'takeaway';
+    discountMmk: number;
+    items: CartItem[];
+  }) => {
+    const res = await fetch('/api/held-tickets', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Unable to hold bill.');
+    await fetchBootstrap();
+  };
+
+  const handleDeleteHeldTicket = async (ticketId: string) => {
+    const res = await fetch(`/api/held-tickets/${ticketId}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Unable to remove held bill.');
+    }
+    await fetchBootstrap();
+  };
+
+  const handleUpdateTableStatus = async (
+    tableId: string,
+    status: 'available' | 'occupied' | 'billing'
+  ) => {
+    await fetch(`/api/tables/${tableId}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify({ status }),
+    });
+    await fetchBootstrap();
+  };
+
+  const handleAddTable = async (payload: { tenantId: string; label: string; seats: number }) => {
+    const res = await fetch('/api/tables', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Unable to add table.');
+    await fetchBootstrap();
+  };
+
+  const handleDeleteTable = async (tableId: string) => {
+    const res = await fetch(`/api/tables/${tableId}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Unable to delete table.');
+    }
+    await fetchBootstrap();
+  };
+
+  const handleAdvanceKitchen = async (orderId: string, kitchenStatus: KitchenStatus) => {
+    await fetch(`/api/orders/${orderId}/status`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify({ kitchenStatus }),
+    });
+    await fetchBootstrap();
+  };
+
+  const handleRefundOrder = async (
+    orderId: string,
+    payload: {
+      action: 'refund' | 'exchange';
+      reason: string;
+      settlement: RefundSettlementMethod;
+      restockItems: boolean;
+      items: Array<{ productId: string; variantId: string; quantity: number }>;
+    }
+  ) => {
+    const res = await fetch(`/api/orders/${orderId}/refund`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Refund processing failed.');
+    await fetchBootstrap();
+  };
+
+  const handleCreateProduct = async (payload: {
+    tenantId: string;
+    title: string;
+    category: string;
+    unit?: string;
+    supplier?: string;
+    batchNo?: string;
+    description?: string;
+    taxExempt?: boolean;
+    sku: string;
+    barcode: string;
+    variantTitle: string;
+    priceMmk: number;
+    costMmk: number;
+    inventoryQty: number;
+    lowStockThreshold?: number;
+    expiryDate?: string;
+    options?: Record<string, string>;
+    variants?: Array<Partial<ProductVariant>>;
+  }) => {
+    const res = await fetch('/api/products', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Unable to create product.');
+    await fetchBootstrap();
+  };
+
+  const handleBulkImportProducts = async (payload: {
+    tenantId: string;
+    upsertBySku: boolean;
+    rows: Array<{
+      title: string;
+      category: string;
+      variantTitle: string;
+      sku?: string;
+      barcode?: string;
+      unit?: string;
+      supplier?: string;
+      batchNo?: string;
+      description?: string;
+      taxExempt?: boolean;
+      priceMmk: number;
+      costMmk: number;
+      inventoryQty: number;
+      lowStockThreshold: number;
+      expiryDate?: string;
+    }>;
+  }): Promise<BulkImportResult> => {
+    const res = await fetch('/api/products/bulk', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'CSV import failed.');
+    await fetchBootstrap();
+    return json as BulkImportResult;
+  };
+
+  const handleUpdateProduct = async (
+    productId: string,
+    payload: {
+      title?: string;
+      category?: string;
+      unit?: string | null;
+      supplier?: string | null;
+      batchNo?: string | null;
+      description?: string | null;
+      taxExempt?: boolean;
+      expiryDate?: string | null;
+      variants?: ProductVariant[];
+    }
+  ) => {
+    const res = await fetch(`/api/products/${productId}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Unable to update product.');
+    await fetchBootstrap();
+  };
+
+  const handleDeleteProduct = async (productId: string) => {
+    const res = await fetch(`/api/products/${productId}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Unable to delete product.');
+    }
+    await fetchBootstrap();
+  };
+
+  const handleAdjustStock = async (productId: string, variantId: string, delta: number) => {
+    await fetch(`/api/products/${productId}/stock`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify({ variantId, delta }),
+    });
+    await fetchBootstrap();
+  };
+
+  const handleCreateItemLedger = async (
+    productId: string,
+    payload: {
+      variantId: string;
+      type: 'opening_stock' | 'purchase_in' | 'damage_out' | 'adjustment';
+      qtyDelta: number;
+      unitCostMmk?: number;
+      referenceId?: string;
+      note: string;
+    }
+  ) => {
+    const res = await fetch(`/api/products/${productId}/ledger`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Unable to post item ledger entry.');
+    await fetchBootstrap();
+  };
+
+  const handleCreateCustomer = async (payload: {
+    tenantId: string;
+    name: string;
+    phone: string;
+    email?: string;
+    notes?: string;
+    creditBalanceMmk?: number;
+    creditLimitMmk?: number;
+  }) => {
+    const res = await fetch('/api/customers', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Unable to create customer.');
+    await fetchBootstrap();
+  };
+
+  const handleUpdateCustomer = async (customerId: string, payload: Partial<Customer>) => {
+    const res = await fetch(`/api/customers/${customerId}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Unable to update customer.');
+    await fetchBootstrap();
+  };
+
+  const handleRecordCreditTransaction = async (
+    customerId: string,
+    payload: {
+      type: 'repayment' | 'credit_sale' | 'manual_adjustment';
+      amountMmk: number;
+      deltaSign?: 1 | -1;
+      paymentChannel?: 'cash' | 'kbzpay' | 'wavepay' | 'bank_transfer';
+      note?: string;
+    }
+  ) => {
+    const res = await fetch(`/api/customers/${customerId}/credit`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Unable to update customer credit ledger.');
+    await fetchBootstrap();
+  };
+
+  const handleDeleteCustomer = async (customerId: string) => {
+    const res = await fetch(`/api/customers/${customerId}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Unable to delete customer.');
+    }
+    await fetchBootstrap();
+  };
+
+  const handleCreateExpense = async (payload: {
+    tenantId: string;
+    category: ExpenseCategory;
+    title: string;
+    amountMmk: number;
+    paidFromCashDrawer: boolean;
+  }) => {
+    const res = await fetch('/api/expenses', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Unable to record expense.');
+    await fetchBootstrap();
+  };
+
+  const handleDeleteExpense = async (expenseId: string) => {
+    const res = await fetch(`/api/expenses/${expenseId}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Unable to delete expense.');
+    }
+    await fetchBootstrap();
+  };
+
+  const handleOpenShift = async (cashierName: string, openingCashMmk: number) => {
+    if (!activeTenant) return;
+    await fetch('/api/shifts/open', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ tenantId: activeTenant.id, cashierName, openingCashMmk }),
+    });
+    await fetchBootstrap();
+  };
+
+  const handleCloseShift = async (shiftId: string, actualCashMmk: number) => {
+    await fetch(`/api/shifts/${shiftId}/close`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ actualCashMmk }),
+    });
+    await fetchBootstrap();
+  };
+
+  const handleSaveAppName = async (appName: string) => {
+    const res = await fetch('/api/app-settings', {
+      method: 'PUT',
+      headers: authHeaders(),
+      body: JSON.stringify({ appName }),
+    });
+    const result = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(result.error || 'Unable to save application name.');
+    setAuthStatus((prev) => prev ? { ...prev, appName: result.appName } : prev);
+  };
+
+  const handleSaveSettings = async (
+    tenantId: string,
+    payload: {
+      name: string;
+      businessMode: BusinessMode;
+      taxRatePercent: number;
+      receiptFooter: string;
+    }
+  ) => {
+    await fetch(`/api/tenants/${tenantId}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    await fetchBootstrap();
+  };
+
+  const handleCreateTenant = async (payload: {
+    name: string;
+    city: string;
+    ownerName: string;
+    ownerEmail: string;
+    ownerPassword?: string;
+    businessMode: BusinessMode;
+    planTier: PlanTier;
+  }) => {
+    const res = await fetch('/api/tenants', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Failed to create tenant.');
+    await fetchBootstrap();
+    if (json.tenant?.id) {
+      setActiveTenantId(json.tenant.id);
+      setActiveSection('pos');
+    }
+  };
+
+  const handleUpdateTenantPlan = async (
+    tenantId: string,
+    payload: { planTier?: PlanTier; status?: TenantStatus; renewDays?: number }
+  ) => {
+    const res = await fetch(`/api/tenants/${tenantId}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Failed to update tenant plan.');
+    await fetchBootstrap();
+  };
+
+  const handleUpdateTenantAdmin = async (
+    tenantId: string,
+    payload: {
+      name?: string;
+      city?: string;
+      ownerName?: string;
+      ownerEmail?: string;
+      businessMode?: BusinessMode;
+      planTier?: PlanTier;
+      status?: TenantStatus;
+      renewDays?: number;
+      monthlyFeeMmk?: number;
+      expiresAt?: string;
+      customMaxProducts?: number | null;
+      customMaxStaff?: number | null;
+      featureFlags?: Partial<TenantFeatureFlags>;
+    }
+  ) => {
+    const res = await fetch(`/api/tenants/${tenantId}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Failed to update tenant settings.');
+    await fetchBootstrap();
+  };
+
+  const handleDeleteTenant = async (tenantId: string) => {
+    const res = await fetch(`/api/tenants/${tenantId}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Failed to delete tenant.');
+    await fetchBootstrap();
+  };
+
+  const handleRecordInvoice = async (payload: {
+    tenantId: string;
+    billingCycle: 'monthly' | 'yearly';
+    amountMmk: number;
+    paymentChannel: 'kbzpay' | 'wavepay' | 'bank_transfer' | 'cash';
+    referenceNo: string;
+    periodLabel: string;
+    markPaidAndRenew: boolean;
+  }) => {
+    const res = await fetch('/api/rental-invoices', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Failed to record rental invoice.');
+    await fetchBootstrap();
+  };
+
+  const handleVerifyInvoice = async (invoiceId: string) => {
+    const res = await fetch(`/api/rental-invoices/${invoiceId}/verify`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Failed to verify invoice.');
+    await fetchBootstrap();
+  };
+
+  const handleAddStaff = async (payload: {
+    tenantId: string;
+    name: string;
+    email: string;
+    role: Exclude<OperatorRole, 'super_admin'>;
+    password: string;
+  }) => {
+    const res = await fetch('/api/staff', {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'Failed to add staff.');
+    await fetchBootstrap();
+  };
+
+  const handleUpdateStaff = async (
+    staffId: string,
+    payload: {
+      role?: Exclude<OperatorRole, 'super_admin'>;
+      active?: boolean;
+      password?: string;
+      permissions?: Partial<StaffPermissions>;
+    }
+  ) => {
+    const res = await fetch(`/api/staff/${staffId}`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Failed to update staff member.');
+    await fetchBootstrap();
+  };
+
+  const handleDeleteStaff = async (staffId: string) => {
+    const res = await fetch(`/api/staff/${staffId}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Failed to remove staff member.');
+    await fetchBootstrap();
+  };
+
+  const handleUpdatePlatform = async (
+    payload: Partial<PlatformConfig> & { superAdminPassword?: string }
+  ) => {
+    const res = await fetch('/api/platform', {
+      method: 'PATCH',
+      headers: authHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Failed to update platform controls.');
+    await fetchBootstrap();
+  };
+
+  const handleResetDemo = async () => {
+    const res = await fetch('/api/platform/reset-demo', {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Failed to reset demo database.');
+    await fetchBootstrap();
+  };
+
+  if (!authChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-slate-900" />
+      </div>
+    );
+  }
+
+  if (!authToken || !authUser) {
+    if (!authStatus) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+          <div className="max-w-md rounded-xl border border-slate-200 bg-white p-6 text-center">
+            <h1 className="text-base font-semibold text-slate-900">Unable to reach POS</h1>
+            <p className="mt-1 text-xs text-slate-500">{loadError || 'Server connection unavailable.'}</p>
+            <button
+              type="button"
+              onClick={fetchAuthStatus}
+              className="mt-4 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Retry Connection
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <LoginScreen
+        authStatus={authStatus}
+        urlStoreId={urlStoreId || undefined}
+        onAuthenticated={(token, user) => {
+          setAuthToken(token);
+          setAuthUser(user);
+          if (user.tenantId) {
+            setActiveTenantId(user.tenantId);
+          } else if (urlStoreId) {
+            setActiveTenantId(urlStoreId);
+          }
+        }}
+      />
+    );
+  }
+
+  if (loading && !data) {
+    return (
+      <div className="flex min-h-screen bg-slate-50">
+        <div className="hidden w-64 border-r border-slate-200 bg-white p-5 lg:block">
+          <div className="h-6 w-28 animate-pulse rounded bg-slate-200" />
+          <div className="mt-6 space-y-2.5">
+            {[1, 2, 3, 4, 5, 6].map((n) => (
+              <div key={n} className="h-9 w-full animate-pulse rounded-lg bg-slate-100" />
+            ))}
+          </div>
+        </div>
+        <div className="flex-1 p-6">
+          <div className="h-10 w-64 animate-pulse rounded-lg bg-slate-200" />
+          <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-3">
+            {[1, 2, 3].map((n) => (
+              <div key={n} className="h-44 animate-pulse rounded-xl border border-slate-200 bg-white" />
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError || !data || !activeTenant) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+        <div className="max-w-md rounded-xl border border-slate-200 bg-white p-6 text-center">
+          <h1 className="text-base font-semibold text-slate-900">Unable to load {authStatus?.appName || 'POS'}</h1>
+          <p className="mt-1 text-xs text-slate-500">{loadError || 'Database bootstrap unavailable.'}</p>
+          <div className="mt-4 flex justify-center gap-2">
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Sign Out
+            </button>
+            <button
+              type="button"
+              onClick={fetchBootstrap}
+              className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Retry Connection
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (operatorRole === 'super_admin' && portalMode === 'rental_admin') {
+    return (
+      <RentalAdminApp
+        tenants={data.tenants}
+        products={data.products}
+        orders={data.orders}
+        staff={data.staff}
+        invoices={data.rentalInvoices || []}
+        auditLogs={data.adminAuditLogs || []}
+        platformConfig={data.platformConfig}
+        onExitToStorePos={(tenantId) => {
+          if (tenantId) setActiveTenantId(tenantId);
+          setPortalMode('pos');
+          setActiveSection('pos');
+        }}
+        onCreateTenant={async (payload) => {
+          const res = await fetch('/api/tenants', {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify(payload),
+          });
+          const json = await res.json();
+          if (!res.ok) throw new Error(json.error || 'Failed to create tenant.');
+          await fetchBootstrap();
+        }}
+        onUpdateTenant={handleUpdateTenantAdmin}
+        onDeleteTenant={handleDeleteTenant}
+        onRecordInvoice={handleRecordInvoice}
+        onVerifyInvoice={handleVerifyInvoice}
+        onUpdatePlatform={handleUpdatePlatform}
+        onResetDemo={handleResetDemo}
+      />
+    );
+  }
+
+  const allNavItems: Array<{
+    id: NavSection;
+    label: string;
+    icon: typeof ShoppingCart;
+    visible: boolean;
+  }> = [
+    { id: 'pos', label: copy.navPos, icon: ShoppingCart, visible: true },
+    { id: 'orders', label: copy.navOrders, icon: ClipboardList, visible: true },
+    { id: 'catalog', label: copy.navCatalog, icon: Boxes, visible: true },
+    { id: 'customers', label: copy.navCustomers, icon: Users, visible: true },
+    {
+      id: 'shifts',
+      label: copy.navShifts,
+      icon: BarChart3,
+      visible: operatorRole === 'super_admin' || activePermissions.closeShift,
+    },
+    {
+      id: 'settings',
+      label: copy.navSettings,
+      icon: Settings,
+      visible: operatorRole === 'super_admin' || activePermissions.editSettings,
+    },
+    {
+      id: 'admin',
+      label: copy.navAdmin,
+      icon: ShieldCheck,
+      visible:
+        operatorRole === 'super_admin' ||
+        (operatorRole !== 'cashier' && activeTenant.featureFlags?.staffRbac !== false),
+    },
+    {
+      id: 'superadmin',
+      label: copy.navSuperAdmin,
+      icon: Building2,
+      visible: operatorRole === 'super_admin',
+    },
+  ];
+
+  const navItems = allNavItems.filter((item) => item.visible);
+
+  const currentSectionLabel =
+    navItems.find((n) => n.id === activeSection)?.label || copy.navPos;
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col justify-between">
+      <div className="space-y-6">
+        <div className="flex items-center justify-between px-1">
+          <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
+            {authStatus?.appName || 'Kala POS'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 lg:hidden"
+            aria-label="Close navigation"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Store Tenant Switcher */}
+        <div className="space-y-1.5">
+          <label
+            htmlFor="tenant-switcher"
+            className="block px-1 text-[11px] font-medium text-slate-500"
+          >
+            {copy.allStores}
+          </label>
+          <select
+            id="tenant-switcher"
+            disabled={operatorRole !== 'super_admin'}
+            value={activeTenant.id}
+            onChange={(e) => {
+              setActiveTenantId(e.target.value);
+              setMobileMenuOpen(false);
+            }}
+            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none disabled:opacity-75"
+          >
+            {data.tenants.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name} ({t.businessMode})
+              </option>
+            ))}
+          </select>
+          <div className="px-1 text-[11px] text-slate-500">
+            <span>{copy.modeLabels[activeTenant.businessMode]}</span>
+            <span aria-hidden="true"> · </span>
+            <span
+              className={
+                activeTenant.status === 'active'
+                  ? 'text-emerald-700 font-medium'
+                  : activeTenant.status === 'trial'
+                  ? 'text-amber-700 font-medium'
+                  : 'text-red-600 font-medium'
+              }
+            >
+              {activeTenant.status}
+            </span>
+          </div>
+        </div>
+
+        {/* Navigation Links */}
+        <nav className="space-y-1" aria-label="Workspace Navigation">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveSection(item.id);
+                  setMobileMenuOpen(false);
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                  isActive
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Sidebar Footer: Active Operator & Role */}
+      <div className="border-t border-slate-200 pt-4 space-y-2 text-[11px] text-slate-500">
+        <div>
+          <div className="font-semibold text-slate-900 truncate">{operatorName}</div>
+          <div className="capitalize text-slate-500">
+            {operatorRole.replace('_', ' ')} · {activeTenant.salesChannelId}
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setRoleModalOpen(true)}
+            className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+          >
+            <Lock className="h-3 w-3" />
+            <span>{copy.switchRole}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCpCurrent('');
+              setCpNew('');
+              setCpConfirm('');
+              setCpError(null);
+              setCpDone(false);
+              setChangePassOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+          >
+            <KeyRound className="h-3 w-3" />
+            <span>Password</span>
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-red-50/70 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100 whitespace-nowrap"
+        >
+          <LogOut className="h-3 w-3" />
+          <span>{copy.signOut}</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+      {/* Desktop Sidebar */}
+      <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white p-4 lg:block">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative z-10 w-72 bg-white p-4 shadow-xl">{sidebarContent}</aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Bar Contract: Breadcrumb on left, concise controls on right */}
+        <header className="flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 lg:hidden"
+              aria-label="Open navigation"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <div className="flex min-w-0 items-center gap-2 text-xs text-slate-500">
+              <span className="hidden font-medium text-slate-900 sm:inline whitespace-nowrap">
+                {activeTenant.name}
+              </span>
+              <span className="hidden sm:inline" aria-hidden="true">
+                /
+              </span>
+              <span className="truncate font-semibold text-slate-900">{currentSectionLabel}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center rounded-lg bg-slate-100 p-0.5">
+              <button
+                type="button"
+                onClick={() => setLang('en')}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
+                  lang === 'en' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                EN
+              </button>
+              <button
+                type="button"
+                onClick={() => setLang('mm')}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
+                  lang === 'mm' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                မြန်မာ
+              </button>
+            </div>
+
+            {operatorRole === 'super_admin' && (
+              <button
+                type="button"
+                onClick={() => setPortalMode('rental_admin')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                <Sliders className="h-3.5 w-3.5" />
+                <span>{copy.rentalControlBtn}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setRoleModalOpen(true)}
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              <Lock className="h-3 w-3 text-slate-500" />
+              <span className="capitalize">{operatorRole.replace('_', ' ')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSection('shifts')}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              {activeShift ? copy.shiftOpenLabel : copy.shiftClosedLabel}
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6">
+          <div className="mx-auto max-w-[1280px] space-y-4">
+            {data.platformConfig?.broadcastNotice && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-950">
+                <span className="font-semibold">Platform Notice: </span>
+                <span>{data.platformConfig.broadcastNotice}</span>
+              </div>
+            )}
+
+            {data.platformConfig?.maintenanceReadOnly && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+                Global maintenance read-only mode is active. POS checkout and catalog writes are paused by Super Admin.
+              </div>
+            )}
+
+            {activeSection === 'pos' && (
+              <PosTerminal
+                tenant={activeTenant}
+                products={tenantProducts}
+                tables={tenantTables}
+                customers={tenantCustomers}
+                heldTickets={tenantHeldTickets}
+                activeShift={activeShift}
+                copy={copy}
+                canApplyDiscount={activePermissions.applyDiscount}
+                maintenanceReadOnly={Boolean(data.platformConfig?.maintenanceReadOnly)}
+                onCompleteOrder={handleCompleteOrder}
+                onHoldTicket={handleHoldTicket}
+                onDeleteHeldTicket={handleDeleteHeldTicket}
+                onUpdateTableStatus={handleUpdateTableStatus}
+                onGoToSuperAdmin={() => {
+                  if (operatorRole === 'super_admin') {
+                    setActiveSection('superadmin');
+                  } else {
+                    setRoleModalOpen(true);
+                  }
+                }}
+                onShowReceipt={(ord) => {
+                  if (activeTenant.featureFlags?.receiptPrinting !== false) {
+                    setReceiptOrder(ord);
+                  }
+                }}
+              />
+            )}
+
+            {activeSection === 'orders' && (
+              <OrdersKitchenView
+                tenant={activeTenant}
+                orders={tenantOrders}
+                copy={copy}
+                canProcessRefund={activePermissions.processRefund}
+                onAdvanceKitchen={handleAdvanceKitchen}
+                onRefundOrder={handleRefundOrder}
+                onPrintOrder={(ord) => setReceiptOrder(ord)}
+              />
+            )}
+
+            {activeSection === 'catalog' && (
+              <CatalogInventoryView
+                tenant={activeTenant}
+                products={tenantProducts}
+                itemLedger={tenantItemLedger}
+                copy={copy}
+                canViewCost={activePermissions.viewCostPrice}
+                canManageCatalog={activePermissions.manageCatalog}
+                onCreateProduct={handleCreateProduct}
+                onBulkImportProducts={handleBulkImportProducts}
+                onUpdateProduct={handleUpdateProduct}
+                onDeleteProduct={handleDeleteProduct}
+                onAdjustStock={handleAdjustStock}
+                onCreateItemLedger={handleCreateItemLedger}
+              />
+            )}
+
+            {activeSection === 'customers' && (
+              <CustomersView
+                tenant={activeTenant}
+                customers={tenantCustomers}
+                creditTransactions={tenantCreditTransactions}
+                copy={copy}
+                canManageManualCredit={operatorRole !== 'cashier'}
+                onCreateCustomer={handleCreateCustomer}
+                onUpdateCustomer={handleUpdateCustomer}
+                onDeleteCustomer={handleDeleteCustomer}
+                onRecordCredit={handleRecordCreditTransaction}
+              />
+            )}
+
+            {activeSection === 'shifts' && (
+              <ShiftsReportsView
+                tenant={activeTenant}
+                orders={tenantOrders}
+                products={tenantProducts}
+                customers={tenantCustomers}
+                creditTransactions={tenantCreditTransactions}
+                itemLedger={tenantItemLedger}
+                shifts={tenantShifts}
+                expenses={tenantExpenses}
+                copy={copy}
+                canManageExpenses={operatorRole === 'super_admin' || operatorRole !== 'cashier'}
+                canViewCost={activePermissions.viewCostPrice}
+                onOpenShift={handleOpenShift}
+                onCloseShift={handleCloseShift}
+                onCreateExpense={handleCreateExpense}
+                onDeleteExpense={handleDeleteExpense}
+              />
+            )}
+
+            {activeSection === 'settings' && (
+              <StoreSettingsView
+                key={activeTenant.id}
+                tenant={activeTenant}
+                appName={authStatus?.appName || 'Kala POS'}
+                isApplicationOwner={authUser?.role === 'super_admin'}
+                isTenantOwner={authUser?.role === 'store_owner'}
+                authToken={authToken || ''}
+                onSaveAppName={handleSaveAppName}
+                medusaStatus={data.medusa}
+                tables={tenantTables}
+                copy={copy}
+                onSaveSettings={handleSaveSettings}
+                onAddTable={handleAddTable}
+                onDeleteTable={handleDeleteTable}
+              />
+            )}
+
+            {activeSection === 'admin' && (
+              <AdminControlView
+                operatorRole={operatorRole}
+                activeTenant={activeTenant}
+                staff={tenantStaff}
+                auditLogs={data.adminAuditLogs}
+                platformConfig={data.platformConfig}
+                onAddStaff={handleAddStaff}
+                onUpdateStaff={handleUpdateStaff}
+                onDeleteStaff={handleDeleteStaff}
+                onUpdatePlatform={handleUpdatePlatform}
+                onResetDemo={handleResetDemo}
+              />
+            )}
+
+            {activeSection === 'superadmin' && operatorRole === 'super_admin' && (
+              <SuperAdminView
+                tenants={data.tenants}
+                activeTenantId={activeTenant.id}
+                onSelectTenant={(id) => {
+                  setActiveTenantId(id);
+                  setActiveSection('pos');
+                }}
+                onCreateTenant={handleCreateTenant}
+                onUpdateTenantPlan={handleUpdateTenantPlan}
+              />
+            )}
+          </div>
+        </main>
+      </div>
+
+      <RoleSwitcherModal
+        open={roleModalOpen}
+        tenant={activeTenant}
+        currentUser={authUser}
+        onSwitched={(nextToken, nextUser) => {
+          setAuthToken(nextToken);
+          setAuthUser(nextUser);
+          if (nextUser.tenantId) {
+            setActiveTenantId(nextUser.tenantId);
+          }
+          if (nextUser.role !== 'super_admin' && activeSection === 'superadmin') {
+            setActiveSection('pos');
+          }
+          if (nextUser.role === 'cashier' && (activeSection === 'admin' || activeSection === 'settings')) {
+            setActiveSection('pos');
+          }
+        }}
+        onSignOut={handleSignOut}
+        onClose={() => setRoleModalOpen(false)}
+      />
+
+      {changePassOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">{copy.changePassword}</h3>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  {authUser.name} ({authUser.role.replace('_', ' ')})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChangePassOpen(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {authUser.role === 'super_admin' && data.platformConfig?.superAdminEnvControlled ? (
+              <div className="mt-4 space-y-3 text-xs">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-slate-700">
+                  The Super Admin password is managed by <span className="font-mono font-semibold">SUPER_ADMIN_PASSWORD</span> on the server environment. Update that variable and restart the server to rotate it.
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setChangePassOpen(false)}
+                    className="rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setCpError(null);
+                  setCpDone(false);
+                  if (cpNew !== cpConfirm) {
+                    setCpError('New passwords do not match.');
+                    return;
+                  }
+                  setCpBusy(true);
+                  try {
+                    const res = await fetch('/api/auth/change-password', {
+                      method: 'POST',
+                      headers: authHeaders(),
+                      body: JSON.stringify({
+                        currentPassword: cpCurrent,
+                        newPassword: cpNew,
+                      }),
+                    });
+                    const json = await res.json();
+                    if (!res.ok) {
+                      setCpError(json.error || 'Unable to change password.');
+                      return;
+                    }
+                    if (json.token) {
+                      setAuthToken(json.token as string);
+                    }
+                    setCpDone(true);
+                    setCpCurrent('');
+                    setCpNew('');
+                    setCpConfirm('');
+                  } catch {
+                    setCpError('Unable to reach server.');
+                  } finally {
+                    setCpBusy(false);
+                  }
+                }}
+                className="mt-4 space-y-3 text-xs"
+              >
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Current Password</label>
+                  <div className="relative">
+                    <input
+                      required
+                      type={cpShow ? 'text' : 'password'}
+                      value={cpCurrent}
+                      onChange={(e) => setCpCurrent(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 py-2 pl-3 pr-9 text-slate-900 focus:border-blue-600 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCpShow((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500"
+                    >
+                      {cpShow ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">
+                    New Strong Password (8+ chars)
+                  </label>
+                  <input
+                    required
+                    minLength={8}
+                    type={cpShow ? 'text' : 'password'}
+                    value={cpNew}
+                    onChange={(e) => setCpNew(e.target.value)}
+                    placeholder="Letters + numbers or symbol"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">
+                    Confirm New Password
+                  </label>
+                  <input
+                    required
+                    minLength={8}
+                    type={cpShow ? 'text' : 'password'}
+                    value={cpConfirm}
+                    onChange={(e) => setCpConfirm(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+
+                {cpError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-700">
+                    {cpError}
+                  </div>
+                )}
+                {cpDone && (
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-emerald-800">
+                    Password updated and older sessions revoked.
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setChangePassOpen(false)}
+                    className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={cpBusy}
+                    className="rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white hover:bg-slate-800 disabled:bg-slate-300"
+                  >
+                    {cpBusy ? 'Saving...' : 'Update Password'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      <ReceiptModal
+        order={receiptOrder}
+        tenant={activeTenant}
+        printLabel={copy.printReceipt}
+        closeLabel={copy.close}
+        onClose={() => setReceiptOrder(null)}
+      />
+    </div>
+  );
+}

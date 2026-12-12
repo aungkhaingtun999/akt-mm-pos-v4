@@ -1,0 +1,3467 @@
+import 'dotenv/config';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import JSZip from 'jszip';
+import { createServer as createViteServer } from 'vite';
+import { createInitialDatabase } from './server/seed.ts';
+import {
+  checkLoginLockout,
+  clearFailedLogins,
+  hashPassword,
+  invalidateSubjectSessions,
+  recordFailedLogin,
+  revokeSessionToken,
+  sanitizeDatabaseForUser,
+  sanitizeStaff,
+  signSessionToken,
+  validatePasswordStrength,
+  verifyPassword,
+  verifySecretConstantTime,
+  verifySessionToken,
+} from './server/auth.ts';
+import type {
+  AdminAuditLog,
+  AuthUser,
+  BusinessMode,
+  CartItem,
+  CreditTransaction,
+  Customer,
+  ExpenseCategory,
+  ExpenseRecord,
+  HeldTicket,
+  ItemLedgerEntry,
+  ItemLedgerEntryType,
+  KitchenStatus,
+  MedusaStatus,
+  OperatorRole,
+  Order,
+  OrderStatus,
+  PaymentMethod,
+  PlanTier,
+  PlatformConfig,
+  PosDatabase,
+  Product,
+  ProductModifierGroup,
+  ProductVariant,
+  RefundSettlementMethod,
+  RentalInvoice,
+  RestaurantTable,
+  StaffMember,
+  StaffPermissions,
+  Tenant,
+  TenantFeatureFlags,
+  TenantStatus,
+} from './src/types/pos.ts';
+import { PLAN_CATALOG } from './src/types/pos.ts';
+
+const PORT = 3000;
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DB_FILE = path.join(DATA_DIR, 'kala-pos-db.json');
+const APP_SETTINGS_FILE = path.join(DATA_DIR, 'app-settings.json');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const AUTO_BACKUP_RETENTION = 30;
+
+const FULL_PERMISSIONS: StaffPermissions = {
+  viewCostPrice: true,
+  applyDiscount: true,
+  processRefund: true,
+  manageCatalog: true,
+  closeShift: true,
+  editSettings: true,
+};
+
+function getEnvSuperAdminPassword(): string {
+  return process.env.SUPER_ADMIN_PASSWORD?.trim() || '';
+}
+
+function ensureDb(): PosDatabase {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(DB_FILE)) {
+    const initial = createInitialDatabase();
+    fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2), 'utf-8');
+    return initial;
+  }
+  try {
+    const raw = fs.readFileSync(DB_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<PosDatabase>;
+    const seed = createInitialDatabase();
+
+    // Migrate & strip any legacy plaintext PIN fields
+    let dirty = false;
+    const staff = (parsed.staff || seed.staff).map((member) => {
+      const legacy = member as StaffMember & { pin?: string };
+      if (legacy.pin !== undefined) {
+        dirty = true;
+        const { pin: _removedPin, ...clean } = legacy;
+        return clean;
+      }
+      return member;
+    });
+
+    const rawConfig = (parsed.platformConfig || seed.platformConfig) as PlatformConfig & {
+      superAdminPin?: string;
+    };
+    let platformConfig = rawConfig;
+    if (rawConfig.superAdminPin !== undefined) {
+      dirty = true;
+      const { superAdminPin: _removedSuperPin, ...cleanConfig } = rawConfig;
+      platformConfig = cleanConfig;
+    }
+
+    const products = parsed.products || seed.products;
+    let itemLedger = parsed.itemLedger;
+    if (!Array.isArray(itemLedger)) {
+      dirty = true;
+      itemLedger = products.flatMap((prod) =>
+        prod.variants.map((v) => ({
+          id: `led_init_${v.id}`,
+          tenantId: prod.tenantId,
+          productId: prod.id,
+          productTitle: prod.title,
+          variantId: v.id,
+          variantTitle: v.title,
+          sku: v.sku,
+          type: 'opening_stock' as const,
+          qtyDelta: v.inventoryQty,
+          balanceAfter: v.inventoryQty,
+          unitCostMmk: v.costMmk,
+          unitPriceMmk: v.priceMmk,
+          referenceId: 'INIT',
+          note: 'Baseline stock balance',
+          actorName: 'System',
+          createdAt: prod.createdAt,
+        }))
+      );
+    }
+
+    const creditTransactions = Array.isArray(parsed.creditTransactions)
+      ? parsed.creditTransactions
+      : seed.creditTransactions;
+    if (!Array.isArray(parsed.creditTransactions)) {
+      dirty = true;
+    }
+
+    const db: PosDatabase = {
+      tenants: parsed.tenants || seed.tenants,
+      products,
+      orders: parsed.orders || seed.orders,
+      tables: parsed.tables || seed.tables,
+      shifts: parsed.shifts || seed.shifts,
+      staff,
+      customers: parsed.customers || seed.customers,
+      creditTransactions,
+      itemLedger,
+      expenses: parsed.expenses || seed.expenses,
+      heldTickets: parsed.heldTickets || seed.heldTickets,
+      adminAuditLogs: parsed.adminAuditLogs || seed.adminAuditLogs,
+      rentalInvoices: parsed.rentalInvoices || seed.rentalInvoices,
+      platformConfig,
+    };
+
+    if (dirty) {
+      fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
+    }
+    return db;
+  } catch (error) {
+    // Never overwrite an unreadable business database with demo/seed data.
+    // Preserve the damaged file for recovery and stop startup visibly.
+    const quarantine = `${DB_FILE}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    try { fs.copyFileSync(DB_FILE, quarantine); } catch { /* retain original in place */ }
+    throw new Error(`POS database could not be read. No new database was created. Original data was preserved${fs.existsSync(quarantine) ? ` at ${quarantine}` : ''}. Check the database file and restore a verified backup. Cause: ${error instanceof Error ? error.message : 'Unknown parse/read error'}`);
+  }
+}
+
+function saveDb(db: PosDatabase): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tempPath = `${DB_FILE}.tmp`;
+  const serialized = JSON.stringify(db, null, 2);
+  fs.writeFileSync(tempPath, serialized, { encoding: 'utf-8', flag: 'w' });
+  // Validate the completed temporary file before replacing the live database.
+  JSON.parse(fs.readFileSync(tempPath, 'utf-8'));
+  fs.renameSync(tempPath, DB_FILE);
+}
+
+function buildBackupPayload(db: PosDatabase, backupType: 'manual' | 'automatic') {
+  const database = JSON.parse(JSON.stringify(db));
+  const canonical = JSON.stringify(database, null, 2);
+  return { format: 'KALA_POS_BACKUP', version: 1, backupType, createdAt: new Date().toISOString(), appName: readAppSettings().appName, sha256: crypto.createHash('sha256').update(canonical, 'utf-8').digest('hex'), database };
+}
+
+
+const TENANT_BACKUP_COLLECTIONS = [
+  'products', 'orders', 'tables', 'shifts', 'staff', 'customers',
+  'creditTransactions', 'itemLedger', 'expenses', 'heldTickets',
+] as const;
+
+function buildTenantBackupPayload(db: PosDatabase, tenantId: string) {
+  const tenant = db.tenants.find((item) => item.id === tenantId);
+  if (!tenant) throw new Error('Tenant not found.');
+  const tenantData: Record<string, unknown> = { tenant: JSON.parse(JSON.stringify(tenant)) };
+  for (const key of TENANT_BACKUP_COLLECTIONS) {
+    const rows = (db as unknown as Record<string, unknown>)[key];
+    tenantData[key] = Array.isArray(rows)
+      ? JSON.parse(JSON.stringify(rows.filter((row: any) => row && row.tenantId === tenantId)))
+      : [];
+  }
+  const canonical = JSON.stringify(tenantData, null, 2);
+  return {
+    format: 'KALA_POS_TENANT_BACKUP',
+    version: 1,
+    tenantId,
+    tenantName: tenant.name,
+    createdAt: new Date().toISOString(),
+    sha256: crypto.createHash('sha256').update(canonical, 'utf-8').digest('hex'),
+    tenantData,
+  };
+}
+
+function runAutomaticBackup(): void {
+  const db = ensureDb();
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const files = fs.readdirSync(BACKUP_DIR).filter((name) => name.startsWith('auto-') && name.endsWith('.json'));
+  const newest = files.map((name) => fs.statSync(path.join(BACKUP_DIR, name)).mtimeMs).sort((a, b) => b - a)[0] || 0;
+  if (newest && Date.now() - newest < AUTO_BACKUP_INTERVAL_MS) return;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const target = path.join(BACKUP_DIR, `auto-${stamp}.json`);
+  const temp = `${target}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify(buildBackupPayload(db, 'automatic'), null, 2), 'utf-8');
+  JSON.parse(fs.readFileSync(temp, 'utf-8'));
+  fs.renameSync(temp, target);
+  const sorted = fs.readdirSync(BACKUP_DIR).filter((name) => name.startsWith('auto-') && name.endsWith('.json'))
+    .map((name) => ({ name, mtime: fs.statSync(path.join(BACKUP_DIR, name)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime);
+  for (const old of sorted.slice(AUTO_BACKUP_RETENTION)) fs.rmSync(path.join(BACKUP_DIR, old.name), { force: true });
+}
+
+function readAppSettings(): { appName: string } {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(APP_SETTINGS_FILE, 'utf-8')) as { appName?: string };
+    return { appName: typeof parsed.appName === 'string' && parsed.appName.trim() ? parsed.appName.trim() : 'Kala POS' };
+  } catch {
+    return { appName: 'Kala POS' };
+  }
+}
+
+function writeAppSettings(appName: string): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const temp = `${APP_SETTINGS_FILE}.tmp`;
+  fs.writeFileSync(temp, JSON.stringify({ appName }, null, 2), 'utf-8');
+  fs.renameSync(temp, APP_SETTINGS_FILE);
+}
+
+function defaultPermissionsForRole(role: Exclude<OperatorRole, 'super_admin'>): StaffPermissions {
+  if (role === 'store_owner') {
+    return {
+      viewCostPrice: true,
+      applyDiscount: true,
+      processRefund: true,
+      manageCatalog: true,
+      closeShift: true,
+      editSettings: true,
+    };
+  }
+  if (role === 'manager') {
+    return {
+      viewCostPrice: true,
+      applyDiscount: true,
+      processRefund: true,
+      manageCatalog: true,
+      closeShift: true,
+      editSettings: false,
+    };
+  }
+  return {
+    viewCostPrice: false,
+    applyDiscount: false,
+    processRefund: false,
+    manageCatalog: false,
+    closeShift: true,
+    editSettings: false,
+  };
+}
+
+interface AuthenticatedRequest extends express.Request {
+  auth?: AuthUser;
+}
+
+function extractBearerToken(req: express.Request): string {
+  const header = req.headers.authorization || '';
+  if (header.startsWith('Bearer ')) {
+    return header.slice(7).trim();
+  }
+  return '';
+}
+
+function resolveAuthUser(req: express.Request, db: PosDatabase): AuthUser | null {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  const session = verifySessionToken(token);
+  if (!session) return null;
+
+  if (session.role === 'super_admin') {
+    return {
+      id: 'super_admin',
+      role: 'super_admin',
+      name: 'Platform Super Admin',
+      permissions: FULL_PERMISSIONS,
+    };
+  }
+
+  const member = db.staff.find((s) => s.id === session.sub && s.active);
+  if (!member) return null;
+
+  return {
+    id: member.id,
+    role: member.role,
+    tenantId: member.tenantId,
+    name: member.name,
+    email: member.email,
+    permissions: member.permissions,
+  };
+}
+
+function requireAuth(
+  req: AuthenticatedRequest,
+  res: express.Response,
+  db: PosDatabase
+): AuthUser | null {
+  const user = resolveAuthUser(req, db);
+  if (!user) {
+    res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    return null;
+  }
+  req.auth = user;
+  return user;
+}
+
+function assertTenantAccess(auth: AuthUser, tenantId: string, res: express.Response): boolean {
+  if (auth.role === 'super_admin') return true;
+  if (auth.tenantId === tenantId) return true;
+  res.status(403).json({ error: 'Access denied for this store tenant.' });
+  return false;
+}
+
+function hasPermission(auth: AuthUser, key: keyof StaffPermissions): boolean {
+  if (auth.role === 'super_admin') return true;
+  return Boolean(auth.permissions[key]);
+}
+
+function recordAudit(
+  db: PosDatabase,
+  req: AuthenticatedRequest,
+  entry: { tenantId?: string; tenantName: string; action: string; detail: string }
+): void {
+  const actorName = req.auth?.name || 'System';
+  const actorRole: OperatorRole = req.auth?.role || 'super_admin';
+  const log: AdminAuditLog = {
+    id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+    actorName,
+    actorRole,
+    tenantId: entry.tenantId,
+    tenantName: entry.tenantName,
+    action: entry.action,
+    detail: entry.detail,
+    createdAt: new Date().toISOString(),
+  };
+  db.adminAuditLogs.unshift(log);
+  if (db.adminAuditLogs.length > 100) {
+    db.adminAuditLogs = db.adminAuditLogs.slice(0, 100);
+  }
+}
+
+function appendItemLedger(
+  db: PosDatabase,
+  entry: Omit<ItemLedgerEntry, 'id' | 'createdAt'> & { createdAt?: string }
+): ItemLedgerEntry {
+  const full: ItemLedgerEntry = {
+    ...entry,
+    id: `led_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: entry.createdAt || new Date().toISOString(),
+  };
+  db.itemLedger.unshift(full);
+  if (db.itemLedger.length > 3000) {
+    db.itemLedger = db.itemLedger.slice(0, 3000);
+  }
+  return full;
+}
+
+async function checkMedusaConnection(): Promise<MedusaStatus> {
+  const backendUrl = process.env.MEDUSA_BACKEND_URL?.trim() || '';
+  const publishableKey = process.env.MEDUSA_PUBLISHABLE_KEY?.trim() || '';
+  const checkedAt = new Date().toISOString();
+
+  if (!backendUrl) {
+    return {
+      mode: 'standalone',
+      backendConfigured: false,
+      backendReachable: false,
+      backendUrlLabel: 'Local Medusa-Schema Engine',
+      lastCheckedAt: checkedAt,
+    };
+  }
+
+  let safeLabel = 'Remote Medusa Server';
+  try {
+    safeLabel = new URL(backendUrl).host;
+  } catch {
+    safeLabel = 'Configured Medusa Host';
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 2500);
+    const headers: Record<string, string> = {};
+    if (publishableKey) {
+      headers['x-publishable-api-key'] = publishableKey;
+    }
+    const resp = await fetch(`${backendUrl.replace(/\/$/, '')}/health`, {
+      headers,
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    return {
+      mode: resp.ok ? 'connected' : 'standalone',
+      backendConfigured: true,
+      backendReachable: resp.ok,
+      backendUrlLabel: safeLabel,
+      lastCheckedAt: checkedAt,
+    };
+  } catch {
+    return {
+      mode: 'standalone',
+      backendConfigured: true,
+      backendReachable: false,
+      backendUrlLabel: safeLabel,
+      lastCheckedAt: checkedAt,
+    };
+  }
+}
+
+function createStarterProductsForTenant(tenant: Tenant): Product[] {
+  const now = new Date().toISOString();
+  const prefix = tenant.id.slice(-4).toUpperCase();
+  if (tenant.businessMode === 'restaurant') {
+    return [
+      {
+        id: `prod_${Date.now()}_1`,
+        tenantId: tenant.id,
+        title: 'House Milk Tea',
+        handle: `house-milk-tea-${prefix.toLowerCase()}`,
+        category: 'Drinks',
+        thumbnailUrl: '/src/assets/images/pos_coffee_latte_1797061699876.jpg',
+        modifiers: [
+          {
+            id: 'mod_sw',
+            name: 'Sweetness',
+            required: true,
+            options: [
+              { id: 'sw_1', label: 'Regular', extraMmk: 0 },
+              { id: 'sw_2', label: 'Less Sugar', extraMmk: 0 },
+            ],
+          },
+        ],
+        variants: [
+          {
+            id: `var_${Date.now()}_1`,
+            title: 'Iced Cup',
+            sku: `${prefix}-TEA-ICE`,
+            barcode: `${Math.floor(8800000 + Math.random() * 99999)}`,
+            priceMmk: 3500,
+            costMmk: 1200,
+            inventoryQty: 60,
+            lowStockThreshold: 10,
+            options: { Serving: 'Iced' },
+          },
+        ],
+        createdAt: now,
+      },
+      {
+        id: `prod_${Date.now()}_2`,
+        tenantId: tenant.id,
+        title: 'Chef Special Noodle Bowl',
+        handle: `chef-noodle-${prefix.toLowerCase()}`,
+        category: 'Mains',
+        thumbnailUrl: '/src/assets/images/pos_bistro_dish_1797061700098.jpg',
+        variants: [
+          {
+            id: `var_${Date.now()}_2`,
+            title: 'Standard',
+            sku: `${prefix}-NDL-01`,
+            barcode: `${Math.floor(8800000 + Math.random() * 99999)}`,
+            priceMmk: 8500,
+            costMmk: 3800,
+            inventoryQty: 30,
+            lowStockThreshold: 8,
+            options: { Portion: 'Standard' },
+          },
+        ],
+        createdAt: now,
+      },
+    ];
+  }
+
+  if (tenant.businessMode === 'fashion') {
+    return [
+      {
+        id: `prod_${Date.now()}_1`,
+        tenantId: tenant.id,
+        title: 'Everyday Linen Shirt',
+        handle: `everyday-linen-${prefix.toLowerCase()}`,
+        category: 'Shirts',
+        thumbnailUrl: '/src/assets/images/pos_fashion_shirt_1797061698820.jpg',
+        variants: [
+          {
+            id: `var_${Date.now()}_1`,
+            title: 'M / Sage',
+            sku: `${prefix}-LIN-M-SAG`,
+            barcode: `${Math.floor(7700000 + Math.random() * 99999)}`,
+            priceMmk: 42000,
+            costMmk: 22000,
+            inventoryQty: 10,
+            lowStockThreshold: 3,
+            options: { Size: 'M', Color: 'Sage' },
+          },
+          {
+            id: `var_${Date.now()}_2`,
+            title: 'L / Ivory',
+            sku: `${prefix}-LIN-L-IVR`,
+            barcode: `${Math.floor(7700000 + Math.random() * 99999)}`,
+            priceMmk: 42000,
+            costMmk: 22000,
+            inventoryQty: 8,
+            lowStockThreshold: 3,
+            options: { Size: 'L', Color: 'Ivory' },
+          },
+        ],
+        createdAt: now,
+      },
+    ];
+  }
+
+  return [
+    {
+      id: `prod_${Date.now()}_1`,
+      tenantId: tenant.id,
+      title: 'Cold-Brew Green Tea',
+      handle: `cold-brew-tea-${prefix.toLowerCase()}`,
+      category: 'Beverages',
+      thumbnailUrl: '/src/assets/images/pos_retail_beverage_1797061698429.jpg',
+      expiryDate: '2027-08-01',
+      variants: [
+        {
+          id: `var_${Date.now()}_1`,
+          title: '500ml Bottle',
+          sku: `${prefix}-TEA-500`,
+          barcode: `${Math.floor(8850000 + Math.random() * 99999)}`,
+          priceMmk: 3000,
+          costMmk: 1900,
+          inventoryQty: 40,
+          lowStockThreshold: 10,
+          options: { Pack: 'Single' },
+        },
+      ],
+      createdAt: now,
+    },
+  ];
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '50mb' }));
+
+  // Public auth status (returns only configuration booleans + optional public store name)
+  app.get('/api/auth/status', (req, res) => {
+    const db = ensureDb();
+    const envPass = getEnvSuperAdminPassword();
+    const superAdminConfigured =
+      Boolean(envPass) || Boolean(db.platformConfig?.superAdminPasswordHash);
+    const storeId = typeof req.query.store === 'string' ? req.query.store.trim() : '';
+    const store = storeId ? db.tenants.find((t) => t.id === storeId) : undefined;
+    res.json({
+      superAdminConfigured,
+      superAdminEnvControlled: Boolean(envPass),
+      appName: readAppSettings().appName,
+      storePreview: store
+        ? {
+            id: store.id,
+            name: store.name,
+            city: store.city,
+            businessMode: store.businessMode,
+          }
+        : undefined,
+    });
+  });
+
+  // One-time First-Run Super Admin Setup (locks automatically once configured)
+  app.post('/api/auth/setup-super-admin', (req, res) => {
+    const db = ensureDb();
+    const envPass = getEnvSuperAdminPassword();
+    if (envPass || db.platformConfig?.superAdminPasswordHash) {
+      res.status(409).json({ error: 'Super Admin password is already configured.' });
+      return;
+    }
+    const body = req.body as { password?: string };
+    const strengthErr = validatePasswordStrength(body.password || '');
+    if (strengthErr) {
+      res.status(400).json({ error: strengthErr });
+      return;
+    }
+    db.platformConfig.superAdminPasswordHash = hashPassword(body.password!);
+    const user: AuthUser = {
+      id: 'super_admin',
+      role: 'super_admin',
+      name: 'Platform Super Admin',
+      permissions: FULL_PERMISSIONS,
+    };
+    const token = signSessionToken(user);
+    db.adminAuditLogs.unshift({
+      id: `aud_${Date.now()}`,
+      actorName: 'Platform Super Admin',
+      actorRole: 'super_admin',
+      tenantName: 'Platform Global',
+      action: 'Super Admin Claimed',
+      detail: 'Initial master password configured with scrypt hashing.',
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    res.status(201).json({ token, user });
+  });
+
+  // Password Login with brute-force lockout protection
+  app.post('/api/auth/login', (req, res) => {
+    const db = ensureDb();
+    const body = req.body as {
+      mode?: 'super_admin' | 'staff';
+      email?: string;
+      password?: string;
+      storeId?: string;
+    };
+
+    const mode = body.mode === 'super_admin' ? 'super_admin' : 'staff';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const identifier = mode === 'super_admin' ? 'super_admin' : (body.email || '').trim().toLowerCase();
+    const rateKey = `${req.ip || 'local'}::${identifier || 'unknown'}`;
+
+    const lock = checkLoginLockout(rateKey);
+    if (lock.locked) {
+      res.status(429).json({
+        error: `Too many failed sign-in attempts. Try again in ${lock.retryAfterSec} seconds.`,
+      });
+      return;
+    }
+
+    if (!password) {
+      res.status(400).json({ error: 'Password is required.' });
+      return;
+    }
+
+    if (mode === 'super_admin') {
+      const envPass = getEnvSuperAdminPassword();
+      const valid = envPass
+        ? verifySecretConstantTime(password, envPass)
+        : verifyPassword(password, db.platformConfig?.superAdminPasswordHash);
+
+      if (!valid) {
+        const fail = recordFailedLogin(rateKey);
+        res.status(fail.locked ? 429 : 401).json({
+          error: fail.locked
+            ? `Too many failed attempts. Locked for ${fail.retryAfterSec} seconds.`
+            : `Incorrect Super Admin password (${fail.remainingAttempts} attempts left).`,
+        });
+        return;
+      }
+
+      clearFailedLogins(rateKey);
+      const user: AuthUser = {
+        id: 'super_admin',
+        role: 'super_admin',
+        name: 'Platform Super Admin',
+        permissions: FULL_PERMISSIONS,
+      };
+      const token = signSessionToken(user);
+      res.json({ token, user });
+      return;
+    }
+
+    if (!identifier) {
+      res.status(400).json({ error: 'Staff email is required.' });
+      return;
+    }
+
+    const candidates = db.staff.filter(
+      (s) =>
+        s.email.toLowerCase() === identifier &&
+        (!body.storeId || s.tenantId === body.storeId)
+    );
+    const matched = candidates.find((s) => verifyPassword(password, s.passwordHash));
+
+    if (!matched) {
+      const fail = recordFailedLogin(rateKey);
+      res.status(fail.locked ? 429 : 401).json({
+        error: fail.locked
+          ? `Too many failed attempts. Locked for ${fail.retryAfterSec} seconds.`
+          : `Invalid email or password (${fail.remainingAttempts} attempts left).`,
+      });
+      return;
+    }
+
+    if (!matched.active) {
+      res.status(403).json({ error: 'This staff account has been disabled by an Admin.' });
+      return;
+    }
+
+    clearFailedLogins(rateKey);
+    const user: AuthUser = {
+      id: matched.id,
+      role: matched.role,
+      tenantId: matched.tenantId,
+      name: matched.name,
+      email: matched.email,
+      permissions: matched.permissions,
+    };
+    const token = signSessionToken(user);
+    res.json({ token, user });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) revokeSessionToken(token);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/change-password', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+
+    const body = req.body as { currentPassword?: string; newPassword?: string };
+    const strengthErr = validatePasswordStrength(body.newPassword || '');
+    if (strengthErr) {
+      res.status(400).json({ error: strengthErr });
+      return;
+    }
+
+    if (auth.role === 'super_admin') {
+      const envPass = getEnvSuperAdminPassword();
+      if (envPass) {
+        res.status(400).json({
+          error: 'Super Admin password is controlled by SUPER_ADMIN_PASSWORD in server environment.',
+        });
+        return;
+      }
+      if (!verifyPassword(body.currentPassword || '', db.platformConfig?.superAdminPasswordHash)) {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+      db.platformConfig.superAdminPasswordHash = hashPassword(body.newPassword!);
+      invalidateSubjectSessions('super_admin');
+      const token = signSessionToken(auth);
+      recordAudit(db, req, {
+        tenantName: 'Platform Global',
+        action: 'Master Password Changed',
+        detail: 'Super Admin master password rotated.',
+      });
+      saveDb(db);
+      res.json({ ok: true, token });
+      return;
+    }
+
+    const member = db.staff.find((s) => s.id === auth.id);
+    if (!member || !verifyPassword(body.currentPassword || '', member.passwordHash)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    member.passwordHash = hashPassword(body.newPassword!);
+    invalidateSubjectSessions(member.id);
+    const token = signSessionToken(auth);
+    const tenant = db.tenants.find((t) => t.id === member.tenantId);
+    recordAudit(db, req, {
+      tenantId: member.tenantId,
+      tenantName: tenant?.name || member.tenantId,
+      action: 'Password Changed',
+      detail: `${member.name} updated their account password.`,
+    });
+    saveDb(db);
+    res.json({ ok: true, token });
+  });
+
+  // Application branding is stored separately from tenant/business records.
+  app.put('/api/app-settings', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Only the Application Owner (Platform Super Admin) can change application branding.' });
+      return;
+    }
+    const appName = typeof req.body?.appName === 'string' ? req.body.appName.trim() : '';
+    if (!appName || appName.length > 48 || /[<>\\r\\n]/.test(appName)) {
+      res.status(400).json({ error: 'App name must be 1–48 characters and cannot contain markup or line breaks.' });
+      return;
+    }
+    writeAppSettings(appName);
+    res.json({ ok: true, appName });
+  });
+
+  // Tenant-scoped backup: Store Owner can export only their own tenant records.
+  app.get('/api/tenant-backup', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'store_owner' || !auth.tenantId) {
+      res.status(403).json({ error: 'Only the Store Owner can create a backup for their own shop.' });
+      return;
+    }
+    try {
+      const payload = buildTenantBackupPayload(db, auth.tenantId);
+      const safeTenant = auth.tenantId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="kala-pos-tenant-${safeTenant}-${new Date().toISOString().replace(/[:.]/g, '-')}.json"`);
+      res.send(JSON.stringify(payload, null, 2));
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Tenant backup failed.' });
+    }
+  });
+
+  // Tenant restore replaces only records belonging to the authenticated tenant.
+  app.post('/api/tenant-backup/restore', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'store_owner' || !auth.tenantId) {
+      res.status(403).json({ error: 'Only the Store Owner can restore their own shop backup.' });
+      return;
+    }
+
+    const backup = req.body as {
+      format?: string; version?: number; tenantId?: string; sha256?: string;
+      tenantData?: Record<string, unknown>;
+    };
+    if (backup?.format !== 'KALA_POS_TENANT_BACKUP' || backup.version !== 1 ||
+        backup.tenantId !== auth.tenantId || !backup.tenantData || typeof backup.tenantData !== 'object') {
+      res.status(400).json({ error: 'Invalid tenant backup or tenant identity mismatch. This backup belongs to a different shop or format.' });
+      return;
+    }
+    const tenantData = backup.tenantData;
+    const incomingTenant = tenantData.tenant as Record<string, unknown> | undefined;
+    if (!incomingTenant || incomingTenant.id !== auth.tenantId) {
+      res.status(400).json({ error: 'Backup tenant identity validation failed.' });
+      return;
+    }
+    for (const key of TENANT_BACKUP_COLLECTIONS) {
+      const rows = tenantData[key];
+      if (!Array.isArray(rows) || rows.some((row: any) => !row || row.tenantId !== auth.tenantId)) {
+        res.status(400).json({ error: `Backup validation failed: ${key} is missing or contains records outside this tenant.` });
+        return;
+      }
+    }
+    const restoredStaff = tenantData.staff as any[];
+    const validRoles = new Set(['store_owner', 'manager', 'cashier']);
+    const staffInvalid = restoredStaff.some((member: any) =>
+      typeof member.id !== 'string' || !member.id ||
+      !validRoles.has(member.role) ||
+      typeof member.active !== 'boolean' ||
+      !member.permissions || typeof member.permissions !== 'object' ||
+      ['viewCostPrice', 'applyDiscount', 'processRefund', 'manageCatalog', 'closeShift', 'editSettings']
+        .some((key) => typeof member.permissions[key] !== 'boolean')
+    );
+    const authenticatedOwnerRestored = restoredStaff.some((member: any) =>
+      member.id === auth.id && member.role === 'store_owner' && member.active === true
+    );
+    if (staffInvalid || !authenticatedOwnerRestored) {
+      res.status(400).json({ error: 'Staff validation failed. Backup must contain valid non-platform staff roles and the currently signed-in active Store Owner account.' });
+      return;
+    }
+    const canonical = JSON.stringify(tenantData, null, 2);
+    const digest = crypto.createHash('sha256').update(canonical, 'utf-8').digest('hex');
+    if (typeof backup.sha256 !== 'string' || backup.sha256 !== digest) {
+      res.status(400).json({ error: 'Tenant backup checksum mismatch. The file may be damaged or modified.' });
+      return;
+    }
+
+    try {
+      const existingTenant = db.tenants.find((item) => item.id === auth.tenantId);
+      if (!existingTenant) {
+        res.status(404).json({ error: 'This shop no longer exists. Tenant backup cannot create or provision a tenant.' });
+        return;
+      }
+
+      // Keep platform-controlled subscription/plan fields from the live database.
+      const restoredTenant = incomingTenant as unknown as Tenant;
+      const nextDb = JSON.parse(JSON.stringify(db)) as PosDatabase;
+      const targetTenant = nextDb.tenants.find((item) => item.id === auth.tenantId)!;
+      targetTenant.name = String(restoredTenant.name || targetTenant.name).slice(0, 100);
+      targetTenant.city = String(restoredTenant.city || targetTenant.city).slice(0, 100);
+      targetTenant.ownerName = String(restoredTenant.ownerName || targetTenant.ownerName).slice(0, 100);
+      targetTenant.ownerEmail = String(restoredTenant.ownerEmail || targetTenant.ownerEmail).slice(0, 254);
+      if (['retail', 'restaurant', 'fashion'].includes(String(restoredTenant.businessMode))) {
+        targetTenant.businessMode = restoredTenant.businessMode;
+      }
+      if (typeof restoredTenant.taxRatePercent === 'number' && restoredTenant.taxRatePercent >= 0 && restoredTenant.taxRatePercent <= 30) {
+        targetTenant.taxRatePercent = restoredTenant.taxRatePercent;
+      }
+      targetTenant.receiptFooter = String(restoredTenant.receiptFooter || '').slice(0, 500);
+      targetTenant.salesChannelId = targetTenant.salesChannelId;
+      targetTenant.stockLocationId = targetTenant.stockLocationId;
+
+      // Platform audit history and rental invoices are deliberately not tenant-restorable.
+      // Keep them from the live database; only tenant-operational collections are replaced.
+      for (const key of TENANT_BACKUP_COLLECTIONS) {
+        const currentRows = (nextDb as unknown as Record<string, any[]>)[key] || [];
+        const preserved = currentRows.filter((row: any) => row?.tenantId !== auth.tenantId);
+        const restoredRows = tenantData[key] as any[];
+        (nextDb as unknown as Record<string, any[]>)[key] = [...preserved, ...restoredRows];
+      }
+      targetTenant.staffCount = nextDb.staff.filter((member) => member.tenantId === auth.tenantId).length;
+
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const safeName = auth.tenantId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safetyName = `tenant-${safeName}-pre-restore-${stamp}.json`;
+      fs.mkdirSync(BACKUP_DIR, { recursive: true });
+      const safetyPayload = buildTenantBackupPayload(db, auth.tenantId);
+      const safetyPath = path.join(BACKUP_DIR, safetyName);
+      const safetyTemp = `${safetyPath}.tmp`;
+      fs.writeFileSync(safetyTemp, JSON.stringify(safetyPayload, null, 2), 'utf-8');
+      JSON.parse(fs.readFileSync(safetyTemp, 'utf-8'));
+      fs.renameSync(safetyTemp, safetyPath);
+
+      recordAudit(nextDb, req, {
+        tenantId: auth.tenantId,
+        tenantName: targetTenant.name,
+        action: 'Tenant Backup Restored',
+        detail: 'Store Owner restored a verified tenant-scoped backup. Platform subscription settings and other tenants were preserved.',
+      });
+      saveDb(nextDb);
+      res.json({
+        ok: true,
+        safetyBackup: safetyName,
+        message: 'This shop backup was restored. Other shops and platform subscription settings were preserved. Please sign in again.',
+      });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Tenant restore failed.' });
+    }
+  });
+
+  // Full database backup. This is intentionally restricted to Store Owner / Super Admin.
+  app.get('/api/backup', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Only the Application Owner can create a full application backup.' });
+      return;
+    }
+    const payload = buildBackupPayload(db, 'manual');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="kala-pos-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json"`);
+    res.send(JSON.stringify(payload, null, 2));
+  });
+
+  app.get('/api/backup/status', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Only the Application Owner can view global backup status.' });
+      return;
+    }
+    let backups: Array<{ name: string; createdAt: string; sizeBytes: number }> = [];
+    if (fs.existsSync(BACKUP_DIR)) {
+      backups = fs.readdirSync(BACKUP_DIR).filter((name) => name.endsWith('.json')).map((name) => {
+        const stat = fs.statSync(path.join(BACKUP_DIR, name));
+        return { name, createdAt: stat.mtime.toISOString(), sizeBytes: stat.size };
+      }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    }
+    res.json({ automaticBackupEnabled: true, intervalHours: 24, retentionCount: AUTO_BACKUP_RETENTION, backups });
+  });
+
+  // Restore is explicit and creates a verified safety copy before replacing the live DB.
+  app.post('/api/backup/restore', (req: AuthenticatedRequest, res) => {
+    const currentDb = ensureDb();
+    const auth = requireAuth(req, res, currentDb);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Only the Application Owner can restore a full application backup.' });
+      return;
+    }
+    const backup = req.body as { format?: string; version?: number; sha256?: string; database?: unknown; appName?: string };
+    if (backup?.format !== 'KALA_POS_BACKUP' || backup.version !== 1 || !backup.database || typeof backup.database !== 'object') {
+      res.status(400).json({ error: 'Unsupported or invalid backup file.' });
+      return;
+    }
+    const database = backup.database as Record<string, unknown>;
+    if (!Array.isArray(database.tenants) || !Array.isArray(database.products) ||
+        !Array.isArray(database.orders) || !Array.isArray(database.staff)) {
+      res.status(400).json({ error: 'Backup validation failed: required business data collections are missing.' });
+      return;
+    }
+    const canonical = JSON.stringify(backup.database, null, 2);
+    const digest = crypto.createHash('sha256').update(canonical, 'utf-8').digest('hex');
+    // Validate the digest against the exact canonical database object before restore.
+    if (typeof backup.sha256 !== 'string' || backup.sha256 !== digest) {
+      res.status(400).json({ error: 'Backup checksum mismatch. The file may be damaged or modified.' });
+      return;
+    }
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      const safetyName = `pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      const safetyPath = path.join(DATA_DIR, safetyName);
+      fs.copyFileSync(DB_FILE, safetyPath);
+      const tempPath = `${DB_FILE}.restore.tmp`;
+      fs.writeFileSync(tempPath, JSON.stringify(backup.database, null, 2), 'utf-8');
+      JSON.parse(fs.readFileSync(tempPath, 'utf-8'));
+      fs.renameSync(tempPath, DB_FILE);
+      if (typeof backup.appName === 'string' && backup.appName.trim() && backup.appName.length <= 48) {
+        writeAppSettings(backup.appName.trim());
+      }
+      res.json({ ok: true, safetyBackup: safetyName, message: 'Backup restored. Please sign in again to reload the restored data.' });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Restore failed.' });
+    }
+  });
+
+  app.get('/api/bootstrap', async (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const medusa = await checkMedusaConnection();
+    const cleanDb = sanitizeDatabaseForUser(db, auth, Boolean(getEnvSuperAdminPassword()));
+    res.json({ ...cleanDb, medusa, currentUser: auth });
+  });
+
+  app.get('/api/medusa/status', async (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const medusa = await checkMedusaConnection();
+    res.json(medusa);
+  });
+
+  app.post('/api/tenants', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Super Admin role required to provision new tenants.' });
+      return;
+    }
+    const body = req.body as {
+      name?: string;
+      city?: string;
+      ownerName?: string;
+      ownerEmail?: string;
+      ownerPassword?: string;
+      businessMode?: BusinessMode;
+      planTier?: PlanTier;
+    };
+
+    if (!body.name?.trim() || !body.ownerName?.trim()) {
+      res.status(400).json({ error: 'Store name and owner name are required.' });
+      return;
+    }
+
+    if (body.ownerPassword) {
+      const pwErr = validatePasswordStrength(body.ownerPassword);
+      if (pwErr) {
+        res.status(400).json({ error: pwErr });
+        return;
+      }
+    }
+
+    const planTier: PlanTier = body.planTier && PLAN_CATALOG[body.planTier] ? body.planTier : 'starter';
+    const businessMode: BusinessMode =
+      body.businessMode === 'restaurant' || body.businessMode === 'fashion' ? body.businessMode : 'retail';
+    const plan = PLAN_CATALOG[planTier];
+    const id = `ten_${Date.now()}`;
+    const expires = new Date();
+    expires.setDate(expires.getDate() + (db.platformConfig?.defaultTrialDays || 30));
+
+    const newTenant: Tenant = {
+      id,
+      name: body.name.trim(),
+      city: body.city?.trim() || 'Yangon',
+      ownerName: body.ownerName.trim(),
+      ownerEmail: body.ownerEmail?.trim() || `owner@${id}.mm`,
+      businessMode,
+      planTier,
+      status: 'active',
+      expiresAt: expires.toISOString(),
+      monthlyFeeMmk: plan.monthlyFeeMmk,
+      taxRatePercent: 5,
+      receiptFooter: `Thank you for visiting ${body.name.trim()}.`,
+      salesChannelId: `sc_${id.slice(-6).toUpperCase()}`,
+      stockLocationId: `sloc_${id.slice(-6).toUpperCase()}`,
+      staffCount: 1,
+      createdAt: new Date().toISOString(),
+    };
+
+    db.tenants.push(newTenant);
+    const starterProducts = createStarterProductsForTenant(newTenant);
+    db.products.push(...starterProducts);
+
+    db.staff.push({
+      id: `stf_${Date.now()}`,
+      tenantId: newTenant.id,
+      name: newTenant.ownerName,
+      email: newTenant.ownerEmail,
+      role: 'store_owner',
+      passwordHash: body.ownerPassword ? hashPassword(body.ownerPassword) : undefined,
+      active: true,
+      permissions: defaultPermissionsForRole('store_owner'),
+      createdAt: new Date().toISOString(),
+    });
+
+    if (businessMode === 'restaurant') {
+      for (let i = 1; i <= 4; i++) {
+        db.tables.push({
+          id: `tbl_${id}_${i}`,
+          tenantId: id,
+          label: `Table 0${i}`,
+          seats: i <= 2 ? 2 : 4,
+          status: 'available',
+        });
+      }
+    }
+
+    recordAudit(db, req, {
+      tenantId: newTenant.id,
+      tenantName: newTenant.name,
+      action: 'Tenant Provisioned',
+      detail: `Created ${plan.name} plan in ${businessMode} mode.`,
+    });
+
+    saveDb(db);
+    res.status(201).json({ tenant: newTenant, products: starterProducts });
+  });
+
+  app.patch('/api/tenants/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const tenant = db.tenants.find((t) => t.id === req.params.id);
+    if (!tenant) {
+      res.status(404).json({ error: 'Tenant not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+
+    const body = req.body as {
+      planTier?: PlanTier;
+      status?: TenantStatus;
+      renewDays?: number;
+      businessMode?: BusinessMode;
+      taxRatePercent?: number;
+      receiptFooter?: string;
+      name?: string;
+      city?: string;
+      ownerName?: string;
+      ownerEmail?: string;
+      monthlyFeeMmk?: number;
+      expiresAt?: string;
+      customMaxProducts?: number | null;
+      customMaxStaff?: number | null;
+      featureFlags?: Partial<TenantFeatureFlags>;
+    };
+
+    const isPlanOrStatusEdit =
+      body.planTier !== undefined ||
+      body.status !== undefined ||
+      body.renewDays !== undefined ||
+      body.monthlyFeeMmk !== undefined ||
+      body.expiresAt !== undefined ||
+      body.customMaxProducts !== undefined ||
+      body.customMaxStaff !== undefined ||
+      body.featureFlags !== undefined;
+    if (isPlanOrStatusEdit && auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Only Super Admin can change subscription plan, status, or module flags.' });
+      return;
+    }
+    if (!isPlanOrStatusEdit && !hasPermission(auth, 'editSettings')) {
+      res.status(403).json({ error: 'Your role does not have permission to modify store settings.' });
+      return;
+    }
+
+    if (body.planTier && PLAN_CATALOG[body.planTier]) {
+      tenant.planTier = body.planTier;
+      if (typeof body.monthlyFeeMmk !== 'number') {
+        tenant.monthlyFeeMmk = PLAN_CATALOG[body.planTier].monthlyFeeMmk;
+      }
+      recordAudit(db, req, {
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        action: 'Plan Updated',
+        detail: `Switched subscription plan to ${PLAN_CATALOG[body.planTier].name}.`,
+      });
+    }
+    if (typeof body.monthlyFeeMmk === 'number' && body.monthlyFeeMmk >= 0) {
+      tenant.monthlyFeeMmk = Math.round(body.monthlyFeeMmk);
+    }
+    if (typeof body.expiresAt === 'string' && !Number.isNaN(Date.parse(body.expiresAt))) {
+      tenant.expiresAt = new Date(body.expiresAt).toISOString();
+    }
+    if (typeof body.city === 'string' && body.city.trim()) {
+      tenant.city = body.city.trim();
+    }
+    if (typeof body.ownerName === 'string' && body.ownerName.trim()) {
+      tenant.ownerName = body.ownerName.trim();
+    }
+    if (typeof body.ownerEmail === 'string' && body.ownerEmail.trim()) {
+      tenant.ownerEmail = body.ownerEmail.trim();
+    }
+    if (body.status && ['active', 'trial', 'suspended'].includes(body.status)) {
+      tenant.status = body.status;
+      recordAudit(db, req, {
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        action: body.status === 'suspended' ? 'Tenant Suspended' : 'Tenant Activated',
+        detail: `Subscription status changed to ${body.status}.`,
+      });
+    }
+    if (typeof body.renewDays === 'number' && body.renewDays > 0) {
+      const currentExpiry = new Date(tenant.expiresAt);
+      const base = currentExpiry > new Date() ? currentExpiry : new Date();
+      base.setDate(base.getDate() + body.renewDays);
+      tenant.expiresAt = base.toISOString();
+      tenant.status = 'active';
+      recordAudit(db, req, {
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        action: 'Subscription Renewed',
+        detail: `Extended rental by +${body.renewDays} days.`,
+      });
+    }
+    if (body.customMaxProducts !== undefined) {
+      tenant.customMaxProducts =
+        typeof body.customMaxProducts === 'number' && body.customMaxProducts > 0
+          ? Math.round(body.customMaxProducts)
+          : undefined;
+    }
+    if (body.customMaxStaff !== undefined) {
+      tenant.customMaxStaff =
+        typeof body.customMaxStaff === 'number' && body.customMaxStaff > 0
+          ? Math.round(body.customMaxStaff)
+          : undefined;
+    }
+    if (body.featureFlags) {
+      const currentFlags: TenantFeatureFlags = tenant.featureFlags || {
+        retailMode: true,
+        restaurantMode: true,
+        fashionMode: true,
+        receiptPrinting: true,
+        staffRbac: true,
+      };
+      tenant.featureFlags = { ...currentFlags, ...body.featureFlags };
+      recordAudit(db, req, {
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        action: 'Feature Modules Updated',
+        detail: `Updated allowed modules for ${tenant.name}.`,
+      });
+    }
+    if (body.businessMode && ['retail', 'restaurant', 'fashion'].includes(body.businessMode)) {
+      tenant.businessMode = body.businessMode;
+      if (body.businessMode === 'restaurant' && !db.tables.some((tbl) => tbl.tenantId === tenant.id)) {
+        for (let i = 1; i <= 4; i++) {
+          db.tables.push({
+            id: `tbl_${tenant.id}_${i}`,
+            tenantId: tenant.id,
+            label: `Table 0${i}`,
+            seats: i <= 2 ? 2 : 4,
+            status: 'available',
+          });
+        }
+      }
+      recordAudit(db, req, {
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        action: 'Store Mode Switched',
+        detail: `Business mode changed to ${body.businessMode}.`,
+      });
+    }
+    if (typeof body.taxRatePercent === 'number' && body.taxRatePercent >= 0 && body.taxRatePercent <= 30) {
+      tenant.taxRatePercent = body.taxRatePercent;
+    }
+    if (typeof body.receiptFooter === 'string') {
+      tenant.receiptFooter = body.receiptFooter.trim();
+    }
+    if (typeof body.name === 'string' && body.name.trim()) {
+      tenant.name = body.name.trim();
+    }
+
+    saveDb(db);
+    res.json({ tenant });
+  });
+
+  app.delete('/api/tenants/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Super Admin role required to delete tenants.' });
+      return;
+    }
+    if (db.tenants.length <= 1) {
+      res.status(400).json({ error: 'Cannot delete the last remaining tenant store.' });
+      return;
+    }
+    const idx = db.tenants.findIndex((t) => t.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Tenant not found.' });
+      return;
+    }
+    const [removed] = db.tenants.splice(idx, 1);
+    db.products = db.products.filter((p) => p.tenantId !== removed.id);
+    db.orders = db.orders.filter((o) => o.tenantId !== removed.id);
+    db.tables = db.tables.filter((t) => t.tenantId !== removed.id);
+    db.shifts = db.shifts.filter((s) => s.tenantId !== removed.id);
+    db.staff = db.staff.filter((s) => s.tenantId !== removed.id);
+    db.customers = db.customers.filter((c) => c.tenantId !== removed.id);
+    db.creditTransactions = db.creditTransactions.filter((ct) => ct.tenantId !== removed.id);
+    db.itemLedger = db.itemLedger.filter((le) => le.tenantId !== removed.id);
+    db.expenses = db.expenses.filter((e) => e.tenantId !== removed.id);
+    db.heldTickets = db.heldTickets.filter((h) => h.tenantId !== removed.id);
+
+    recordAudit(db, req, {
+      tenantName: removed.name,
+      action: 'Tenant Removed',
+      detail: `Removed rented shop ${removed.name} (${removed.city}).`,
+    });
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/products', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!hasPermission(auth, 'manageCatalog')) {
+      res.status(403).json({ error: 'Catalog management permission required.' });
+      return;
+    }
+    const body = req.body as {
+      tenantId?: string;
+      title?: string;
+      category?: string;
+      unit?: string;
+      supplier?: string;
+      batchNo?: string;
+      description?: string;
+      taxExempt?: boolean;
+      sku?: string;
+      barcode?: string;
+      variantTitle?: string;
+      priceMmk?: number;
+      costMmk?: number;
+      inventoryQty?: number;
+      lowStockThreshold?: number;
+      expiryDate?: string;
+      options?: Record<string, string>;
+      variants?: Array<Partial<ProductVariant>>;
+      modifiers?: ProductModifierGroup[];
+    };
+
+    const tenant = db.tenants.find((t) => t.id === body.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Store tenant not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+
+    if (db.platformConfig?.maintenanceReadOnly) {
+      res.status(403).json({ error: 'Platform is currently in global read-only maintenance mode.' });
+      return;
+    }
+
+    if (tenant.status === 'suspended') {
+      res.status(403).json({ error: 'Store subscription is suspended. Renew plan to add catalog items.' });
+      return;
+    }
+
+    const plan = PLAN_CATALOG[tenant.planTier];
+    const maxProducts = tenant.customMaxProducts || plan.maxProducts;
+    const currentCount = db.products.filter((p) => p.tenantId === tenant.id).length;
+    if (db.platformConfig?.enforcePlanLimits !== false && currentCount >= maxProducts) {
+      res.status(403).json({
+        error: `${plan.name} plan limit reached (${maxProducts} products). Upgrade plan or adjust tenant quota.`,
+      });
+      return;
+    }
+
+    const basePrice = body.variants?.[0]?.priceMmk ?? body.priceMmk ?? 0;
+    if (!body.title?.trim() || typeof basePrice !== 'number' || basePrice <= 0) {
+      res.status(400).json({ error: 'Product title and valid price are required.' });
+      return;
+    }
+
+    const id = `prod_${Date.now()}`;
+    const variants: ProductVariant[] =
+      body.variants && body.variants.length > 0
+        ? body.variants.map((v, idx) => {
+            const p = Math.max(100, Math.round(Number(v.priceMmk) || basePrice));
+            return {
+              id: `var_${Date.now()}_${idx}`,
+              title: v.title?.trim() || 'Standard',
+              sku: v.sku?.trim() || `SKU-${Date.now().toString().slice(-4)}-${idx + 1}`,
+              barcode: v.barcode?.trim() || `${Math.floor(8850000 + Math.random() * 999999)}`,
+              priceMmk: p,
+              costMmk: Math.max(0, Math.round(Number(v.costMmk) || p * 0.6)),
+              inventoryQty: Math.max(0, Math.round(Number(v.inventoryQty) ?? 20)),
+              lowStockThreshold: Math.max(1, Math.round(Number(v.lowStockThreshold) || 5)),
+              options: v.options || { Variant: v.title?.trim() || 'Standard' },
+            };
+          })
+        : [
+            {
+              id: `var_${Date.now()}`,
+              title: body.variantTitle?.trim() || 'Standard',
+              sku: body.sku?.trim() || `SKU-${Date.now().toString().slice(-5)}`,
+              barcode: body.barcode?.trim() || `${Math.floor(8850000 + Math.random() * 999999)}`,
+              priceMmk: Math.round(basePrice),
+              costMmk: Math.round(body.costMmk || basePrice * 0.6),
+              inventoryQty: Math.max(0, Math.round(body.inventoryQty ?? 20)),
+              lowStockThreshold: Math.max(1, Math.round(body.lowStockThreshold || 5)),
+              options: body.options || { Variant: body.variantTitle?.trim() || 'Standard' },
+            },
+          ];
+
+    const newProduct: Product = {
+      id,
+      tenantId: tenant.id,
+      title: body.title.trim(),
+      handle: body.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+      category: body.category?.trim() || 'General',
+      unit: body.unit?.trim() || 'pcs',
+      supplier: body.supplier?.trim() || undefined,
+      batchNo: body.batchNo?.trim() || undefined,
+      description: body.description?.trim() || undefined,
+      taxExempt: Boolean(body.taxExempt),
+      expiryDate: body.expiryDate?.trim() || undefined,
+      modifiers: body.modifiers && body.modifiers.length > 0 ? body.modifiers : undefined,
+      variants,
+      createdAt: new Date().toISOString(),
+    };
+
+    db.products.push(newProduct);
+    for (const v of newProduct.variants) {
+      appendItemLedger(db, {
+        tenantId: tenant.id,
+        productId: newProduct.id,
+        productTitle: newProduct.title,
+        variantId: v.id,
+        variantTitle: v.title,
+        sku: v.sku,
+        type: 'opening_stock',
+        qtyDelta: v.inventoryQty,
+        balanceAfter: v.inventoryQty,
+        unitCostMmk: v.costMmk,
+        unitPriceMmk: v.priceMmk,
+        referenceId: 'CREATE',
+        note: 'Initial product creation',
+        actorName: auth.name,
+      });
+    }
+    saveDb(db);
+    res.status(201).json({ product: newProduct });
+  });
+
+  app.post('/api/products/bulk', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!hasPermission(auth, 'manageCatalog')) {
+      res.status(403).json({ error: 'Catalog management permission required for bulk import.' });
+      return;
+    }
+
+    const body = req.body as {
+      tenantId?: string;
+      upsertBySku?: boolean;
+      rows?: Array<{
+        title?: string;
+        category?: string;
+        variantTitle?: string;
+        sku?: string;
+        barcode?: string;
+        unit?: string;
+        supplier?: string;
+        batchNo?: string;
+        description?: string;
+        taxExempt?: boolean;
+        priceMmk?: number;
+        costMmk?: number;
+        inventoryQty?: number;
+        lowStockThreshold?: number;
+        expiryDate?: string;
+      }>;
+    };
+
+    const tenant = db.tenants.find((t) => t.id === body.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Store tenant not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+    if (db.platformConfig?.maintenanceReadOnly) {
+      res.status(403).json({ error: 'Platform is currently in global read-only maintenance mode.' });
+      return;
+    }
+    if (tenant.status === 'suspended') {
+      res.status(403).json({ error: 'Store subscription is suspended. Renew plan to import catalog items.' });
+      return;
+    }
+    if (!Array.isArray(body.rows) || body.rows.length === 0) {
+      res.status(400).json({ error: 'CSV rows array is empty.' });
+      return;
+    }
+
+    const plan = PLAN_CATALOG[tenant.planTier];
+    const maxProducts = tenant.customMaxProducts || plan.maxProducts;
+    let currentProductCount = db.products.filter((p) => p.tenantId === tenant.id).length;
+    const upsertBySku = body.upsertBySku !== false;
+
+    let createdProducts = 0;
+    let createdVariants = 0;
+    let updatedVariants = 0;
+    let skippedRows = 0;
+    const errors: string[] = [];
+
+    const nowMs = Date.now();
+
+    body.rows.forEach((row, index) => {
+      const title = row.title?.trim();
+      const priceMmk = Math.round(Number(row.priceMmk) || 0);
+      if (!title || priceMmk <= 0) {
+        skippedRows += 1;
+        errors.push(`Row ${index + 1}: missing product title or valid price.`);
+        return;
+      }
+
+      const category = row.category?.trim() || 'General';
+      const variantTitle = row.variantTitle?.trim() || 'Standard';
+      const cleanSku = row.sku?.trim();
+      const cleanBarcode = row.barcode?.trim() || `${Math.floor(8850000 + Math.random() * 999999)}`;
+      const costMmk = Math.max(0, Math.round(Number(row.costMmk) || Math.round(priceMmk * 0.6)));
+      const inventoryQty = Math.max(0, Math.round(Number(row.inventoryQty) ?? 0));
+      const lowStockThreshold = Math.max(1, Math.round(Number(row.lowStockThreshold) || 5));
+
+      // 1. Check SKU upsert against existing tenant products
+      if (upsertBySku && cleanSku) {
+        const existingProd = db.products.find(
+          (p) =>
+            p.tenantId === tenant.id &&
+            p.variants.some((v) => v.sku.toLowerCase() === cleanSku.toLowerCase())
+        );
+        if (existingProd) {
+          const existingVar = existingProd.variants.find(
+            (v) => v.sku.toLowerCase() === cleanSku.toLowerCase()
+          )!;
+          const prevQty = existingVar.inventoryQty;
+          existingVar.title = variantTitle || existingVar.title;
+          existingVar.priceMmk = Math.max(100, priceMmk);
+          existingVar.costMmk = costMmk;
+          existingVar.inventoryQty = inventoryQty;
+          existingVar.lowStockThreshold = lowStockThreshold;
+          if (row.barcode?.trim()) existingVar.barcode = row.barcode.trim();
+
+          if (row.unit?.trim()) existingProd.unit = row.unit.trim();
+          if (row.supplier?.trim()) existingProd.supplier = row.supplier.trim();
+          if (row.batchNo?.trim()) existingProd.batchNo = row.batchNo.trim();
+          if (row.description?.trim()) existingProd.description = row.description.trim();
+          if (row.expiryDate?.trim()) existingProd.expiryDate = row.expiryDate.trim();
+          if (typeof row.taxExempt === 'boolean') existingProd.taxExempt = row.taxExempt;
+
+          if (inventoryQty !== prevQty) {
+            appendItemLedger(db, {
+              tenantId: tenant.id,
+              productId: existingProd.id,
+              productTitle: existingProd.title,
+              variantId: existingVar.id,
+              variantTitle: existingVar.title,
+              sku: existingVar.sku,
+              type: 'csv_import',
+              qtyDelta: inventoryQty - prevQty,
+              balanceAfter: inventoryQty,
+              unitCostMmk: costMmk,
+              unitPriceMmk: existingVar.priceMmk,
+              referenceId: 'CSV-UPSERT',
+              note: `CSV catalog update (${prevQty} -> ${inventoryQty})`,
+              actorName: auth.name,
+            });
+          }
+
+          updatedVariants += 1;
+          return;
+        }
+      }
+
+      // 2. Group into an existing product of same title & category (multi-variant CSV rows)
+      const sameProduct = db.products.find(
+        (p) =>
+          p.tenantId === tenant.id &&
+          p.title.toLowerCase() === title.toLowerCase() &&
+          p.category.toLowerCase() === category.toLowerCase()
+      );
+
+      const newVariant: ProductVariant = {
+        id: `var_${nowMs}_${index}`,
+        title: variantTitle,
+        sku: cleanSku || `CSV-${nowMs.toString().slice(-4)}-${index + 1}`,
+        barcode: cleanBarcode,
+        priceMmk: Math.max(100, priceMmk),
+        costMmk,
+        inventoryQty,
+        lowStockThreshold,
+        options: { Variant: variantTitle },
+      };
+
+      if (sameProduct) {
+        sameProduct.variants.push(newVariant);
+        if (row.expiryDate?.trim() && !sameProduct.expiryDate) {
+          sameProduct.expiryDate = row.expiryDate.trim();
+        }
+        if (row.unit?.trim() && !sameProduct.unit) sameProduct.unit = row.unit.trim();
+        if (row.supplier?.trim() && !sameProduct.supplier) sameProduct.supplier = row.supplier.trim();
+        if (row.batchNo?.trim() && !sameProduct.batchNo) sameProduct.batchNo = row.batchNo.trim();
+        appendItemLedger(db, {
+          tenantId: tenant.id,
+          productId: sameProduct.id,
+          productTitle: sameProduct.title,
+          variantId: newVariant.id,
+          variantTitle: newVariant.title,
+          sku: newVariant.sku,
+          type: 'csv_import',
+          qtyDelta: inventoryQty,
+          balanceAfter: inventoryQty,
+          unitCostMmk: costMmk,
+          unitPriceMmk: newVariant.priceMmk,
+          referenceId: 'CSV-VAR',
+          note: 'Added variant via CSV import',
+          actorName: auth.name,
+        });
+        createdVariants += 1;
+        return;
+      }
+
+      // 3. Enforce tenant plan quota for new products
+      if (db.platformConfig?.enforcePlanLimits !== false && currentProductCount >= maxProducts) {
+        skippedRows += 1;
+        errors.push(`Row ${index + 1} (${title}): plan quota limit (${maxProducts}) reached.`);
+        return;
+      }
+
+      const newProduct: Product = {
+        id: `prod_${nowMs}_${index}`,
+        tenantId: tenant.id,
+        title,
+        handle: title.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        category,
+        unit: row.unit?.trim() || 'pcs',
+        supplier: row.supplier?.trim() || undefined,
+        batchNo: row.batchNo?.trim() || undefined,
+        description: row.description?.trim() || undefined,
+        taxExempt: Boolean(row.taxExempt),
+        expiryDate: row.expiryDate?.trim() || undefined,
+        variants: [newVariant],
+        createdAt: new Date().toISOString(),
+      };
+      db.products.push(newProduct);
+      appendItemLedger(db, {
+        tenantId: tenant.id,
+        productId: newProduct.id,
+        productTitle: newProduct.title,
+        variantId: newVariant.id,
+        variantTitle: newVariant.title,
+        sku: newVariant.sku,
+        type: 'csv_import',
+        qtyDelta: inventoryQty,
+        balanceAfter: inventoryQty,
+        unitCostMmk: costMmk,
+        unitPriceMmk: newVariant.priceMmk,
+        referenceId: 'CSV-NEW',
+        note: 'Initial stock via CSV import',
+        actorName: auth.name,
+      });
+      currentProductCount += 1;
+      createdProducts += 1;
+      createdVariants += 1;
+    });
+
+    recordAudit(db, req, {
+      tenantId: tenant.id,
+      tenantName: tenant.name,
+      action: 'CSV Catalog Import',
+      detail: `Created ${createdProducts} products (${createdVariants} variants), updated ${updatedVariants}, skipped ${skippedRows}.`,
+    });
+
+    saveDb(db);
+    res.status(201).json({
+      createdProducts,
+      createdVariants,
+      updatedVariants,
+      skippedRows,
+      errors,
+    });
+  });
+
+  app.patch('/api/products/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!hasPermission(auth, 'manageCatalog')) {
+      res.status(403).json({ error: 'Catalog management permission required.' });
+      return;
+    }
+    const product = db.products.find((p) => p.id === req.params.id);
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, product.tenantId, res)) return;
+    const body = req.body as {
+      title?: string;
+      category?: string;
+      unit?: string | null;
+      supplier?: string | null;
+      batchNo?: string | null;
+      description?: string | null;
+      taxExempt?: boolean;
+      expiryDate?: string | null;
+      variants?: ProductVariant[];
+      modifiers?: ProductModifierGroup[];
+    };
+    if (body.title?.trim()) product.title = body.title.trim();
+    if (body.category?.trim()) product.category = body.category.trim();
+    if (body.unit !== undefined) product.unit = body.unit?.trim() || undefined;
+    if (body.supplier !== undefined) product.supplier = body.supplier?.trim() || undefined;
+    if (body.batchNo !== undefined) product.batchNo = body.batchNo?.trim() || undefined;
+    if (body.description !== undefined) product.description = body.description?.trim() || undefined;
+    if (typeof body.taxExempt === 'boolean') product.taxExempt = body.taxExempt;
+    if (body.expiryDate !== undefined) {
+      product.expiryDate = body.expiryDate?.trim() || undefined;
+    }
+    if (Array.isArray(body.variants) && body.variants.length > 0) {
+      const oldVariantQty = new Map(product.variants.map((v) => [v.id, v.inventoryQty]));
+      product.variants = body.variants.map((v, idx) => ({
+        id: v.id || `var_${Date.now()}_${idx}`,
+        title: v.title?.trim() || 'Standard',
+        sku: v.sku?.trim() || `SKU-${Date.now().toString().slice(-4)}-${idx + 1}`,
+        barcode: v.barcode?.trim() || `${Math.floor(8850000 + Math.random() * 999999)}`,
+        priceMmk: Math.max(100, Math.round(Number(v.priceMmk) || 1000)),
+        costMmk: Math.max(0, Math.round(Number(v.costMmk) || 0)),
+        inventoryQty: Math.max(0, Math.round(Number(v.inventoryQty) || 0)),
+        lowStockThreshold: Math.max(1, Math.round(Number(v.lowStockThreshold) || 5)),
+        options: v.options || { Variant: v.title?.trim() || 'Standard' },
+      }));
+      for (const v of product.variants) {
+        const prev = oldVariantQty.get(v.id);
+        if (prev === undefined && v.inventoryQty > 0) {
+          appendItemLedger(db, {
+            tenantId: product.tenantId,
+            productId: product.id,
+            productTitle: product.title,
+            variantId: v.id,
+            variantTitle: v.title,
+            sku: v.sku,
+            type: 'opening_stock',
+            qtyDelta: v.inventoryQty,
+            balanceAfter: v.inventoryQty,
+            unitCostMmk: v.costMmk,
+            unitPriceMmk: v.priceMmk,
+            referenceId: 'VARIANT-NEW',
+            note: 'Added variant in product editor',
+            actorName: auth.name,
+          });
+        } else if (prev !== undefined && v.inventoryQty !== prev) {
+          appendItemLedger(db, {
+            tenantId: product.tenantId,
+            productId: product.id,
+            productTitle: product.title,
+            variantId: v.id,
+            variantTitle: v.title,
+            sku: v.sku,
+            type: 'adjustment',
+            qtyDelta: v.inventoryQty - prev,
+            balanceAfter: v.inventoryQty,
+            unitCostMmk: v.costMmk,
+            unitPriceMmk: v.priceMmk,
+            referenceId: 'EDIT-PROD',
+            note: `Product edit stock update (${prev} -> ${v.inventoryQty})`,
+            actorName: auth.name,
+          });
+        }
+      }
+    }
+    if (body.modifiers !== undefined) {
+      product.modifiers = body.modifiers.length > 0 ? body.modifiers : undefined;
+    }
+    saveDb(db);
+    res.json({ product });
+  });
+
+  app.delete('/api/products/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!hasPermission(auth, 'manageCatalog')) {
+      res.status(403).json({ error: 'Catalog management permission required to delete items.' });
+      return;
+    }
+    const idx = db.products.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, db.products[idx].tenantId, res)) return;
+    db.products.splice(idx, 1);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/products/:id/stock', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!hasPermission(auth, 'manageCatalog')) {
+      res.status(403).json({ error: 'Catalog management permission required to update stock.' });
+      return;
+    }
+    const product = db.products.find((p) => p.id === req.params.id);
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, product.tenantId, res)) return;
+    const body = req.body as { variantId?: string; delta?: number; inventoryQty?: number; note?: string };
+    const variant = product.variants.find((v) => v.id === body.variantId) || product.variants[0];
+    if (!variant) {
+      res.status(404).json({ error: 'Variant not found.' });
+      return;
+    }
+
+    const prevQty = variant.inventoryQty;
+    if (typeof body.inventoryQty === 'number') {
+      variant.inventoryQty = Math.max(0, Math.round(body.inventoryQty));
+    } else if (typeof body.delta === 'number') {
+      variant.inventoryQty = Math.max(0, variant.inventoryQty + Math.round(body.delta));
+    }
+
+    const actualDelta = variant.inventoryQty - prevQty;
+    if (actualDelta !== 0) {
+      appendItemLedger(db, {
+        tenantId: product.tenantId,
+        productId: product.id,
+        productTitle: product.title,
+        variantId: variant.id,
+        variantTitle: variant.title,
+        sku: variant.sku,
+        type: actualDelta > 0 ? 'purchase_in' : 'adjustment',
+        qtyDelta: actualDelta,
+        balanceAfter: variant.inventoryQty,
+        unitCostMmk: variant.costMmk,
+        unitPriceMmk: variant.priceMmk,
+        referenceId: 'QUICK-ADJ',
+        note: body.note?.trim() || `Quick stock adjustment (${actualDelta > 0 ? '+' : ''}${actualDelta})`,
+        actorName: auth.name,
+      });
+    }
+
+    saveDb(db);
+    res.json({ product });
+  });
+
+  // Per-Item Stock Ledger Entry Creation
+  app.post('/api/products/:id/ledger', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!hasPermission(auth, 'manageCatalog')) {
+      res.status(403).json({ error: 'Catalog management permission required to post item ledger entries.' });
+      return;
+    }
+    const product = db.products.find((p) => p.id === req.params.id);
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, product.tenantId, res)) return;
+    const tenant = db.tenants.find((t) => t.id === product.tenantId);
+    if (db.platformConfig?.maintenanceReadOnly) {
+      res.status(403).json({ error: 'Platform is currently in global read-only maintenance mode.' });
+      return;
+    }
+    if (tenant?.status === 'suspended') {
+      res.status(403).json({ error: 'Store subscription is suspended.' });
+      return;
+    }
+
+    const body = req.body as {
+      variantId?: string;
+      type?: ItemLedgerEntryType;
+      qtyDelta?: number;
+      unitCostMmk?: number;
+      referenceId?: string;
+      note?: string;
+    };
+
+    const variant = product.variants.find((v) => v.id === body.variantId) || product.variants[0];
+    if (!variant) {
+      res.status(404).json({ error: 'Variant not found.' });
+      return;
+    }
+
+    const allowedTypes: ItemLedgerEntryType[] = [
+      'opening_stock',
+      'purchase_in',
+      'damage_out',
+      'adjustment',
+    ];
+    const entryType: ItemLedgerEntryType =
+      body.type && allowedTypes.includes(body.type) ? body.type : 'adjustment';
+
+    let delta = Math.round(Number(body.qtyDelta) || 0);
+    if (entryType === 'purchase_in' || entryType === 'opening_stock') {
+      delta = Math.abs(delta);
+    } else if (entryType === 'damage_out') {
+      delta = -Math.abs(delta);
+    }
+
+    if (delta === 0) {
+      res.status(400).json({ error: 'Quantity change must be non-zero.' });
+      return;
+    }
+
+    const nextBalance = variant.inventoryQty + delta;
+    if (nextBalance < 0) {
+      res.status(400).json({
+        error: `Cannot reduce stock below 0 (current: ${variant.inventoryQty}, change: ${delta}).`,
+      });
+      return;
+    }
+
+    variant.inventoryQty = nextBalance;
+    if (
+      entryType === 'purchase_in' &&
+      typeof body.unitCostMmk === 'number' &&
+      body.unitCostMmk >= 0
+    ) {
+      variant.costMmk = Math.round(body.unitCostMmk);
+    }
+
+    const entry = appendItemLedger(db, {
+      tenantId: product.tenantId,
+      productId: product.id,
+      productTitle: product.title,
+      variantId: variant.id,
+      variantTitle: variant.title,
+      sku: variant.sku,
+      type: entryType,
+      qtyDelta: delta,
+      balanceAfter: nextBalance,
+      unitCostMmk:
+        typeof body.unitCostMmk === 'number' && body.unitCostMmk >= 0
+          ? Math.round(body.unitCostMmk)
+          : variant.costMmk,
+      unitPriceMmk: variant.priceMmk,
+      referenceId: body.referenceId?.trim() || undefined,
+      note: body.note?.trim() || `Manual ${entryType.replace('_', ' ')}`,
+      actorName: auth.name,
+    });
+
+    recordAudit(db, req, {
+      tenantId: product.tenantId,
+      tenantName: tenant?.name || product.tenantId,
+      action: 'Item Ledger Entry',
+      detail: `${product.title} (${variant.sku}) ${delta > 0 ? '+' : ''}${delta} -> bal ${nextBalance} (${entryType})`,
+    });
+
+    saveDb(db);
+    res.status(201).json({ product, entry });
+  });
+
+  app.post('/api/orders', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const body = req.body as {
+      tenantId?: string;
+      customerId?: string;
+      customerName?: string;
+      customerPhone?: string;
+      tableId?: string;
+      serviceType?: 'dine_in' | 'takeaway';
+      paymentMethod?: PaymentMethod;
+      cashTenderedMmk?: number;
+      splitCashMmk?: number;
+      splitDigitalMmk?: number;
+      upfrontPaidMmk?: number;
+      discountMmk?: number;
+      items?: Array<{
+        productId: string;
+        variantId: string;
+        quantity: number;
+        modifiers?: Array<{ groupName: string; optionLabel: string; extraMmk: number }>;
+        note?: string;
+      }>;
+    };
+
+    const tenant = db.tenants.find((t) => t.id === body.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Tenant not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+    if ((body.discountMmk || 0) > 0 && !hasPermission(auth, 'applyDiscount')) {
+      res.status(403).json({ error: 'Your role does not have permission to apply discounts.' });
+      return;
+    }
+    if (db.platformConfig?.maintenanceReadOnly) {
+      res.status(403).json({ error: 'Platform is in global maintenance read-only mode. Checkout disabled.' });
+      return;
+    }
+    if (tenant.status === 'suspended') {
+      res.status(403).json({ error: 'Subscription suspended. Checkout is locked until plan renewal.' });
+      return;
+    }
+    if (!body.items || body.items.length === 0) {
+      res.status(400).json({ error: 'Cart cannot be empty.' });
+      return;
+    }
+
+    const lineItems = [];
+    let subtotalMmk = 0;
+    let exemptSubtotalMmk = 0;
+
+    for (const reqItem of body.items) {
+      const product = db.products.find((p) => p.id === reqItem.productId && p.tenantId === tenant.id);
+      const variant = product?.variants.find((v) => v.id === reqItem.variantId);
+      if (!product || !variant) {
+        res.status(400).json({ error: 'One or more cart items are no longer available.' });
+        return;
+      }
+      const qty = Math.max(1, Math.round(reqItem.quantity));
+      if (variant.inventoryQty < qty) {
+        res.status(400).json({ error: `Insufficient stock for ${product.title} (${variant.title}).` });
+        return;
+      }
+
+      const modExtra = (reqItem.modifiers || []).reduce((acc, m) => acc + (m.extraMmk || 0), 0);
+      const unitPriceMmk = variant.priceMmk + modExtra;
+      const lineTotal = unitPriceMmk * qty;
+      subtotalMmk += lineTotal;
+      if (product.taxExempt) exemptSubtotalMmk += lineTotal;
+
+      lineItems.push({
+        id: `li_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        productId: product.id,
+        variantId: variant.id,
+        title: product.title,
+        variantTitle: variant.title,
+        sku: variant.sku,
+        quantity: qty,
+        unitPriceMmk,
+        totalMmk: lineTotal,
+        modifiers: reqItem.modifiers || [],
+        note: reqItem.note?.trim() || undefined,
+      });
+    }
+
+    const discountMmk = Math.min(subtotalMmk, Math.max(0, Math.round(body.discountMmk || 0)));
+    const netTotalAfterDiscount = Math.max(0, subtotalMmk - discountMmk);
+    const taxablePortion = Math.max(0, netTotalAfterDiscount - exemptSubtotalMmk);
+    const taxMmk = Math.round((taxablePortion * tenant.taxRatePercent) / 100);
+    const totalMmk = netTotalAfterDiscount + taxMmk;
+    const paymentMethod: PaymentMethod = body.paymentMethod || 'cash';
+
+    const cleanPhone = body.customerPhone?.trim();
+    const cleanName = body.customerName?.trim();
+    let linkedCustomerId = body.customerId;
+
+    let existingCreditCust: Customer | undefined;
+    let upfrontPaidMmk: number | undefined;
+    let creditDueMmk: number | undefined;
+
+    if (paymentMethod === 'credit') {
+      existingCreditCust = db.customers.find(
+        (c) =>
+          c.tenantId === tenant.id &&
+          ((linkedCustomerId && c.id === linkedCustomerId) || (cleanPhone && c.phone === cleanPhone))
+      );
+      if (!existingCreditCust && (!cleanName || !cleanPhone)) {
+        res.status(400).json({
+          error: 'Credit checkout requires selecting a customer or entering both Name and Phone.',
+        });
+        return;
+      }
+      upfrontPaidMmk = Math.min(totalMmk, Math.max(0, Math.round(body.upfrontPaidMmk || 0)));
+      creditDueMmk = Math.max(0, totalMmk - upfrontPaidMmk);
+      if (
+        existingCreditCust?.creditLimitMmk &&
+        existingCreditCust.creditLimitMmk > 0 &&
+        existingCreditCust.creditBalanceMmk + creditDueMmk > existingCreditCust.creditLimitMmk
+      ) {
+        res.status(400).json({
+          error: `Credit limit (${existingCreditCust.creditLimitMmk.toLocaleString()} Ks) exceeded for ${existingCreditCust.name}.`,
+        });
+        return;
+      }
+    }
+
+    const orderNum = 1042 + db.orders.length;
+    const prefix = tenant.businessMode === 'restaurant' ? 'KOT' : 'POS';
+    const displayId = `${prefix}-${orderNum}`;
+    const orderId = `ord_${Date.now()}`;
+
+    // Deduct stock after validation and record Item Ledger entries
+    for (const li of lineItems) {
+      const product = db.products.find((p) => p.id === li.productId && p.tenantId === tenant.id);
+      const variant = product?.variants.find((v) => v.id === li.variantId);
+      if (product && variant) {
+        variant.inventoryQty = Math.max(0, variant.inventoryQty - li.quantity);
+        appendItemLedger(db, {
+          tenantId: tenant.id,
+          productId: product.id,
+          productTitle: product.title,
+          variantId: variant.id,
+          variantTitle: variant.title,
+          sku: variant.sku,
+          type: 'sale',
+          qtyDelta: -li.quantity,
+          balanceAfter: variant.inventoryQty,
+          unitCostMmk: variant.costMmk,
+          unitPriceMmk: li.unitPriceMmk,
+          referenceId: displayId,
+          note: `POS Sale (${paymentMethod})`,
+          actorName: auth.name,
+        });
+      }
+    }
+
+    const cashTenderedMmk =
+      paymentMethod === 'cash' ? Math.max(totalMmk, Math.round(body.cashTenderedMmk || totalMmk)) : undefined;
+    const changeMmk = cashTenderedMmk !== undefined ? Math.max(0, cashTenderedMmk - totalMmk) : undefined;
+
+    const table = body.tableId ? db.tables.find((t) => t.id === body.tableId && t.tenantId === tenant.id) : undefined;
+
+    // Update or auto-register Customer Loyalty & Credit Balance
+    if (linkedCustomerId || cleanPhone) {
+      let cust = db.customers.find(
+        (c) =>
+          c.tenantId === tenant.id &&
+          ((linkedCustomerId && c.id === linkedCustomerId) || (cleanPhone && c.phone === cleanPhone))
+      );
+      const ptsEarned = Math.floor(totalMmk / 1000);
+      if (cust) {
+        cust.visitCount += 1;
+        cust.totalSpentMmk += totalMmk;
+        cust.loyaltyPoints += ptsEarned;
+        if (paymentMethod === 'credit' && creditDueMmk && creditDueMmk > 0) {
+          cust.creditBalanceMmk += creditDueMmk;
+          db.creditTransactions.unshift({
+            id: `ct_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            tenantId: tenant.id,
+            customerId: cust.id,
+            customerName: cust.name,
+            type: 'credit_sale',
+            amountMmk: creditDueMmk,
+            balanceAfterMmk: cust.creditBalanceMmk,
+            orderId,
+            orderDisplayId: displayId,
+            note: upfrontPaidMmk
+              ? `POS credit sale (paid ${upfrontPaidMmk.toLocaleString()} Ks upfront)`
+              : `POS credit sale`,
+            recordedBy: auth.name,
+            createdAt: new Date().toISOString(),
+          });
+        }
+        linkedCustomerId = cust.id;
+      } else if (cleanPhone && cleanName) {
+        const initCredit = paymentMethod === 'credit' && creditDueMmk ? creditDueMmk : 0;
+        cust = {
+          id: `cust_${Date.now()}`,
+          tenantId: tenant.id,
+          name: cleanName,
+          phone: cleanPhone,
+          loyaltyPoints: ptsEarned,
+          totalSpentMmk: totalMmk,
+          visitCount: 1,
+          creditBalanceMmk: initCredit,
+          createdAt: new Date().toISOString(),
+        };
+        db.customers.unshift(cust);
+        if (initCredit > 0) {
+          db.creditTransactions.unshift({
+            id: `ct_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            tenantId: tenant.id,
+            customerId: cust.id,
+            customerName: cust.name,
+            type: 'credit_sale',
+            amountMmk: initCredit,
+            balanceAfterMmk: initCredit,
+            orderId,
+            orderDisplayId: displayId,
+            note: upfrontPaidMmk
+              ? `POS credit sale (paid ${upfrontPaidMmk.toLocaleString()} Ks upfront)`
+              : `POS credit sale`,
+            recordedBy: auth.name,
+            createdAt: new Date().toISOString(),
+          });
+        }
+        linkedCustomerId = cust.id;
+      }
+    }
+
+    const newOrder: Order = {
+      id: orderId,
+      displayId,
+      tenantId: tenant.id,
+      salesChannelId: tenant.salesChannelId,
+      customerId: linkedCustomerId,
+      customerName: cleanName || (table ? `${table.label} Guest` : 'Walk-in Customer'),
+      customerPhone: cleanPhone || undefined,
+      businessMode: tenant.businessMode,
+      tableId: table?.id,
+      tableLabel: table?.label,
+      serviceType: tenant.businessMode === 'restaurant' ? body.serviceType || (table ? 'dine_in' : 'takeaway') : undefined,
+      kitchenStatus: tenant.businessMode === 'restaurant' ? 'pending' : undefined,
+      status: 'completed',
+      paymentMethod,
+      cashTenderedMmk,
+      changeMmk,
+      splitCashMmk: paymentMethod === 'split' ? Math.round(body.splitCashMmk || 0) : undefined,
+      splitDigitalMmk: paymentMethod === 'split' ? Math.round(body.splitDigitalMmk || 0) : undefined,
+      upfrontPaidMmk,
+      creditDueMmk,
+      subtotalMmk,
+      discountMmk,
+      taxMmk,
+      totalMmk,
+      items: lineItems,
+      createdAt: new Date().toISOString(),
+    };
+
+    db.orders.unshift(newOrder);
+
+    if (table) {
+      table.status = 'occupied';
+      table.activeOrderId = newOrder.id;
+    }
+
+    const openShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open');
+    if (openShift) {
+      openShift.orderCount += 1;
+      if (paymentMethod === 'cash') {
+        openShift.cashSalesMmk += totalMmk;
+        openShift.expectedCashMmk += totalMmk;
+      } else if (paymentMethod === 'split') {
+        const cashPart = Math.round(body.splitCashMmk || 0);
+        const digitalPart = Math.max(0, totalMmk - cashPart);
+        openShift.cashSalesMmk += cashPart;
+        openShift.digitalSalesMmk += digitalPart;
+        openShift.expectedCashMmk += cashPart;
+      } else if (paymentMethod === 'credit') {
+        const cashUpfront = upfrontPaidMmk || 0;
+        const creditPortion = creditDueMmk || 0;
+        openShift.cashSalesMmk += cashUpfront;
+        openShift.expectedCashMmk += cashUpfront;
+        openShift.creditSalesMmk = (openShift.creditSalesMmk || 0) + creditPortion;
+      } else {
+        openShift.digitalSalesMmk += totalMmk;
+      }
+    }
+
+    saveDb(db);
+    res.status(201).json({ order: newOrder });
+  });
+
+  // Detailed Full / Partial Refund & Exchange Processing
+  app.post('/api/orders/:id/refund', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!hasPermission(auth, 'processRefund')) {
+      res.status(403).json({ error: 'Refund / Exchange permission required.' });
+      return;
+    }
+    const order = db.orders.find((o) => o.id === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, order.tenantId, res)) return;
+    if (db.platformConfig?.maintenanceReadOnly) {
+      res.status(403).json({ error: 'Platform is in global maintenance read-only mode.' });
+      return;
+    }
+    if (order.status === 'refunded' || order.status === 'exchanged') {
+      res.status(400).json({ error: `Order ${order.displayId} is already ${order.status}.` });
+      return;
+    }
+
+    const body = req.body as {
+      action?: 'refund' | 'exchange';
+      reason?: string;
+      settlement?: RefundSettlementMethod;
+      restockItems?: boolean;
+      items?: Array<{ productId: string; variantId: string; quantity: number }>;
+    };
+
+    const action = body.action === 'exchange' ? 'exchange' : 'refund';
+    const reason =
+      body.reason?.trim() || (action === 'exchange' ? 'Customer size/item exchange' : 'Customer return');
+    const restockItems = body.restockItems !== false;
+    const settlement: RefundSettlementMethod =
+      body.settlement && ['cash', 'digital', 'credit_offset'].includes(body.settlement)
+        ? body.settlement
+        : order.paymentMethod === 'credit'
+        ? 'credit_offset'
+        : 'cash';
+
+    const prevRefundQtyMap = new Map<string, number>();
+    for (const r of order.refundedItems || []) {
+      const key = `${r.productId}::${r.variantId}`;
+      prevRefundQtyMap.set(key, (prevRefundQtyMap.get(key) || 0) + r.quantity);
+    }
+
+    const requestedItems =
+      Array.isArray(body.items) && body.items.length > 0
+        ? body.items
+        : order.items.map((li) => ({
+            productId: li.productId,
+            variantId: li.variantId,
+            quantity: Math.max(
+              0,
+              li.quantity - (prevRefundQtyMap.get(`${li.productId}::${li.variantId}`) || 0)
+            ),
+          }));
+
+    const processedItems: Array<{
+      productId: string;
+      variantId: string;
+      title: string;
+      variantTitle: string;
+      quantity: number;
+      amountMmk: number;
+      restocked: boolean;
+    }> = [];
+
+    let returningGrossSubtotal = 0;
+
+    for (const reqRet of requestedItems) {
+      const origLine = order.items.find(
+        (li) => li.productId === reqRet.productId && li.variantId === reqRet.variantId
+      );
+      if (!origLine) continue;
+      const key = `${origLine.productId}::${origLine.variantId}`;
+      const alreadyRefunded = prevRefundQtyMap.get(key) || 0;
+      const remainingQty = Math.max(0, origLine.quantity - alreadyRefunded);
+      const returnQty = Math.min(remainingQty, Math.max(0, Math.round(reqRet.quantity || 0)));
+      if (returnQty <= 0) continue;
+
+      const grossLineAmt = origLine.unitPriceMmk * returnQty;
+      returningGrossSubtotal += grossLineAmt;
+      prevRefundQtyMap.set(key, alreadyRefunded + returnQty);
+
+      processedItems.push({
+        productId: origLine.productId,
+        variantId: origLine.variantId,
+        title: origLine.title,
+        variantTitle: origLine.variantTitle,
+        quantity: returnQty,
+        amountMmk: grossLineAmt,
+        restocked: restockItems,
+      });
+    }
+
+    if (processedItems.length === 0) {
+      res.status(400).json({ error: 'Select at least one valid item quantity to refund.' });
+      return;
+    }
+
+    const allItemsReturnedNow = order.items.every((li) => {
+      const key = `${li.productId}::${li.variantId}`;
+      return (prevRefundQtyMap.get(key) || 0) >= li.quantity;
+    });
+
+    const alreadyRefundedAmount = order.refundedAmountMmk || 0;
+    const maxRemainingRefundable = Math.max(0, order.totalMmk - alreadyRefundedAmount);
+    const refundAmountMmk = allItemsReturnedNow
+      ? maxRemainingRefundable
+      : Math.min(
+          maxRemainingRefundable,
+          Math.max(1, Math.round((returningGrossSubtotal / Math.max(1, order.subtotalMmk)) * order.totalMmk))
+        );
+
+    for (const item of processedItems) {
+      const prod = db.products.find((p) => p.id === item.productId);
+      const variant = prod?.variants.find((v) => v.id === item.variantId);
+      if (prod && variant) {
+        if (restockItems) {
+          variant.inventoryQty += item.quantity;
+          appendItemLedger(db, {
+            tenantId: order.tenantId,
+            productId: prod.id,
+            productTitle: prod.title,
+            variantId: variant.id,
+            variantTitle: variant.title,
+            sku: variant.sku,
+            type: 'return_restock',
+            qtyDelta: item.quantity,
+            balanceAfter: variant.inventoryQty,
+            unitCostMmk: variant.costMmk,
+            unitPriceMmk: variant.priceMmk,
+            referenceId: order.displayId,
+            note: `${action === 'exchange' ? 'Exchange' : 'Refund'} restock: ${reason}`,
+            actorName: auth.name,
+          });
+        } else {
+          appendItemLedger(db, {
+            tenantId: order.tenantId,
+            productId: prod.id,
+            productTitle: prod.title,
+            variantId: variant.id,
+            variantTitle: variant.title,
+            sku: variant.sku,
+            type: 'damage_out',
+            qtyDelta: 0,
+            balanceAfter: variant.inventoryQty,
+            unitCostMmk: variant.costMmk,
+            unitPriceMmk: variant.priceMmk,
+            referenceId: order.displayId,
+            note: `Returned damaged / non-restocked (${item.quantity} qty): ${reason}`,
+            actorName: auth.name,
+          });
+        }
+      }
+    }
+
+    if (settlement === 'cash') {
+      const openShift = db.shifts.find((s) => s.tenantId === order.tenantId && s.status === 'open');
+      if (openShift) {
+        openShift.expectedCashMmk = Math.max(0, openShift.expectedCashMmk - refundAmountMmk);
+        openShift.refundCashMmk = (openShift.refundCashMmk || 0) + refundAmountMmk;
+      }
+    } else if (settlement === 'credit_offset' && order.customerId) {
+      const cust = db.customers.find((c) => c.id === order.customerId && c.tenantId === order.tenantId);
+      if (cust && cust.creditBalanceMmk > 0) {
+        const offsetAmt = Math.min(cust.creditBalanceMmk, refundAmountMmk);
+        cust.creditBalanceMmk -= offsetAmt;
+        db.creditTransactions.unshift({
+          id: `ct_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          tenantId: order.tenantId,
+          customerId: cust.id,
+          customerName: cust.name,
+          type: 'refund_offset',
+          amountMmk: offsetAmt,
+          balanceAfterMmk: cust.creditBalanceMmk,
+          orderId: order.id,
+          orderDisplayId: order.displayId,
+          note: `Credit balance offset from refund (${reason})`,
+          recordedBy: auth.name,
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+
+    order.refundedAmountMmk = alreadyRefundedAmount + refundAmountMmk;
+    order.refundedItems = [...(order.refundedItems || []), ...processedItems];
+    order.refundReason = reason;
+    order.refundSettlement = settlement;
+    order.refundedAt = new Date().toISOString();
+    order.refundedBy = auth.name;
+    order.status =
+      action === 'exchange'
+        ? 'exchanged'
+        : allItemsReturnedNow || order.refundedAmountMmk >= order.totalMmk
+        ? 'refunded'
+        : 'partial_refund';
+
+    const tenantObj = db.tenants.find((t) => t.id === order.tenantId);
+    recordAudit(db, req, {
+      tenantId: order.tenantId,
+      tenantName: tenantObj?.name || order.tenantId,
+      action: `Order ${order.status}`,
+      detail: `${order.displayId} ${action}: ${refundAmountMmk.toLocaleString()} Ks via ${settlement} (${reason})`,
+    });
+
+    saveDb(db);
+    res.json({ order, refundAmountMmk });
+  });
+
+  app.patch('/api/orders/:id/status', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const order = db.orders.find((o) => o.id === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, order.tenantId, res)) return;
+    const body = req.body as { kitchenStatus?: KitchenStatus; status?: OrderStatus };
+    if (body.kitchenStatus) {
+      order.kitchenStatus = body.kitchenStatus;
+      if (body.kitchenStatus === 'served' && order.tableId) {
+        const tbl = db.tables.find((t) => t.id === order.tableId);
+        if (tbl) {
+          tbl.status = 'available';
+          tbl.activeOrderId = undefined;
+        }
+      }
+    }
+    if (body.status && ['completed', 'exchanged', 'refunded'].includes(body.status)) {
+      if ((body.status === 'refunded' || body.status === 'exchanged') && !hasPermission(auth, 'processRefund')) {
+        res.status(403).json({ error: 'Refund / Exchange permission required.' });
+        return;
+      }
+      if (order.status === 'completed' && (body.status === 'refunded' || body.status === 'exchanged')) {
+        for (const item of order.items) {
+          const prod = db.products.find((p) => p.id === item.productId);
+          const variant = prod?.variants.find((v) => v.id === item.variantId);
+          if (prod && variant) {
+            variant.inventoryQty += item.quantity;
+            appendItemLedger(db, {
+              tenantId: order.tenantId,
+              productId: prod.id,
+              productTitle: prod.title,
+              variantId: variant.id,
+              variantTitle: variant.title,
+              sku: variant.sku,
+              type: 'return_restock',
+              qtyDelta: item.quantity,
+              balanceAfter: variant.inventoryQty,
+              unitCostMmk: variant.costMmk,
+              unitPriceMmk: variant.priceMmk,
+              referenceId: order.displayId,
+              note: `Order marked ${body.status}`,
+              actorName: auth.name,
+            });
+          }
+        }
+        order.refundedAmountMmk = order.totalMmk;
+        order.refundedAt = new Date().toISOString();
+        order.refundedBy = auth.name;
+      }
+      order.status = body.status;
+      const tenantObj = db.tenants.find((t) => t.id === order.tenantId);
+      recordAudit(db, req, {
+        tenantId: order.tenantId,
+        tenantName: tenantObj?.name || order.tenantId,
+        action: `Order ${body.status}`,
+        detail: `${order.displayId} marked as ${body.status} (${order.totalMmk} Ks).`,
+      });
+    }
+
+    saveDb(db);
+    res.json({ order });
+  });
+
+  app.patch('/api/tables/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const table = db.tables.find((t) => t.id === req.params.id);
+    if (!table) {
+      res.status(404).json({ error: 'Table not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, table.tenantId, res)) return;
+    const body = req.body as { status?: 'available' | 'occupied' | 'billing'; label?: string; seats?: number };
+    if (body.status && ['available', 'occupied', 'billing'].includes(body.status)) {
+      table.status = body.status;
+      if (body.status === 'available') {
+        table.activeOrderId = undefined;
+      }
+    }
+    if (body.label?.trim()) table.label = body.label.trim();
+    if (typeof body.seats === 'number' && body.seats > 0) table.seats = Math.round(body.seats);
+    saveDb(db);
+    res.json({ table });
+  });
+
+  app.post('/api/tables', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!hasPermission(auth, 'editSettings')) {
+      res.status(403).json({ error: 'Store settings permission required to add tables.' });
+      return;
+    }
+    const body = req.body as { tenantId?: string; label?: string; seats?: number };
+    const tenant = db.tenants.find((t) => t.id === body.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Tenant not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+    if (!body.label?.trim()) {
+      res.status(400).json({ error: 'Table label is required.' });
+      return;
+    }
+    const newTable: RestaurantTable = {
+      id: `tbl_${Date.now()}`,
+      tenantId: tenant.id,
+      label: body.label.trim(),
+      seats: Math.max(1, Math.round(body.seats || 4)),
+      status: 'available',
+    };
+    db.tables.push(newTable);
+    saveDb(db);
+    res.status(201).json({ table: newTable });
+  });
+
+  app.delete('/api/tables/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!hasPermission(auth, 'editSettings')) {
+      res.status(403).json({ error: 'Store settings permission required to remove tables.' });
+      return;
+    }
+    const idx = db.tables.findIndex((t) => t.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Table not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, db.tables[idx].tenantId, res)) return;
+    db.tables.splice(idx, 1);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Held Tickets (Park / Recall Bills)
+  app.post('/api/held-tickets', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const body = req.body as {
+      tenantId?: string;
+      label?: string;
+      customerName?: string;
+      customerPhone?: string;
+      tableId?: string;
+      serviceType?: 'dine_in' | 'takeaway';
+      discountMmk?: number;
+      items?: CartItem[];
+    };
+    if (!body.tenantId || !body.items || body.items.length === 0) {
+      res.status(400).json({ error: 'Held ticket requires tenant and at least one item.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, body.tenantId, res)) return;
+    const ticket: HeldTicket = {
+      id: `hold_${Date.now()}`,
+      tenantId: body.tenantId,
+      label: body.label?.trim() || body.customerName?.trim() || 'Held Ticket',
+      customerName: body.customerName?.trim() || 'Walk-in Customer',
+      customerPhone: body.customerPhone?.trim() || undefined,
+      tableId: body.tableId || undefined,
+      serviceType: body.serviceType,
+      discountMmk: Math.max(0, Math.round(body.discountMmk || 0)),
+      items: body.items,
+      createdAt: new Date().toISOString(),
+    };
+    db.heldTickets.unshift(ticket);
+    saveDb(db);
+    res.status(201).json({ ticket });
+  });
+
+  app.delete('/api/held-tickets/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const idx = db.heldTickets.findIndex((h) => h.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Held ticket not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, db.heldTickets[idx].tenantId, res)) return;
+    db.heldTickets.splice(idx, 1);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Customers & Loyalty CRM + Credit Ledger
+  app.post('/api/customers', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const body = req.body as {
+      tenantId?: string;
+      name?: string;
+      phone?: string;
+      email?: string;
+      notes?: string;
+      creditBalanceMmk?: number;
+      creditLimitMmk?: number;
+    };
+    if (!body.tenantId || !body.name?.trim() || !body.phone?.trim()) {
+      res.status(400).json({ error: 'Customer name and phone are required.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, body.tenantId, res)) return;
+    const initCredit = Math.max(0, Math.round(body.creditBalanceMmk || 0));
+    const customer: Customer = {
+      id: `cust_${Date.now()}`,
+      tenantId: body.tenantId,
+      name: body.name.trim(),
+      phone: body.phone.trim(),
+      email: body.email?.trim() || undefined,
+      loyaltyPoints: 0,
+      totalSpentMmk: 0,
+      visitCount: 0,
+      creditBalanceMmk: initCredit,
+      creditLimitMmk:
+        typeof body.creditLimitMmk === 'number' && body.creditLimitMmk > 0
+          ? Math.round(body.creditLimitMmk)
+          : undefined,
+      notes: body.notes?.trim() || undefined,
+      createdAt: new Date().toISOString(),
+    };
+    db.customers.unshift(customer);
+    if (initCredit > 0) {
+      db.creditTransactions.unshift({
+        id: `ct_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        tenantId: body.tenantId,
+        customerId: customer.id,
+        customerName: customer.name,
+        type: 'manual_adjustment',
+        amountMmk: initCredit,
+        balanceAfterMmk: initCredit,
+        note: 'Opening customer credit balance',
+        recordedBy: auth.name,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    saveDb(db);
+    res.status(201).json({ customer });
+  });
+
+  app.patch('/api/customers/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const customer = db.customers.find((c) => c.id === req.params.id);
+    if (!customer) {
+      res.status(404).json({ error: 'Customer not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, customer.tenantId, res)) return;
+    const body = req.body as Partial<Customer>;
+    if (body.name?.trim()) customer.name = body.name.trim();
+    if (body.phone?.trim()) customer.phone = body.phone.trim();
+    if (body.email !== undefined) customer.email = body.email?.trim() || undefined;
+    if (body.notes !== undefined) customer.notes = body.notes?.trim() || undefined;
+    if (typeof body.loyaltyPoints === 'number' && body.loyaltyPoints >= 0) {
+      customer.loyaltyPoints = Math.round(body.loyaltyPoints);
+    }
+    if (typeof body.creditLimitMmk === 'number') {
+      customer.creditLimitMmk = body.creditLimitMmk > 0 ? Math.round(body.creditLimitMmk) : undefined;
+    }
+    if (typeof body.creditBalanceMmk === 'number' && body.creditBalanceMmk >= 0) {
+      customer.creditBalanceMmk = Math.round(body.creditBalanceMmk);
+    }
+    saveDb(db);
+    res.json({ customer });
+  });
+
+  // Record Customer Credit Repayment or Manual Adjustment
+  app.post('/api/customers/:id/credit', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const customer = db.customers.find((c) => c.id === req.params.id);
+    if (!customer) {
+      res.status(404).json({ error: 'Customer not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, customer.tenantId, res)) return;
+    if (db.platformConfig?.maintenanceReadOnly) {
+      res.status(403).json({ error: 'Platform is in global maintenance read-only mode.' });
+      return;
+    }
+
+    const body = req.body as {
+      type?: 'repayment' | 'credit_sale' | 'manual_adjustment';
+      amountMmk?: number;
+      deltaSign?: 1 | -1;
+      paymentChannel?: 'cash' | 'kbzpay' | 'wavepay' | 'bank_transfer';
+      note?: string;
+    };
+
+    const actionType =
+      body.type === 'credit_sale' || body.type === 'manual_adjustment' ? body.type : 'repayment';
+    const amt = Math.round(Number(body.amountMmk) || 0);
+    if (amt <= 0) {
+      res.status(400).json({ error: 'Amount must be greater than 0 MMK.' });
+      return;
+    }
+
+    if (actionType !== 'repayment' && auth.role === 'cashier') {
+      res.status(403).json({ error: 'Only Manager or Store Owner can post manual credit adjustments.' });
+      return;
+    }
+
+    const tenant = db.tenants.find((t) => t.id === customer.tenantId);
+
+    if (actionType === 'repayment') {
+      if (amt > customer.creditBalanceMmk) {
+        res.status(400).json({
+          error: `Repayment (${amt.toLocaleString()} Ks) exceeds outstanding credit balance (${customer.creditBalanceMmk.toLocaleString()} Ks).`,
+        });
+        return;
+      }
+      customer.creditBalanceMmk -= amt;
+      const channel = body.paymentChannel || 'cash';
+      if (channel === 'cash') {
+        const openShift = db.shifts.find((s) => s.tenantId === customer.tenantId && s.status === 'open');
+        if (openShift) {
+          openShift.expectedCashMmk += amt;
+          openShift.creditCollectedCashMmk = (openShift.creditCollectedCashMmk || 0) + amt;
+        }
+      }
+      const tx: CreditTransaction = {
+        id: `ct_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        tenantId: customer.tenantId,
+        customerId: customer.id,
+        customerName: customer.name,
+        type: 'repayment',
+        amountMmk: amt,
+        balanceAfterMmk: customer.creditBalanceMmk,
+        paymentChannel: channel,
+        note: body.note?.trim() || `Credit payment collected (${channel.toUpperCase()})`,
+        recordedBy: auth.name,
+        createdAt: new Date().toISOString(),
+      };
+      db.creditTransactions.unshift(tx);
+      recordAudit(db, req, {
+        tenantId: customer.tenantId,
+        tenantName: tenant?.name || customer.tenantId,
+        action: 'Credit Repayment Collected',
+        detail: `${customer.name} paid ${amt.toLocaleString()} Ks via ${channel}; bal ${customer.creditBalanceMmk.toLocaleString()} Ks.`,
+      });
+      saveDb(db);
+      res.status(201).json({ customer, transaction: tx });
+      return;
+    }
+
+    const sign = actionType === 'credit_sale' ? 1 : body.deltaSign === -1 ? -1 : 1;
+    if (
+      sign > 0 &&
+      customer.creditLimitMmk &&
+      customer.creditLimitMmk > 0 &&
+      customer.creditBalanceMmk + amt > customer.creditLimitMmk
+    ) {
+      res.status(400).json({
+        error: `Exceeds customer credit limit (${customer.creditLimitMmk.toLocaleString()} Ks).`,
+      });
+      return;
+    }
+    customer.creditBalanceMmk = Math.max(0, customer.creditBalanceMmk + sign * amt);
+    const tx: CreditTransaction = {
+      id: `ct_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      tenantId: customer.tenantId,
+      customerId: customer.id,
+      customerName: customer.name,
+      type: actionType,
+      amountMmk: amt,
+      balanceAfterMmk: customer.creditBalanceMmk,
+      note: body.note?.trim() || `Manual credit ${sign > 0 ? 'charge' : 'reduction'}`,
+      recordedBy: auth.name,
+      createdAt: new Date().toISOString(),
+    };
+    db.creditTransactions.unshift(tx);
+    recordAudit(db, req, {
+      tenantId: customer.tenantId,
+      tenantName: tenant?.name || customer.tenantId,
+      action: 'Credit Balance Adjusted',
+      detail: `${customer.name} ${sign > 0 ? '+' : '-'}${amt.toLocaleString()} Ks -> bal ${customer.creditBalanceMmk.toLocaleString()} Ks.`,
+    });
+    saveDb(db);
+    res.status(201).json({ customer, transaction: tx });
+  });
+
+  app.delete('/api/customers/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role === 'cashier') {
+      res.status(403).json({ error: 'Cashier role cannot delete customer records.' });
+      return;
+    }
+    const idx = db.customers.findIndex((c) => c.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Customer not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, db.customers[idx].tenantId, res)) return;
+    const removedCust = db.customers[idx];
+    db.customers.splice(idx, 1);
+    db.creditTransactions = db.creditTransactions.filter((ct) => ct.customerId !== removedCust.id);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // Operating Expenses / Cash-Out Ledger
+  app.post('/api/expenses', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role === 'cashier') {
+      res.status(403).json({ error: 'Cashier role cannot record operating expenses.' });
+      return;
+    }
+    const body = req.body as {
+      tenantId?: string;
+      category?: ExpenseCategory;
+      title?: string;
+      amountMmk?: number;
+      paidFromCashDrawer?: boolean;
+    };
+    const tenant = db.tenants.find((t) => t.id === body.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Tenant not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+    if (!body.title?.trim() || typeof body.amountMmk !== 'number' || body.amountMmk <= 0) {
+      res.status(400).json({ error: 'Expense description and valid amount are required.' });
+      return;
+    }
+    const amt = Math.round(body.amountMmk);
+    const paidFromDrawer = Boolean(body.paidFromCashDrawer);
+
+    const expense: ExpenseRecord = {
+      id: `exp_${Date.now()}`,
+      tenantId: tenant.id,
+      category: body.category || 'other',
+      title: body.title.trim(),
+      amountMmk: amt,
+      paidFromCashDrawer: paidFromDrawer,
+      recordedBy: auth.name,
+      createdAt: new Date().toISOString(),
+    };
+    db.expenses.unshift(expense);
+
+    if (paidFromDrawer) {
+      const openShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open');
+      if (openShift) {
+        openShift.expectedCashMmk = Math.max(0, openShift.expectedCashMmk - amt);
+      }
+    }
+
+    saveDb(db);
+    res.status(201).json({ expense });
+  });
+
+  app.delete('/api/expenses/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role === 'cashier') {
+      res.status(403).json({ error: 'Cashier role cannot delete expense records.' });
+      return;
+    }
+    const idx = db.expenses.findIndex((e) => e.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Expense not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, db.expenses[idx].tenantId, res)) return;
+    db.expenses.splice(idx, 1);
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/shifts/open', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!hasPermission(auth, 'closeShift')) {
+      res.status(403).json({ error: 'Shift permission required to open a shift.' });
+      return;
+    }
+    const body = req.body as { tenantId?: string; cashierName?: string; openingCashMmk?: number };
+    const tenant = db.tenants.find((t) => t.id === body.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Tenant not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+    const existing = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open');
+    if (existing) {
+      res.status(400).json({ error: 'A shift is already open for this store.' });
+      return;
+    }
+    const opening = Math.max(0, Math.round(body.openingCashMmk || 0));
+    const newShift = {
+      id: `shf_${Date.now()}`,
+      tenantId: tenant.id,
+      cashierName: body.cashierName?.trim() || auth.name,
+      status: 'open' as const,
+      openedAt: new Date().toISOString(),
+      openingCashMmk: opening,
+      cashSalesMmk: 0,
+      digitalSalesMmk: 0,
+      expectedCashMmk: opening,
+      orderCount: 0,
+    };
+    db.shifts.unshift(newShift);
+    saveDb(db);
+    res.status(201).json({ shift: newShift });
+  });
+
+  app.post('/api/shifts/:id/close', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!hasPermission(auth, 'closeShift')) {
+      res.status(403).json({ error: 'Your role does not have permission to close shifts.' });
+      return;
+    }
+    const shift = db.shifts.find((s) => s.id === req.params.id);
+    if (!shift) {
+      res.status(404).json({ error: 'Shift not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, shift.tenantId, res)) return;
+    if (shift.status === 'closed') {
+      res.status(400).json({ error: 'Shift is already closed.' });
+      return;
+    }
+    const body = req.body as { actualCashMmk?: number };
+    const actual = Math.max(0, Math.round(body.actualCashMmk ?? shift.expectedCashMmk));
+    shift.status = 'closed';
+    shift.closedAt = new Date().toISOString();
+    shift.actualCashMmk = actual;
+    shift.varianceMmk = actual - shift.expectedCashMmk;
+
+    saveDb(db);
+    res.json({ shift });
+  });
+
+  // RBAC Staff & Password Management
+  app.post('/api/staff', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin' && auth.role !== 'store_owner') {
+      res.status(403).json({ error: 'Only Store Owner or Super Admin can add staff.' });
+      return;
+    }
+    const body = req.body as {
+      tenantId?: string;
+      name?: string;
+      email?: string;
+      role?: Exclude<OperatorRole, 'super_admin'>;
+      password?: string;
+    };
+    const tenant = db.tenants.find((t) => t.id === body.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Store tenant not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+    const plan = PLAN_CATALOG[tenant.planTier];
+    const maxStaff = tenant.customMaxStaff || plan.maxStaff;
+    const currentStaffCount = db.staff.filter((s) => s.tenantId === tenant.id).length;
+    if (db.platformConfig?.enforcePlanLimits !== false && currentStaffCount >= maxStaff) {
+      res.status(403).json({
+        error: `${plan.name} plan allows up to ${maxStaff} staff accounts. Upgrade plan or adjust tenant quota.`,
+      });
+      return;
+    }
+    if (!body.name?.trim()) {
+      res.status(400).json({ error: 'Staff name is required.' });
+      return;
+    }
+    const pwError = validatePasswordStrength(body.password || '');
+    if (pwError) {
+      res.status(400).json({ error: pwError });
+      return;
+    }
+    const staffEmail =
+      body.email?.trim() || `${body.name.trim().toLowerCase().replace(/\s+/g, '.')}@store.mm`;
+    if (
+      db.staff.some(
+        (s) => s.tenantId === tenant.id && s.email.toLowerCase() === staffEmail.toLowerCase()
+      )
+    ) {
+      res.status(409).json({ error: 'A staff account with this email already exists in this store.' });
+      return;
+    }
+    const staffRole: Exclude<OperatorRole, 'super_admin'> =
+      body.role === 'store_owner' || body.role === 'manager' ? body.role : 'cashier';
+    const newStaff: StaffMember = {
+      id: `stf_${Date.now()}`,
+      tenantId: tenant.id,
+      name: body.name.trim(),
+      email: staffEmail,
+      role: staffRole,
+      passwordHash: hashPassword(body.password!),
+      active: true,
+      permissions: defaultPermissionsForRole(staffRole),
+      createdAt: new Date().toISOString(),
+    };
+    db.staff.push(newStaff);
+    tenant.staffCount = db.staff.filter((s) => s.tenantId === tenant.id).length;
+
+    recordAudit(db, req, {
+      tenantId: tenant.id,
+      tenantName: tenant.name,
+      action: 'Staff Added',
+      detail: `${newStaff.name} added as ${newStaff.role} with password auth.`,
+    });
+
+    saveDb(db);
+    res.status(201).json({ staff: sanitizeStaff(newStaff) });
+  });
+
+  app.patch('/api/staff/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin' && auth.role !== 'store_owner') {
+      res.status(403).json({ error: 'Only Store Owner or Super Admin can modify staff permissions.' });
+      return;
+    }
+    const member = db.staff.find((s) => s.id === req.params.id);
+    if (!member) {
+      res.status(404).json({ error: 'Staff member not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, member.tenantId, res)) return;
+    const body = req.body as {
+      role?: Exclude<OperatorRole, 'super_admin'>;
+      active?: boolean;
+      password?: string;
+      permissions?: Partial<StaffPermissions>;
+    };
+    if (body.role && ['store_owner', 'manager', 'cashier'].includes(body.role)) {
+      member.role = body.role;
+      if (!body.permissions) {
+        member.permissions = defaultPermissionsForRole(body.role);
+      }
+    }
+    if (typeof body.active === 'boolean') {
+      member.active = body.active;
+      if (!body.active) {
+        invalidateSubjectSessions(member.id);
+      }
+    }
+    if (typeof body.password === 'string' && body.password.length > 0) {
+      const pwError = validatePasswordStrength(body.password);
+      if (pwError) {
+        res.status(400).json({ error: pwError });
+        return;
+      }
+      member.passwordHash = hashPassword(body.password);
+      invalidateSubjectSessions(member.id);
+    }
+    if (body.permissions) {
+      member.permissions = { ...member.permissions, ...body.permissions };
+    }
+
+    const tenant = db.tenants.find((t) => t.id === member.tenantId);
+    recordAudit(db, req, {
+      tenantId: member.tenantId,
+      tenantName: tenant?.name || member.tenantId,
+      action: 'Staff Updated',
+      detail: `Updated access control for ${member.name} (${member.role}, ${member.active ? 'active' : 'disabled'}).`,
+    });
+
+    saveDb(db);
+    res.json({ staff: sanitizeStaff(member) });
+  });
+
+  app.delete('/api/staff/:id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin' && auth.role !== 'store_owner') {
+      res.status(403).json({ error: 'Only Store Owner or Super Admin can remove staff.' });
+      return;
+    }
+    const idx = db.staff.findIndex((s) => s.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Staff member not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, db.staff[idx].tenantId, res)) return;
+    const [removed] = db.staff.splice(idx, 1);
+    invalidateSubjectSessions(removed.id);
+    const tenant = db.tenants.find((t) => t.id === removed.tenantId);
+    if (tenant) {
+      tenant.staffCount = db.staff.filter((s) => s.tenantId === tenant.id).length;
+    }
+    recordAudit(db, req, {
+      tenantId: removed.tenantId,
+      tenantName: tenant?.name || removed.tenantId,
+      action: 'Staff Removed',
+      detail: `Removed ${removed.name} (${removed.role}).`,
+    });
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/platform', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Super Admin role required for platform controls.' });
+      return;
+    }
+    const body = req.body as Partial<PlatformConfig> & { superAdminPassword?: string };
+    if (typeof body.defaultTrialDays === 'number' && body.defaultTrialDays >= 1 && body.defaultTrialDays <= 90) {
+      db.platformConfig.defaultTrialDays = Math.round(body.defaultTrialDays);
+    }
+    if (typeof body.enforcePlanLimits === 'boolean') {
+      db.platformConfig.enforcePlanLimits = body.enforcePlanLimits;
+    }
+    if (typeof body.maintenanceReadOnly === 'boolean') {
+      db.platformConfig.maintenanceReadOnly = body.maintenanceReadOnly;
+    }
+    if (typeof body.superAdminPassword === 'string' && body.superAdminPassword.length > 0) {
+      if (getEnvSuperAdminPassword()) {
+        res.status(400).json({
+          error: 'Super Admin password is controlled by SUPER_ADMIN_PASSWORD in server environment.',
+        });
+        return;
+      }
+      const pwError = validatePasswordStrength(body.superAdminPassword);
+      if (pwError) {
+        res.status(400).json({ error: pwError });
+        return;
+      }
+      db.platformConfig.superAdminPasswordHash = hashPassword(body.superAdminPassword);
+      invalidateSubjectSessions('super_admin');
+    }
+    if (typeof body.broadcastNotice === 'string') {
+      db.platformConfig.broadcastNotice = body.broadcastNotice.trim();
+    }
+
+    recordAudit(db, req, {
+      tenantName: 'Platform Global',
+      action: 'Platform Policy Updated',
+      detail: `Trial ${db.platformConfig.defaultTrialDays}d · Limits ${db.platformConfig.enforcePlanLimits ? 'On' : 'Off'} · Maintenance ${db.platformConfig.maintenanceReadOnly ? 'Read-Only' : 'Live'}.`,
+    });
+    saveDb(db);
+    res.json({
+      platformConfig: {
+        defaultTrialDays: db.platformConfig.defaultTrialDays,
+        enforcePlanLimits: db.platformConfig.enforcePlanLimits,
+        maintenanceReadOnly: db.platformConfig.maintenanceReadOnly,
+        superAdminPasswordConfigured:
+          Boolean(getEnvSuperAdminPassword()) || Boolean(db.platformConfig.superAdminPasswordHash),
+        superAdminEnvControlled: Boolean(getEnvSuperAdminPassword()),
+        broadcastNotice: db.platformConfig.broadcastNotice,
+      },
+    });
+  });
+
+  app.post('/api/rental-invoices', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Super Admin role required to record rental invoices.' });
+      return;
+    }
+    const body = req.body as {
+      tenantId?: string;
+      billingCycle?: 'monthly' | 'yearly';
+      amountMmk?: number;
+      paymentChannel?: 'kbzpay' | 'wavepay' | 'bank_transfer' | 'cash';
+      referenceNo?: string;
+      periodLabel?: string;
+      markPaidAndRenew?: boolean;
+    };
+    const tenant = db.tenants.find((t) => t.id === body.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Tenant not found.' });
+      return;
+    }
+    const cycle = body.billingCycle === 'yearly' ? 'yearly' : 'monthly';
+    const defaultAmt = cycle === 'yearly' ? tenant.monthlyFeeMmk * 10 : tenant.monthlyFeeMmk;
+    const amountMmk = Math.max(0, Math.round(body.amountMmk || defaultAmt));
+    const num = 105 + db.rentalInvoices.length;
+    const invoice: RentalInvoice = {
+      id: `inv_${Date.now()}`,
+      invoiceNumber: `INV-2026-0${num}`,
+      tenantId: tenant.id,
+      tenantName: tenant.name,
+      planTier: tenant.planTier,
+      billingCycle: cycle,
+      amountMmk,
+      paymentChannel: body.paymentChannel || 'kbzpay',
+      referenceNo: body.referenceNo?.trim() || `REF-${Date.now().toString().slice(-6)}`,
+      status: body.markPaidAndRenew !== false ? 'paid' : 'pending',
+      periodLabel: body.periodLabel?.trim() || (cycle === 'yearly' ? '12 Months' : '30 Days'),
+      paidAt: body.markPaidAndRenew !== false ? new Date().toISOString() : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    db.rentalInvoices.unshift(invoice);
+
+    if (body.markPaidAndRenew !== false) {
+      const addDays = cycle === 'yearly' ? 365 : 30;
+      const currentExpiry = new Date(tenant.expiresAt);
+      const base = currentExpiry > new Date() ? currentExpiry : new Date();
+      base.setDate(base.getDate() + addDays);
+      tenant.expiresAt = base.toISOString();
+      tenant.status = 'active';
+      recordAudit(db, req, {
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        action: 'Rental Payment Recorded',
+        detail: `${invoice.invoiceNumber} (${amountMmk} Ks via ${invoice.paymentChannel}) · Extended +${addDays}d.`,
+      });
+    }
+
+    saveDb(db);
+    res.status(201).json({ invoice, tenant });
+  });
+
+  app.patch('/api/rental-invoices/:id/verify', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Super Admin role required to verify rental invoices.' });
+      return;
+    }
+    const inv = db.rentalInvoices.find((i) => i.id === req.params.id);
+    if (!inv) {
+      res.status(404).json({ error: 'Invoice not found.' });
+      return;
+    }
+    inv.status = 'paid';
+    inv.paidAt = new Date().toISOString();
+    const tenant = db.tenants.find((t) => t.id === inv.tenantId);
+    if (tenant) {
+      const addDays = inv.billingCycle === 'yearly' ? 365 : 30;
+      const currentExpiry = new Date(tenant.expiresAt);
+      const base = currentExpiry > new Date() ? currentExpiry : new Date();
+      base.setDate(base.getDate() + addDays);
+      tenant.expiresAt = base.toISOString();
+      tenant.status = 'active';
+      recordAudit(db, req, {
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        action: 'Invoice Verified & Renewed',
+        detail: `${inv.invoiceNumber} verified · Extended +${addDays}d.`,
+      });
+    }
+    saveDb(db);
+    res.json({ invoice: inv });
+  });
+
+  app.post('/api/platform/reset-demo', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Super Admin role required to reset demo database.' });
+      return;
+    }
+    const existingSuperHash = db.platformConfig?.superAdminPasswordHash;
+    const fresh = createInitialDatabase();
+    if (existingSuperHash) {
+      fresh.platformConfig.superAdminPasswordHash = existingSuperHash;
+    }
+    saveDb(fresh);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/export-source', async (_req, res) => {
+    try {
+      const zip = new JSZip();
+      const rootDir = process.cwd();
+      const allowRootFiles = [
+        '.env.example',
+        '.gitignore',
+        'README.md',
+        'index.html',
+        'metadata.json',
+        'package.json',
+        'server.ts',
+        'tsconfig.json',
+        'vite.config.ts',
+      ];
+      const allowDirs = ['src', 'server'];
+
+      for (const fileName of allowRootFiles) {
+        const fullPath = path.join(rootDir, fileName);
+        if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+          zip.file(fileName, fs.readFileSync(fullPath));
+        }
+      }
+
+      const addDirToZip = (dirRel: string) => {
+        const absDir = path.join(rootDir, dirRel);
+        if (!fs.existsSync(absDir)) return;
+        const entries = fs.readdirSync(absDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (entry.name.startsWith('.')) continue;
+          const relPath = path.join(dirRel, entry.name);
+          const absPath = path.join(rootDir, relPath);
+          if (entry.isDirectory()) {
+            addDirToZip(relPath);
+          } else if (entry.isFile()) {
+            zip.file(relPath.replace(/\\/g, '/'), fs.readFileSync(absPath));
+          }
+        }
+      };
+
+      for (const dir of allowDirs) {
+        addDirToZip(dir);
+      }
+
+      const buffer = await zip.generateAsync({
+        type: 'nodebuffer',
+        compression: 'DEFLATE',
+        compressionOptions: { level: 6 },
+      });
+
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="kala-pos-source.zip"');
+      res.send(buffer);
+    } catch {
+      res.status(500).json({ error: 'Unable to package source archive.' });
+    }
+  });
+
+  // Vite dev middleware or static dist serving
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  // Validate/open the business database before accepting requests. A corrupt file
+  // must stop startup rather than expose an empty or seeded replacement database.
+  ensureDb();
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Kala POS server running on http://localhost:${PORT}`);
+    try { runAutomaticBackup(); } catch (error) { console.error('Initial automatic backup failed:', error); }
+    const backupTimer = setInterval(() => {
+      try { runAutomaticBackup(); } catch (error) { console.error('Scheduled automatic backup failed:', error); }
+    }, 60 * 60 * 1000);
+    backupTimer.unref();
+  });
+}
+
+startServer();
