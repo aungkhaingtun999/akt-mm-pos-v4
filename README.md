@@ -71,3 +71,16 @@ In `.env`, configure `MEDUSA_BACKEND_URL`, `MEDUSA_PUBLISHABLE_KEY`, and `MEDUSA
 - Tenant-scoped backup is manual in this version. The 24-hour automatic snapshot remains a platform/server-side full database backup controlled by the Application Owner.
 
 - Tenant restore does not overwrite platform audit history or rental invoices. It also rejects `super_admin`/unknown staff roles and requires the currently signed-in active Store Owner account to remain present, preventing a backup from escalating privileges or silently locking out the restoring owner.
+
+## Supabase PostgreSQL persistence
+
+The production server can use Supabase PostgreSQL as the authoritative database while retaining the existing POS data contract.
+
+1. Review and apply `supabase/migrations/202612140001_akt_mm_database.sql` once in the intended Supabase project's SQL Editor. The migration creates the 14 application collection tables, database revision metadata, application-name metadata, and the server-only load/save RPCs. It enables RLS and revokes direct access from `anon` and `authenticated`.
+2. Configure server-only `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in Render. `sb_secret_...` is preferred. The legacy `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_KEY` variable is accepted only when it contains a JWT whose role is `service_role`; publishable/anon keys are rejected.
+3. For the first start against an empty Supabase database only, set `AKT_MM_POS_SUPABASE_BOOTSTRAP=local` to import the existing local `.data/kala-pos-db.json`, or `AKT_MM_POS_SUPABASE_BOOTSTRAP=seed` to initialize demo data. `local` refuses to seed if the local database file is absent. Choose deliberately; do not set `seed` when you intend to preserve existing local records.
+4. After the first successful initialization, remove `AKT_MM_POS_SUPABASE_BOOTSTRAP`. Supabase is authoritative on later starts and the local JSON file is only a mirror.
+
+Production startup fails closed when Supabase configuration is missing or invalid. Local development may continue using the JSON datastore when Supabase is not configured; tests always use isolated local storage. Each successful mutation is acknowledged only after the revision-checked Supabase transaction succeeds. A cloud write failure returns HTTP 503 and blocks further API access until the server restarts and reloads the committed cloud state.
+
+The secret key bypasses RLS and must remain server-side only. Never place it in browser variables, source control, or client bundles.
