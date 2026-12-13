@@ -39,6 +39,8 @@ import type {
   StaffPermissions,
   TenantFeatureFlags,
   TenantStatus,
+  InventoryApprovalAction,
+  InventoryApprovalRequest,
 } from './types/pos';
 import { COPY } from './lib/i18n';
 import { PosTerminal } from './components/PosTerminal';
@@ -94,6 +96,9 @@ export default function App() {
   });
 
   const [data, setData] = useState<BootstrapPayload | null>(null);
+  const [approvalRequests, setApprovalRequests] = useState<InventoryApprovalRequest[]>([]);
+  const [approvalsLoading, setApprovalsLoading] = useState(false);
+  const [approvalsError, setApprovalsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -292,6 +297,60 @@ export default function App() {
     return headers;
   }, [authToken]);
 
+  const fetchInventoryApprovals = useCallback(async () => {
+    if (!authToken || !activeTenantId) return;
+    setApprovalsLoading(true);
+    setApprovalsError(null);
+    try {
+      const res = await fetch(`/api/inventory-approvals?tenantId=${encodeURIComponent(activeTenantId)}`, { headers: authHeaders() });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || 'Unable to load approval requests.');
+      setApprovalRequests(Array.isArray(json.requests) ? json.requests : []);
+    } catch (err) {
+      setApprovalsError(err instanceof Error ? err.message : 'Unable to load approval requests.');
+    } finally {
+      setApprovalsLoading(false);
+    }
+  }, [authToken, activeTenantId, authHeaders]);
+
+  useEffect(() => {
+    if (activePermissions.requestCatalogChanges || activePermissions.approveCatalogChanges) {
+      fetchInventoryApprovals();
+    } else {
+      setApprovalRequests([]);
+      setApprovalsError(null);
+    }
+  }, [fetchInventoryApprovals, activePermissions.requestCatalogChanges, activePermissions.approveCatalogChanges]);
+
+  const submitInventoryApproval = async (
+    action: InventoryApprovalAction,
+    tenantId: string,
+    payload: Record<string, unknown>,
+    summary: string,
+    productId?: string,
+  ): Promise<InventoryApprovalRequest> => {
+    const res = await fetch('/api/inventory-approvals', {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ action, tenantId, productId, summary, payload }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Unable to submit approval request.');
+    await fetchInventoryApprovals();
+    return json.request as InventoryApprovalRequest;
+  };
+
+  const handleReviewInventoryApproval = async (
+    requestId: string, decision: 'approve' | 'reject', note: string,
+  ) => {
+    const res = await fetch(`/api/inventory-approvals/${encodeURIComponent(requestId)}/review`, {
+      method: 'POST', headers: authHeaders(), body: JSON.stringify({ decision, note }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Unable to review approval request.');
+    await fetchBootstrap();
+    await fetchInventoryApprovals();
+  };
+
   // Mutations
   const handleCompleteOrder = async (payload: {
     tenantId: string;
@@ -441,14 +500,7 @@ export default function App() {
     options?: Record<string, string>;
     variants?: Array<Partial<ProductVariant>>;
   }) => {
-    const res = await fetch('/api/products', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Unable to create product.');
-    await fetchBootstrap();
+    await submitInventoryApproval('product_create', payload.tenantId, payload as unknown as Record<string, unknown>, `Create product: ${payload.title}`);
   };
 
   const handleBulkImportProducts = async (payload: {
@@ -472,15 +524,8 @@ export default function App() {
       expiryDate?: string;
     }>;
   }): Promise<BulkImportResult> => {
-    const res = await fetch('/api/products/bulk', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'CSV import failed.');
-    await fetchBootstrap();
-    return json as BulkImportResult;
+    const request = await submitInventoryApproval('bulk_import', payload.tenantId, payload as unknown as Record<string, unknown>, `CSV import request (${payload.rows.length} rows)`);
+    return { createdProducts: 0, createdVariants: 0, updatedVariants: 0, skippedRows: 0, errors: [], approvalRequestId: request.id };
   };
 
   const handleUpdateProduct = async (
@@ -497,35 +542,15 @@ export default function App() {
       variants?: ProductVariant[];
     }
   ) => {
-    const res = await fetch(`/api/products/${productId}`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Unable to update product.');
-    await fetchBootstrap();
+    await submitInventoryApproval('product_update', activeTenantId, { productId, changes: payload }, `Update product: ${payload.title || productId}`, productId);
   };
 
   const handleDeleteProduct = async (productId: string) => {
-    const res = await fetch(`/api/products/${productId}`, {
-      method: 'DELETE',
-      headers: authHeaders(),
-    });
-    if (!res.ok) {
-      const json = await res.json().catch(() => ({}));
-      throw new Error(json.error || 'Unable to delete product.');
-    }
-    await fetchBootstrap();
+    await submitInventoryApproval('product_delete', activeTenantId, { productId }, `Delete product: ${productId}`, productId);
   };
 
   const handleAdjustStock = async (productId: string, variantId: string, delta: number) => {
-    await fetch(`/api/products/${productId}/stock`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify({ variantId, delta }),
-    });
-    await fetchBootstrap();
+    await submitInventoryApproval('stock_adjustment', activeTenantId, { productId, variantId, delta }, `Stock adjustment: ${productId} (${delta > 0 ? '+' : ''}${delta})`, productId);
   };
 
   const handleCreateItemLedger = async (
@@ -539,14 +564,7 @@ export default function App() {
       note: string;
     }
   ) => {
-    const res = await fetch(`/api/products/${productId}/ledger`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.error || 'Unable to post item ledger entry.');
-    await fetchBootstrap();
+    await submitInventoryApproval('ledger_entry', activeTenantId, { productId, ...payload }, `Manual ledger entry: ${productId}`, productId);
   };
 
   const handleCreateCustomer = async (payload: {
@@ -1017,7 +1035,7 @@ export default function App() {
       icon: ShieldCheck,
       visible:
         operatorRole === 'super_admin' ||
-        (operatorRole !== 'cashier' && activeTenant.featureFlags?.staffRbac !== false),
+        ((operatorRole !== 'cashier' && activeTenant.featureFlags?.staffRbac !== false) || activePermissions.requestCatalogChanges || activePermissions.approveCatalogChanges),
     },
     {
       id: 'superadmin',
@@ -1320,7 +1338,7 @@ export default function App() {
                 itemLedger={tenantItemLedger}
                 copy={copy}
                 canViewCost={activePermissions.viewCostPrice}
-                canManageCatalog={activePermissions.manageCatalog}
+                canManageCatalog={activePermissions.requestCatalogChanges}
                 onCreateProduct={handleCreateProduct}
                 onBulkImportProducts={handleBulkImportProducts}
                 onUpdateProduct={handleUpdateProduct}
