@@ -1452,7 +1452,7 @@ export default function App() {
           if (nextUser.role !== 'super_admin' && activeSection === 'superadmin') {
             setActiveSection('pos');
           }
-          if (nextUser.role === 'cashier' && (activeSection === 'admin' || activeSection === 'settings')) {
+          if (nextUser.role === 'cashier' && (activeSection === 'settings' || (activeSection === 'admin' && !nextUser.permissions?.requestCatalogChanges && !nextUser.permissions?.approveCatalogChanges))) {
             setActiveSection('pos');
           }
         }}
