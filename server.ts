@@ -66,6 +66,7 @@ import {
   generateRecoveryCodes,
   generateTotpSecret,
   hashRecoveryCode,
+  hashRecoveryCode,
   parseTotpEncryptionKey,
   verifyRecoveryCode,
   verifyTotpCode,
@@ -120,6 +121,7 @@ interface SuperAdminChallenge {
   attempts: number;
 }
 const superAdminChallenges = new Map<string, SuperAdminChallenge>();
+const superAdminEnrollmentReceipts = new Map<string, { name: string; expiresAt: number }>();
 const SUPER_ADMIN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const SUPER_ADMIN_CHALLENGE_MAX_ATTEMPTS = 5;
 
@@ -916,94 +918,118 @@ export async function startServer() {
     });
   });
 
-  // One-time First-Run Super Admin Setup (locks automatically once configured)
+  // First-run password setup never issues an authenticated session.
   app.post('/api/auth/setup-super-admin', (req, res) => {
     const db = ensureDb();
-    const envPass = getEnvSuperAdminPassword();
-    if (envPass || db.platformConfig?.superAdminPasswordHash) {
-      res.status(409).json({ error: 'Super Admin password is already configured.' });
+    const body = req.body as { name?: string; password?: string };
+    if (getEnvSuperAdminPassword() || db.platformConfig?.superAdminPasswordHash) {
+      res.status(409).json({ error: 'Super Admin credentials are already configured.' });
       return;
     }
-    const body = req.body as { password?: string };
+    const name = validateSuperAdminName(body.name);
+    if (!name) {
+      res.status(400).json({ error: 'Super Admin name must be 3–48 characters.' });
+      return;
+    }
     const strengthErr = validatePasswordStrength(body.password || '');
     if (strengthErr) {
       res.status(400).json({ error: strengthErr });
       return;
     }
+    const encryptionKey = readSuperAdminTotpEncryptionKey();
+    if (!encryptionKey) {
+      res.status(503).json({ error: 'Super Admin 2FA is not configured. Set SUPER_ADMIN_2FA_ENCRYPTION_KEY before first-time setup.' });
+      return;
+    }
+    const challenge = createSuperAdminChallenge(name, 'enroll');
+    db.platformConfig.superAdminName = name;
     db.platformConfig.superAdminPasswordHash = hashPassword(body.password!);
-    const user: AuthUser = {
-      id: 'super_admin',
-      role: 'super_admin',
-      name: 'Platform Super Admin',
-      permissions: FULL_PERMISSIONS,
-    };
-    const token = signSessionToken(user);
-    db.adminAuditLogs.unshift({
-      id: `aud_${Date.now()}`,
-      actorName: 'Platform Super Admin',
-      actorRole: 'super_admin',
-      tenantName: 'Platform Global',
-      action: 'Super Admin Claimed',
-      detail: 'Initial master password configured with scrypt hashing.',
-      createdAt: new Date().toISOString(),
-    });
+    recordSuperAdminAudit(db, 'Super Admin Credentials Created', 'Initial Super Admin name and password were created; 2FA enrollment is pending.', name);
     saveDb(db);
-    res.status(201).json({ token, user });
+    res.status(201).json({
+      challengeId: challenge.id,
+      challengePurpose: challenge.purpose,
+      name,
+      secret: challenge.secret,
+      provisioningUri: createTotpProvisioningUri(challenge.secret!, name),
+      expiresInSeconds: Math.floor(SUPER_ADMIN_CHALLENGE_TTL_MS / 1000),
+    });
   });
 
-  // Password Login with brute-force lockout protection
+  // Password stage for Staff or Super Admin. Super Admin always proceeds to MFA/enrollment.
   app.post('/api/auth/login', (req, res) => {
     const db = ensureDb();
     const body = req.body as {
       mode?: 'super_admin' | 'staff';
+      name?: string;
       email?: string;
       password?: string;
       storeId?: string;
     };
-
     const mode = body.mode === 'super_admin' ? 'super_admin' : 'staff';
     const password = typeof body.password === 'string' ? body.password : '';
-    const identifier = mode === 'super_admin' ? 'super_admin' : (body.email || '').trim().toLowerCase();
+    const identifier = mode === 'super_admin'
+      ? 'super_admin'
+      : (body.email || '').trim().toLowerCase();
     const rateKey = `${req.ip || 'local'}::${identifier || 'unknown'}`;
-
     const lock = checkLoginLockout(rateKey);
     if (lock.locked) {
-      res.status(429).json({
-        error: `Too many failed sign-in attempts. Try again in ${lock.retryAfterSec} seconds.`,
-      });
+      res.status(429).json({ error: `Too many failed sign-in attempts. Try again in ${lock.retryAfterSec} seconds.` });
       return;
     }
-
     if (!password) {
       res.status(400).json({ error: 'Password is required.' });
       return;
     }
 
     if (mode === 'super_admin') {
+      const suppliedName = validateSuperAdminName(body.name);
+      if (!suppliedName) {
+        res.status(400).json({ error: 'Super Admin name is required.' });
+        return;
+      }
       const envPass = getEnvSuperAdminPassword();
-      const valid = envPass
+      const validPassword = envPass
         ? verifySecretConstantTime(password, envPass)
         : verifyPassword(password, db.platformConfig?.superAdminPasswordHash);
-
-      if (!valid) {
+      const savedName = db.platformConfig.superAdminName;
+      const nameMatches = !savedName || savedName.toLocaleLowerCase() === suppliedName.toLocaleLowerCase();
+      if (!validPassword || !nameMatches) {
         const fail = recordFailedLogin(rateKey);
         res.status(fail.locked ? 429 : 401).json({
           error: fail.locked
-            ? `Too many failed attempts. Locked for ${fail.retryAfterSec} seconds.`
-            : `Incorrect Super Admin password (${fail.remainingAttempts} attempts left).`,
+            ? `Too many failed sign-in attempts. Locked for ${fail.retryAfterSec} seconds.`
+            : 'Invalid Super Admin name or password.',
         });
         return;
       }
-
+      const encryptionKey = readSuperAdminTotpEncryptionKey();
+      if (!encryptionKey) {
+        res.status(503).json({ error: 'Super Admin 2FA is unavailable. Configure SUPER_ADMIN_2FA_ENCRYPTION_KEY before signing in.' });
+        return;
+      }
       clearFailedLogins(rateKey);
-      const user: AuthUser = {
-        id: 'super_admin',
-        role: 'super_admin',
-        name: 'Platform Super Admin',
-        permissions: FULL_PERMISSIONS,
-      };
-      const token = signSessionToken(user);
-      res.json({ token, user });
+      if (db.platformConfig.superAdminTotpEnabled === true) {
+        const challenge = createSuperAdminChallenge(savedName || suppliedName, 'verify');
+        res.json({
+          requiresTwoFactor: true,
+          challengeId: challenge.id,
+          challengePurpose: challenge.purpose,
+          name: challenge.name,
+          expiresInSeconds: Math.floor(SUPER_ADMIN_CHALLENGE_TTL_MS / 1000),
+        });
+        return;
+      }
+      const challenge = createSuperAdminChallenge(savedName || suppliedName, 'enroll');
+      res.json({
+        requiresEnrollment: true,
+        challengeId: challenge.id,
+        challengePurpose: challenge.purpose,
+        name: challenge.name,
+        secret: challenge.secret,
+        provisioningUri: createTotpProvisioningUri(challenge.secret!, challenge.name),
+        expiresInSeconds: Math.floor(SUPER_ADMIN_CHALLENGE_TTL_MS / 1000),
+      });
       return;
     }
 
@@ -1011,29 +1037,23 @@ export async function startServer() {
       res.status(400).json({ error: 'Staff email is required.' });
       return;
     }
-
-    const candidates = db.staff.filter(
-      (s) =>
-        s.email.toLowerCase() === identifier &&
-        (!body.storeId || s.tenantId === body.storeId)
+    const candidates = db.staff.filter((s) =>
+      s.email.toLowerCase() === identifier &&
+      (!body.storeId || s.tenantId === body.storeId)
     );
     const matched = candidates.find((s) => verifyPassword(password, s.passwordHash));
-
     if (!matched) {
       const fail = recordFailedLogin(rateKey);
       res.status(fail.locked ? 429 : 401).json({
-        error: fail.locked
-          ? `Too many failed attempts. Locked for ${fail.retryAfterSec} seconds.`
-          : `Invalid email or password (${fail.remainingAttempts} attempts left).`,
+        error: fail.locked ? `Too many failed attempts. Locked for ${fail.retryAfterSec} seconds.` :
+          `Invalid email or password (${fail.remainingAttempts} attempts left).`,
       });
       return;
     }
-
     if (!matched.active) {
       res.status(403).json({ error: 'This staff account has been disabled by an Admin.' });
       return;
     }
-
     clearFailedLogins(rateKey);
     const user: AuthUser = {
       id: matched.id,
@@ -1045,6 +1065,122 @@ export async function startServer() {
     };
     const token = signSessionToken(user);
     res.json({ token, user });
+  });
+
+  // Confirm a first-time or migrated Super Admin authenticator enrollment.
+  app.post('/api/auth/super-admin/2fa/enroll/confirm', (req, res) => {
+    const db = ensureDb();
+    const body = req.body as { challengeId?: string; code?: string };
+    const challenge = getSuperAdminChallenge(body.challengeId, 'enroll');
+    if (!challenge || !challenge.secret) {
+      res.status(401).json({ error: 'Enrollment challenge expired. Sign in again.' });
+      return;
+    }
+    const key = readSuperAdminTotpEncryptionKey();
+    if (!key) {
+      res.status(503).json({ error: 'Super Admin 2FA encryption key is unavailable.' });
+      return;
+    }
+    const counter = verifyTotpCode(challenge.secret, typeof body.code === 'string' ? body.code.trim() : '');
+    if (counter === null || (db.platformConfig.superAdminTotpLastCounter !== undefined &&
+        counter <= db.platformConfig.superAdminTotpLastCounter)) {
+      failSuperAdminChallenge(challenge);
+      const remaining = Math.max(0, SUPER_ADMIN_CHALLENGE_MAX_ATTEMPTS - challenge.attempts);
+      res.status(401).json({ error: remaining ? `Invalid authenticator code. ${remaining} attempts remaining.` : 'Enrollment challenge locked. Sign in again.' });
+      return;
+    }
+    const encrypted = encryptTotpSecret(challenge.secret, key);
+    const recoveryCodes = generateRecoveryCodes(10);
+    db.platformConfig.superAdminName = challenge.name;
+    db.platformConfig.superAdminTotpSecretEncrypted = encrypted.ciphertext;
+    db.platformConfig.superAdminTotpSecretIv = encrypted.iv;
+    db.platformConfig.superAdminTotpSecretAuthTag = encrypted.authTag;
+    db.platformConfig.superAdminTotpLastCounter = counter;
+    db.platformConfig.superAdminRecoveryCodeHashes = recoveryCodes.map(hashRecoveryCode);
+    db.platformConfig.superAdminTotpEnabled = true;
+    const receiptId = crypto.randomBytes(32).toString('base64url');
+    superAdminEnrollmentReceipts.set(receiptId, {
+      name: challenge.name,
+      expiresAt: Date.now() + SUPER_ADMIN_CHALLENGE_TTL_MS,
+    });
+    superAdminChallenges.delete(challenge.id);
+    recordSuperAdminAudit(db, 'Super Admin 2FA Enabled', 'Authenticator-based two-factor authentication enabled and recovery codes generated.', challenge.name);
+    saveDb(db);
+    res.json({ recoveryCodes, receiptId, name: challenge.name });
+  });
+
+  // Recovery codes are shown once; only acknowledgement creates the full Admin session.
+  app.post('/api/auth/super-admin/2fa/enroll/complete', (req, res) => {
+    const body = req.body as { receiptId?: string };
+    const id = typeof body.receiptId === 'string' ? body.receiptId : '';
+    const receipt = superAdminEnrollmentReceipts.get(id);
+    if (!receipt || receipt.expiresAt <= Date.now()) {
+      if (receipt) superAdminEnrollmentReceipts.delete(id);
+      res.status(401).json({ error: 'Enrollment receipt expired. Sign in with your authenticator code.' });
+      return;
+    }
+    superAdminEnrollmentReceipts.delete(id);
+    const user = createSuperAdminUser(receipt.name);
+    const token = signSessionToken(user, true);
+    res.json({ token, user });
+  });
+
+  // Second login factor: TOTP or a one-time recovery code.
+  app.post('/api/auth/super-admin/2fa/verify', (req, res) => {
+    const db = ensureDb();
+    const body = req.body as { challengeId?: string; code?: string; recoveryCode?: string };
+    const challenge = getSuperAdminChallenge(body.challengeId, 'verify');
+    if (!challenge) {
+      res.status(401).json({ error: '2FA challenge expired. Sign in again.' });
+      return;
+    }
+    const encryptionKey = readSuperAdminTotpEncryptionKey();
+    const encryptedFields = db.platformConfig;
+    if (!encryptionKey || !encryptedFields.superAdminTotpSecretEncrypted ||
+        !encryptedFields.superAdminTotpSecretIv || !encryptedFields.superAdminTotpSecretAuthTag) {
+      res.status(503).json({ error: 'Stored Super Admin 2FA configuration is unavailable.' });
+      return;
+    }
+    let authenticated = false;
+    if (typeof body.recoveryCode === 'string' && body.recoveryCode.trim()) {
+      const hashes = encryptedFields.superAdminRecoveryCodeHashes || [];
+      const index = hashes.findIndex((hash) => verifyRecoveryCode(body.recoveryCode!, hash));
+      if (index >= 0) {
+        hashes.splice(index, 1);
+        encryptedFields.superAdminRecoveryCodeHashes = hashes;
+        authenticated = true;
+        recordSuperAdminAudit(db, 'Super Admin Recovery Code Used', 'A one-time recovery code was consumed.', challenge.name);
+      }
+    } else {
+      try {
+        const secret = decryptTotpSecret({
+          ciphertext: encryptedFields.superAdminTotpSecretEncrypted,
+          iv: encryptedFields.superAdminTotpSecretIv,
+          authTag: encryptedFields.superAdminTotpSecretAuthTag,
+        }, encryptionKey);
+        const counter = verifyTotpCode(secret, typeof body.code === 'string' ? body.code.trim() : '');
+        if (counter !== null && counter > (encryptedFields.superAdminTotpLastCounter ?? -1)) {
+          encryptedFields.superAdminTotpLastCounter = counter;
+          authenticated = true;
+        }
+      } catch {
+        res.status(503).json({ error: 'Unable to decrypt Super Admin 2FA configuration. Verify the encryption key.' });
+        return;
+      }
+    }
+    if (!authenticated) {
+      failSuperAdminChallenge(challenge);
+      const remaining = Math.max(0, SUPER_ADMIN_CHALLENGE_MAX_ATTEMPTS - challenge.attempts);
+      res.status(401).json({ error: remaining ? `Invalid two-factor code. ${remaining} attempts remaining.` : '2FA challenge locked. Sign in again.' });
+      return;
+    }
+    superAdminChallenges.delete(challenge.id);
+    clearFailedLogins(`${req.ip || 'local'}::super_admin`);
+    recordSuperAdminAudit(db, 'Super Admin 2FA Sign-In', 'Super Admin completed the second authentication factor.', challenge.name);
+    saveDb(db);
+    const user = createSuperAdminUser(db.platformConfig.superAdminName || challenge.name);
+    const token = signSessionToken(user, true);
+    res.json({ token, user, remainingRecoveryCodes: (db.platformConfig.superAdminRecoveryCodeHashes || []).length });
   });
 
   app.post('/api/auth/logout', (req, res) => {
@@ -1079,7 +1215,10 @@ export async function startServer() {
       }
       db.platformConfig.superAdminPasswordHash = hashPassword(body.newPassword!);
       invalidateSubjectSessions('super_admin');
-      const token = signSessionToken(auth);
+      const token = signSessionToken({
+        ...auth,
+        name: db.platformConfig.superAdminName || auth.name,
+      }, true);
       recordAudit(db, req, {
         tenantName: 'Platform Global',
         action: 'Master Password Changed',
