@@ -1,0 +1,73 @@
+# Kala POS — Multi-Tenant SaaS Point of Sale & Rental Control App
+
+A complete 1-Core + 3-Industry-Mode POS SaaS platform modeled on Medusa v2 commerce schemas (`SalesChannel`, `StockLocation`, `Product`, `ProductVariant`, `Order`, `ShiftSession`), bundled with a dedicated **Rental Admin Control App** for managing paying shop tenants.
+
+## Quick Start (Windows / macOS / Linux)
+
+1. Install Node.js 20+ (LTS recommended).
+2. Open Terminal / Command Prompt inside this folder and install dependencies:
+   ```bash
+   npm install
+   ```
+3. (Optional) Copy `.env.example` to `.env` and set `SUPER_ADMIN_PASSWORD` (or configure it via the First-Run Master Password Setup screen when you first open the app).
+4. Start the full-stack server (Express API + Vite frontend on port 3000):
+   ```bash
+   npm run dev
+   ```
+5. Open your browser at `http://localhost:3000` (or `http://localhost:3000/#admin-control` to jump to the Rental Control App after signing in as Super Admin).
+
+## Password Authentication & Security
+
+- **First-Run Master Password**: On initial launch (when `SUPER_ADMIN_PASSWORD` is not set in `.env`), Kala POS prompts you to create a strong Super Admin master password (`scrypt` salted hash on the server).
+- **Per-Tenant Staff Accounts**: Store Owners, Managers, and Cashiers sign in with their email and individual hashed password (`scrypt` + timing-safe verification + brute-force lockout protection after 5 failed attempts).
+- **Direct Shop Links**: Inside Rental Control App, click **Copy Store Link** (`?store=<tenantId>`) to give each renting shop a direct login URL locked strictly to their own store data.
+
+## Connecting a Live Medusa v2 Server (Optional)
+
+In `.env`, configure `MEDUSA_BACKEND_URL`, `MEDUSA_PUBLISHABLE_KEY`, and `MEDUSA_ADMIN_TOKEN`. Without those variables, Kala POS automatically runs with its built-in Medusa-schema JSON datastore in `.data/kala-pos-db.json`.
+
+
+## Application Branding & Backup / Restore
+
+- Store Owners and Super Admins can change the application display name from **Store Settings → Application Name & Data Backup**. The name is stored server-side in `.data/app-settings.json` and is shared by the login screen and main navigation.
+- **Download Full Backup** exports the complete POS database as a versioned `KALA_POS_BACKUP` JSON file with a SHA-256 integrity digest.
+- **Restore Backup** accepts this versioned JSON format. It validates the required business collections and checksum, creates a timestamped `pre-restore-*.json` safety copy in `.data`, then atomically replaces the live database.
+- Full backups include staff/account records and password hashes. Store backup files securely and do not share them publicly.
+- Restore is destructive to the current database. Confirm the restore prompt and keep a separate copy of the latest backup before proceeding.
+
+
+## Windows Launchers
+
+- Run `INSTALL_WINDOWS.bat` once to install npm dependencies.
+- Run `START_WINDOWS.bat` to launch the app.
+- Read `BACKUP_AND_RECOVERY_GUIDE_MM.md` for the backup locations and recovery procedure.
+
+## Backup Improvements in This Build
+
+- Automatic local snapshots: one per 24-hour period, retaining the newest 30 snapshots in `.data/backups/`.
+- Manual full JSON export with SHA-256 integrity digest.
+- Restore validates the checksum and creates a pre-restore safety copy.
+- Database writes use a validated temporary file before replacement.
+- If the live database is corrupt or unreadable, startup stops and preserves a `.corrupt-*` copy; it will not silently replace business data with demo records.
+- `.data/` is excluded from source archives and version control. Store separate off-device copies because local snapshots cannot protect against device or disk loss.
+
+
+## Branding ownership and global backup permissions
+
+- Application branding (application name) is controlled only by the Platform Super Admin / Application Owner. The API rejects tenant owners even if they call it directly.
+- Each tenant's Store Owner may edit only their own shop display name and receipt footer through the tenant-scoped settings endpoint. These values are business/receipt branding, not application branding.
+- Full application backup, global backup status, and full restore are Platform Super Admin only because the current backup contains the entire multi-tenant database. Tenant-scoped backup/restore is not exposed until a separately scoped export format and restore validation are implemented.
+- UI visibility is not the security boundary; server-side role and tenant checks enforce these rules.
+
+
+## Tenant-scoped backup and restore (V4)
+
+- A signed-in Store Owner can download a backup containing only their own tenant's business data.
+- The tenant backup format is `KALA_POS_TENANT_BACKUP` version 1 and includes a SHA-256 digest.
+- Restore requires the same existing tenant ID and Store Owner role. It cannot create a tenant, change the tenant ID, or restore into another tenant.
+- Restore validates every collection row's `tenantId`, validates the checksum, writes a tenant-only pre-restore safety snapshot, and then replaces only rows belonging to that tenant.
+- Platform-controlled subscription fields and all other tenants' rows are preserved.
+- Tenant backup includes staff account records and password hashes. Treat downloaded files as confidential.
+- Tenant-scoped backup is manual in this version. The 24-hour automatic snapshot remains a platform/server-side full database backup controlled by the Application Owner.
+
+- Tenant restore does not overwrite platform audit history or rental invoices. It also rejects `super_admin`/unknown staff roles and requires the currently signed-in active Store Owner account to remain present, preventing a backup from escalating privileges or silently locking out the restoring owner.
