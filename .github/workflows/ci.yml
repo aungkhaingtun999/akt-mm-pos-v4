@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feat/super-admin-name-totp-2fa-20261213
+      - feat/supabase-postgres-database-20261214
   pull_request:
     branches:
       - main
