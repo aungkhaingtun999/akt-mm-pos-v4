@@ -1,0 +1,13 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Local POS business data and backups must never be committed
+.data/
+
+.data-mc10-test/
