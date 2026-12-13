@@ -123,6 +123,24 @@ export function normalizeRecoveryCode(value: string): string {
   return typeof value === 'string' ? value.replace(/[^a-fA-F0-9]/g, '').toUpperCase() : '';
 }
 
+export function hashRecoveryCode(value: string): string {
+  const normalized = normalizeRecoveryCode(value);
+  if (!/^[A-F0-9]{40}$/.test(normalized)) {
+    throw new Error('Invalid recovery code format.');
+  }
+  return crypto.createHash('sha256').update(normalized, 'ascii').digest('hex');
+}
+
+export function verifyRecoveryCode(value: string, storedHash: string): boolean {
+  const normalized = normalizeRecoveryCode(value);
+  if (!/^[A-F0-9]{40}$/.test(normalized) || !/^[a-fA-F0-9]{64}$/.test(storedHash)) {
+    return false;
+  }
+  const supplied = crypto.createHash('sha256').update(normalized, 'ascii').digest();
+  const expected = Buffer.from(storedHash, 'hex');
+  return crypto.timingSafeEqual(supplied, expected);
+}
+
 function encodeBase32(input: Buffer): string {
   let bits = 0;
   let value = 0;
