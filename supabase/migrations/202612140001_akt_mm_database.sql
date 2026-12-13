@@ -103,7 +103,7 @@ create table if not exists public.akt_mm_admin_audit_logs (
   id text primary key,
   tenant_id text,
   position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and (data->>'tenantId') is not distinct from tenant_id)
+  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and nullif(data->>'tenantId', '') is not distinct from tenant_id)
 );
 
 create table if not exists public.akt_mm_rental_invoices (
@@ -205,7 +205,7 @@ begin
   if exists (
     select 1
     from jsonb_array_elements(p_rows) as row_data(item)
-    where jsonb_typeof(row_data.item) <> 'object'
+    where jsonb_typeof(row_data.item) is distinct from 'object'
        or coalesce(row_data.item->>'id', '') = ''
   ) then
     raise exception 'Collection % contains a row without an id', p_table_name using errcode = '22023';
@@ -310,11 +310,11 @@ begin
     raise exception 'Akt_MM state must be a JSON object' using errcode = '22023';
   end if;
 
-  if jsonb_typeof(p_state->'platformConfig') <> 'object' then
+  if jsonb_typeof(p_state->'platformConfig') is distinct from 'object' then
     raise exception 'Akt_MM platformConfig must be a JSON object' using errcode = '22023';
   end if;
 
-  if jsonb_typeof(p_state->'appSettings') <> 'object'
+  if jsonb_typeof(p_state->'appSettings') is distinct from 'object'
      or coalesce(length(p_state->'appSettings'->>'appName'), 0) not between 1 and 48 then
     raise exception 'Akt_MM appSettings.appName must contain 1 to 48 characters' using errcode = '22023';
   end if;
@@ -336,7 +336,7 @@ begin
     'rentalInvoices'
   ]
   loop
-    if jsonb_typeof(p_state->v_collection) <> 'array' then
+    if jsonb_typeof(p_state->v_collection) is distinct from 'array' then
       raise exception 'Akt_MM collection % must be a JSON array', v_collection using errcode = '22023';
     end if;
   end loop;
