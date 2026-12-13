@@ -43,9 +43,27 @@ export class SupabaseStateStore {
     if (parsedUrl.protocol !== 'https:' && parsedUrl.hostname !== 'localhost' && parsedUrl.hostname !== '127.0.0.1') {
       throw new Error('Supabase URL must use HTTPS outside localhost.');
     }
-    if (!options.apiKey.trim()) throw new Error('Supabase server-side Secret / service_role key is required.');
+    const apiKey = options.apiKey.trim();
+    if (!apiKey) throw new Error('Supabase server-side Secret / service_role key is required.');
+    if (!apiKey.startsWith('sb_secret_')) {
+      const jwtParts = apiKey.split('.');
+      let role = '';
+      if (jwtParts.length === 3) {
+        try {
+          const claims = JSON.parse(Buffer.from(jwtParts[1], 'base64url').toString('utf8')) as unknown;
+          if (typeof claims === 'object' && claims !== null && 'role' in claims && typeof claims.role === 'string') {
+            role = claims.role;
+          }
+        } catch {
+          role = '';
+        }
+      }
+      if (role !== 'service_role') {
+        throw new Error('SUPABASE_KEY is not a server Secret key or legacy service_role JWT. Do not use the publishable/anon key for server database writes.');
+      }
+    }
     this.baseUrl = parsedUrl.toString().replace(/\\/+$/, '');
-    this.apiKey = options.apiKey.trim();
+    this.apiKey = apiKey;
     this.fetcher = options.fetcher || globalThis.fetch.bind(globalThis);
     this.timeoutMs = options.timeoutMs ?? 15000;
   }
