@@ -3694,7 +3694,14 @@ export async function startServer() {
     res.json({ ok: true });
   });
 
-  app.get('/api/export-source', async (_req, res) => {
+  app.get('/api/export-source', async (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Super Admin role required to export application source.' });
+      return;
+    }
     try {
       const zip = new JSZip();
       const rootDir = process.cwd();
