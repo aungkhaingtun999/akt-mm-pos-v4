@@ -269,9 +269,9 @@ function runAutomaticBackup(): void {
 function readAppSettings(): { appName: string } {
   try {
     const parsed = JSON.parse(fs.readFileSync(APP_SETTINGS_FILE, 'utf-8')) as { appName?: string };
-    return { appName: typeof parsed.appName === 'string' && parsed.appName.trim() ? parsed.appName.trim() : 'Kala POS' };
+    return { appName: typeof parsed.appName === 'string' && parsed.appName.trim() ? parsed.appName.trim() : 'Akt_MM_+959267772367' };
   } catch {
-    return { appName: 'Kala POS' };
+    return { appName: 'Akt_MM_+959267772367' };
   }
 }
 
