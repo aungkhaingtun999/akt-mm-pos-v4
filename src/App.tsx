@@ -159,6 +159,11 @@ export default function App() {
     fetchAuthStatus();
   }, [fetchAuthStatus]);
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.title = authStatus?.appName?.trim() || 'Akt_MM_+959267772367';
+  }, [authStatus?.appName]);
+
   const handleSignOut = useCallback(async () => {
     const tok = authToken;
     setAuthToken(null);
@@ -1055,7 +1060,7 @@ export default function App() {
       <div className="space-y-6">
         <div className="flex items-center justify-between px-1">
           <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
-            {authStatus?.appName || 'Kala POS'}
+            {authStatus?.appName || 'Akt_MM_+959267772367'}
           </span>
           <button
             type="button"
@@ -1386,7 +1391,7 @@ export default function App() {
               <StoreSettingsView
                 key={activeTenant.id}
                 tenant={activeTenant}
-                appName={authStatus?.appName || 'Kala POS'}
+                appName={authStatus?.appName || 'Akt_MM_+959267772367'}
                 isApplicationOwner={authUser?.role === 'super_admin'}
                 isTenantOwner={authUser?.role === 'store_owner'}
                 authToken={authToken || ''}
