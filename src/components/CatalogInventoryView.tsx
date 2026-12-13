@@ -30,6 +30,7 @@ export interface BulkImportResult {
   updatedVariants: number;
   skippedRows: number;
   errors: string[];
+  approvalRequestId?: string;
 }
 
 interface CatalogInventoryViewProps {
@@ -1315,9 +1316,9 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
               {importResult && (
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-emerald-900 space-y-1">
                   <div className="font-semibold">
-                    Import Complete: {importResult.createdProducts} products created ({importResult.createdVariants} variants),{' '}
-                    {importResult.updatedVariants} existing SKU variants updated
-                    {importResult.skippedRows > 0 ? `, ${importResult.skippedRows} skipped` : ''}.
+                    {importResult.approvalRequestId
+                      ? `Approval request submitted: ${importResult.approvalRequestId}. No products or stock have changed yet.`
+                      : `Import Complete: ${importResult.createdProducts} products created (${importResult.createdVariants} variants), ${importResult.updatedVariants} existing SKU variants updated${importResult.skippedRows > 0 ? `, ${importResult.skippedRows} skipped` : ''}.`}
                   </div>
                   {importResult.errors.length > 0 && (
                     <div className="text-[11px] text-amber-800">
