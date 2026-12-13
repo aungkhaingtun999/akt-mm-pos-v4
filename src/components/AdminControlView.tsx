@@ -20,9 +20,11 @@ import type {
   StaffMember,
   StaffPermissions,
   Tenant,
+  InventoryApprovalRequest,
 } from '../types/pos';
 import { PLAN_CATALOG } from '../types/pos';
 import { formatShortDate, formatTimeShort } from '../lib/format';
+import { InventoryApprovalQueue } from './InventoryApprovalQueue';
 
 interface AdminControlViewProps {
   operatorRole: OperatorRole;
@@ -30,6 +32,14 @@ interface AdminControlViewProps {
   staff: StaffMember[];
   auditLogs: AdminAuditLog[];
   platformConfig: PlatformConfig;
+  approvalRequests: InventoryApprovalRequest[];
+  currentUserId: string;
+  canViewApprovals: boolean;
+  canReviewApprovals: boolean;
+  approvalsLoading: boolean;
+  approvalsError: string | null;
+  onRefreshApprovals: () => Promise<void>;
+  onReviewApproval: (requestId: string, decision: 'approve' | 'reject', note: string) => Promise<void>;
   onAddStaff: (payload: {
     tenantId: string;
     name: string;
@@ -87,13 +97,21 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
   staff,
   auditLogs,
   platformConfig,
+  approvalRequests,
+  currentUserId,
+  canViewApprovals,
+  canReviewApprovals,
+  approvalsLoading,
+  approvalsError,
+  onRefreshApprovals,
+  onReviewApproval,
   onAddStaff,
   onUpdateStaff,
   onDeleteStaff,
   onUpdatePlatform,
   onResetDemo,
 }) => {
-  const [tab, setTab] = useState<'staff' | 'platform' | 'audit'>('staff');
+  const [tab, setTab] = useState<'staff' | 'platform' | 'audit' | 'approvals'>('staff');
   const [showAddStaff, setShowAddStaff] = useState(false);
   const [newName, setNewName] = useState('');
   const [newEmail, setNewEmail] = useState('');
@@ -206,10 +224,19 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
           >
             Staff &amp; Permissions ({staff.length})
           </button>
+          {canViewApprovals && (
+            <button
+              type="button"
+              onClick={() => setTab('approvals')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${tab === 'approvals' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'}`}
+            >
+              Approval Queue ({approvalRequests.filter((request) => request.status === 'pending').length})
+            </button>
+          )}
           {isSuperAdmin && (
             <button
               type="button"
-              onClick={() => setTab('platform')}
+              onClick={() => setTab('platform')
               className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
                 tab === 'platform' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
               }`}
@@ -508,6 +535,20 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
               <span>Reset Demo Database</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {tab === 'approvals' && canViewApprovals && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <InventoryApprovalQueue
+            requests={approvalRequests}
+            canReview={canReviewApprovals}
+            currentUserId={currentUserId}
+            loading={approvalsLoading}
+            error={approvalsError}
+            onRefresh={onRefreshApprovals}
+            onReview={onReviewApproval}
+          />
         </div>
       )}
 
