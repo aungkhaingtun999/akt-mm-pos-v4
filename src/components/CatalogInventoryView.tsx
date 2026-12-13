@@ -429,6 +429,12 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
     setLedgerErr(null);
   };
 
+  const handleQuickStockAdjustment = async (productId: string, variantId: string, delta: number) => {
+    setApprovalNotice(null);
+    await onAdjustStock(productId, variantId, delta);
+    setApprovalNotice(`Stock adjustment request submitted (${delta > 0 ? '+' : ''}${delta}). Stock has not changed yet.`);
+  };
+
   const handlePostLedgerEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ledgerProduct || !ledgerActiveVariant) return;
@@ -832,7 +838,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
                               <>
                                 <button
                                   type="button"
-                                  onClick={() => onAdjustStock(product.id, variant.id, -1)}
+                                  onClick={() => handleQuickStockAdjustment(product.id, variant.id, -1)}
                                   className="flex h-7 w-7 items-center justify-center rounded border border-slate-200 text-slate-600 hover:bg-slate-100"
                                   aria-label="Decrease stock"
                                 >
@@ -840,7 +846,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => onAdjustStock(product.id, variant.id, 5)}
+                                  onClick={() => handleQuickStockAdjustment(product.id, variant.id, 5)}
                                   className="rounded border border-slate-200 px-2 py-1 font-mono text-[11px] text-slate-700 hover:bg-slate-100"
                                 >
                                   +5
