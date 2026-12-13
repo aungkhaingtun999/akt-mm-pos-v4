@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+
+const sql = readFileSync(new URL('../supabase/migrations/202612140001_akt_mm_database.sql', import.meta.url), 'utf8');
+
+test('Supabase initial migration creates the complete Akt_MM storage schema', () => {
+  const tables = [
+    'akt_mm_schema_migrations', 'akt_mm_database_meta', 'akt_mm_tenants', 'akt_mm_products',
+    'akt_mm_orders', 'akt_mm_tables', 'akt_mm_shifts', 'akt_mm_staff', 'akt_mm_customers',
+    'akt_mm_credit_transactions', 'akt_mm_item_ledger', 'akt_mm_inventory_approval_requests',
+    'akt_mm_expenses', 'akt_mm_held_tickets', 'akt_mm_admin_audit_logs',
+    'akt_mm_rental_invoices', 'akt_mm_platform_config',
+  ];
+  for (const table of tables) {
+    assert.match(sql, new RegExp('create table if not exists public\\\\.' + table + '\\\\b', 'u'), `Missing ${table}`);
+    assert.match(sql, new RegExp("alter table public\\\\.\\\\%I enable row level security", 'u'));
+  }
+  assert.match(sql, /begin;[\\s\\S]*commit;/u);
+});
+
+test('Supabase RPCs are server-only and use atomic revision-checked writes', () => {
+  assert.match(sql, /create or replace function public\\\\.akt_mm_load_state/u);
+  assert.match(sql, /create or replace function public\\\\.akt_mm_save_state/u);
+  assert.match(sql, /security invoker/u);
+  assert.match(sql, /for update/u);
+  assert.match(sql, /AKT_MM_STATE_REVISION_CONFLICT/u);
+  assert.match(sql, /revoke all on function public\\\\.akt_mm_load_state\\\\(\\\\) from public, anon, authenticated/u);
+  assert.match(sql, /revoke all on function public\\\\.akt_mm_save_state\\\\(jsonb, bigint\\\\) from public, anon, authenticated/u);
+  assert.match(sql, /grant execute on function public\\\\.akt_mm_load_state\\\\(\\\\) to service_role/u);
+  assert.match(sql, /grant execute on function public\\\\.akt_mm_save_state\\\\(jsonb, bigint\\\\) to service_role/u);
+});
+
+test('All application collections and application name are included in cloud state', () => {
+  for (const collection of [
+    'tenants', 'products', 'orders', 'tables', 'shifts', 'staff', 'customers',
+    'creditTransactions', 'itemLedger', 'inventoryApprovalRequests', 'expenses',
+    'heldTickets', 'adminAuditLogs', 'rentalInvoices',
+  ]) {
+    assert.ok(sql.includes(`'${collection}'`), `Missing collection ${collection}`);
+  }
+  assert.match(sql, /app_name text not null/u);
+  assert.match(sql, /appSettings/u);
+  assert.match(sql, /rls\\$[\\s\\S]*enable row level security/u);
+});
