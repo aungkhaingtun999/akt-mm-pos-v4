@@ -1,0 +1,141 @@
+import type { PosDatabase } from '../src/types/pos.ts';
+
+export interface SupabaseStateStoreOptions {
+  url: string;
+  apiKey: string;
+  fetcher?: typeof fetch;
+  timeoutMs?: number;
+}
+
+export interface LoadedSupabaseState {
+  state: PosDatabase | null;
+  revision: number;
+}
+
+type RpcName = 'akt_mm_load_state' | 'akt_mm_save_state';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function isPosDatabaseState(value: unknown): value is PosDatabase {
+  if (!isRecord(value)) return false;
+  const collections = [
+    'tenants', 'products', 'orders', 'tables', 'shifts', 'staff', 'customers',
+    'creditTransactions', 'itemLedger', 'inventoryApprovalRequests', 'expenses',
+    'heldTickets', 'adminAuditLogs', 'rentalInvoices',
+  ];
+  return collections.every((key) => Array.isArray(value[key])) && isRecord(value.platformConfig);
+}
+
+export class SupabaseStateStore {
+  private readonly baseUrl: string;
+  private readonly apiKey: string;
+  private readonly fetcher: typeof fetch;
+  private readonly timeoutMs: number;
+  private revision = 0;
+  private writeQueue: Promise<void> = Promise.resolve();
+  private pending: Promise<number> | null = null;
+
+  constructor(options: SupabaseStateStoreOptions) {
+    const parsedUrl = new URL(options.url);
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.hostname !== 'localhost' && parsedUrl.hostname !== '127.0.0.1') {
+      throw new Error('Supabase URL must use HTTPS outside localhost.');
+    }
+    if (!options.apiKey.trim()) throw new Error('Supabase server-side Secret / service_role key is required.');
+    this.baseUrl = parsedUrl.toString().replace(/\\/+$/, '');
+    this.apiKey = options.apiKey.trim();
+    this.fetcher = options.fetcher || globalThis.fetch.bind(globalThis);
+    this.timeoutMs = options.timeoutMs ?? 15000;
+  }
+
+  get currentRevision(): number {
+    return this.revision;
+  }
+
+  get pendingWrite(): Promise<number> | null {
+    return this.pending;
+  }
+
+  async load(): Promise<LoadedSupabaseState> {
+    const result = await this.rpc('akt_mm_load_state', {}) as unknown;
+    if (!isRecord(result)) throw new Error('Supabase load RPC returned an invalid response.');
+    const revision = Number(result.revision);
+    if (!Number.isSafeInteger(revision) || revision < 0) {
+      throw new Error('Supabase returned an invalid database revision.');
+    }
+    const state = result.state;
+    if (state === null || state === undefined) {
+      this.revision = revision;
+      return { state: null, revision };
+    }
+    if (!isPosDatabaseState(state)) {
+      throw new Error('Supabase database state is incomplete or has an unsupported schema. Startup was stopped to protect data.');
+    }
+    this.revision = revision;
+    return { state, revision };
+  }
+
+  save(state: PosDatabase): Promise<number> {
+    if (!isPosDatabaseState(state)) return Promise.reject(new Error('Refusing to save an incomplete POS database state.'));
+    const snapshot = JSON.parse(JSON.stringify(state)) as PosDatabase;
+    const operation = this.writeQueue.then(async () => {
+      const result = await this.rpc('akt_mm_save_state', {
+        p_state: snapshot,
+        p_expected_revision: this.revision,
+      }) as unknown;
+      if (!isRecord(result)) throw new Error('Supabase save RPC returned an invalid response.');
+      const nextRevision = Number(result.revision);
+      if (!Number.isSafeInteger(nextRevision) || nextRevision !== this.revision + 1) {
+        throw new Error('Supabase returned an unexpected database revision.');
+      }
+      this.revision = nextRevision;
+      return nextRevision;
+    });
+
+    // Keep the queue usable after a failed write; the failed request still receives its rejection.
+    this.writeQueue = operation.then(() => undefined, () => undefined);
+    this.pending = operation;
+    operation.then(
+      () => { if (this.pending === operation) this.pending = null; },
+      () => { if (this.pending === operation) this.pending = null; },
+    );
+    return operation;
+  }
+
+  private async rpc(name: RpcName, args: Record<string, unknown>): Promise<unknown> {
+    let response: Response;
+    try {
+      response = await this.fetcher(`${this.baseUrl}/rest/v1/rpc/${name}`, {
+        method: 'POST',
+        headers: {
+          apikey: this.apiKey,
+          Authorization: `Bearer ${this.apiKey}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(args),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'network error';
+      throw new Error(`Supabase ${name} request failed: ${reason}`);
+    }
+
+    const responseText = await response.text();
+    let payload: unknown = null;
+    if (responseText) {
+      try { payload = JSON.parse(responseText) as unknown; }
+      catch { throw new Error(`Supabase ${name} returned invalid JSON (HTTP ${response.status}).`); }
+    }
+    if (!response.ok) {
+      const detail = isRecord(payload) && typeof payload.message === 'string'
+        ? payload.message
+        : isRecord(payload) && typeof payload.details === 'string'
+          ? payload.details
+          : `HTTP ${response.status}`;
+      throw new Error(`Supabase ${name} failed: ${detail.slice(0, 500)}`);
+    }
+    return payload;
+  }
+}
