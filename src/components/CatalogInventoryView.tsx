@@ -616,6 +616,11 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
 
   return (
     <div className="space-y-5">
+      {approvalNotice && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+          {approvalNotice}
+        </div>
+      )}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">{copy.catalogTitle}</h2>
