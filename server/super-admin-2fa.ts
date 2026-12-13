@@ -114,7 +114,7 @@ export function generateRecoveryCodes(count = 10): string[] {
     throw new Error('Recovery code count must be between 1 and 20.');
   }
   return Array.from({ length: count }, () => {
-    const raw = crypto.randomBytes(10).toString('hex').toUpperCase();
+    const raw = crypto.randomBytes(20).toString('hex').toUpperCase();
     return raw.match(/.{1,5}/g)!.join('-');
   });
 }
