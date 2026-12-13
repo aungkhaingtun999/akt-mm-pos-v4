@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import JSZip from 'jszip';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
+import { getOrderStatusMutationError } from './server/order-status-guard.ts';
 import {
   checkLoginLockout,
   clearFailedLogins,
@@ -2504,6 +2505,15 @@ async function startServer() {
     }
     if (!assertTenantAccess(auth, order.tenantId, res)) return;
     const body = req.body as { kitchenStatus?: KitchenStatus; status?: OrderStatus };
+
+    // Refunds and exchanges must use the dedicated endpoint so refundedItems,
+    // settlement, permissions, and stock restocking are processed exactly once.
+    const statusMutationError = getOrderStatusMutationError(body.status);
+    if (statusMutationError) {
+      res.status(400).json({ error: statusMutationError });
+      return;
+    }
+
     if (body.kitchenStatus) {
       order.kitchenStatus = body.kitchenStatus;
       if (body.kitchenStatus === 'served' && order.tableId) {
@@ -2514,39 +2524,7 @@ async function startServer() {
         }
       }
     }
-    if (body.status && ['completed', 'exchanged', 'refunded'].includes(body.status)) {
-      if ((body.status === 'refunded' || body.status === 'exchanged') && !hasPermission(auth, 'processRefund')) {
-        res.status(403).json({ error: 'Refund / Exchange permission required.' });
-        return;
-      }
-      if (order.status === 'completed' && (body.status === 'refunded' || body.status === 'exchanged')) {
-        for (const item of order.items) {
-          const prod = db.products.find((p) => p.id === item.productId);
-          const variant = prod?.variants.find((v) => v.id === item.variantId);
-          if (prod && variant) {
-            variant.inventoryQty += item.quantity;
-            appendItemLedger(db, {
-              tenantId: order.tenantId,
-              productId: prod.id,
-              productTitle: prod.title,
-              variantId: variant.id,
-              variantTitle: variant.title,
-              sku: variant.sku,
-              type: 'return_restock',
-              qtyDelta: item.quantity,
-              balanceAfter: variant.inventoryQty,
-              unitCostMmk: variant.costMmk,
-              unitPriceMmk: variant.priceMmk,
-              referenceId: order.displayId,
-              note: `Order marked ${body.status}`,
-              actorName: auth.name,
-            });
-          }
-        }
-        order.refundedAmountMmk = order.totalMmk;
-        order.refundedAt = new Date().toISOString();
-        order.refundedBy = auth.name;
-      }
+    if (body.status === 'completed') {
       order.status = body.status;
       const tenantObj = db.tenants.find((t) => t.id === order.tenantId);
       recordAudit(db, req, {
