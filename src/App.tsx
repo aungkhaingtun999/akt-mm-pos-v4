@@ -1407,6 +1407,14 @@ export default function App() {
                 staff={tenantStaff}
                 auditLogs={data.adminAuditLogs}
                 platformConfig={data.platformConfig}
+                approvalRequests={approvalRequests}
+                currentUserId={operatorId}
+                canViewApprovals={activePermissions.requestCatalogChanges || activePermissions.approveCatalogChanges}
+                canReviewApprovals={activePermissions.approveCatalogChanges}
+                approvalsLoading={approvalsLoading}
+                approvalsError={approvalsError}
+                onRefreshApprovals={fetchInventoryApprovals}
+                onReviewApproval={handleReviewInventoryApproval}
                 onAddStaff={handleAddStaff}
                 onUpdateStaff={handleUpdateStaff}
                 onDeleteStaff={handleDeleteStaff}
