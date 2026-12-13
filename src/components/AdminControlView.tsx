@@ -236,7 +236,7 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
           {isSuperAdmin && (
             <button
               type="button"
-              onClick={() => setTab('platform')
+              onClick={() => setTab('platform')}
               className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
                 tab === 'platform' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
               }`}
