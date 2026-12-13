@@ -16,7 +16,7 @@ test('Supabase initial migration creates the complete Akt_MM storage schema', ()
     assert.ok(sql.includes(`create table if not exists public.${table} (`), `Missing ${table}`);
   }
   assert.ok(sql.includes('alter table public.%I enable row level security'));
-  assert.match(sql, /\\bbegin;/u);
+  assert.ok(sql.includes('\nbegin;'));
   assert.ok(sql.trimEnd().endsWith('commit;'));
 });
 
