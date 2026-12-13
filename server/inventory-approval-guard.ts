@@ -28,3 +28,13 @@ export function applyApprovedStockDelta(currentQty: number, delta: number): numb
 export function hasApprovalSnapshotConflict(current: unknown, before: unknown): boolean {
   return JSON.stringify(current) !== JSON.stringify(before);
 }
+
+export const INVENTORY_APPROVAL_ENDPOINT = '/api/inventory-approvals';
+
+export function getDirectCatalogMutationBlock(action: string) {
+  return {
+    code: 'APPROVAL_REQUIRED' as const,
+    error: `${action} must be submitted as a Maker–Checker approval request. Direct catalog and inventory mutations are disabled.`,
+    requestEndpoint: INVENTORY_APPROVAL_ENDPOINT,
+  };
+}

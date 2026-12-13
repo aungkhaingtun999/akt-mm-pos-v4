@@ -1,10 +1,10 @@
 # AKT MM POS V4 — Maker–Checker Implementation Status
 
 Date: 2026-12-13
-Source: `AKT_MAKER_CHECKER_SOURCE_20261213.zip`
-Working copy: isolated extraction under `/mnt/data/akt_mc_work`
+Source baseline: `AKT_MAKER_CHECKER_SOURCE_20261213.zip`
+Isolated working copy: `akt_mc_work`
 GitHub repository: `aungkhaingtun999/akt-mm-pos-v4`
-GitHub branch prepared: `feature/maker-checker-inventory-pricing`
+Feature branch: `feature/maker-checker-inventory-pricing`
 
 ## MC-01 to MC-06 — foundation
 - Confirmed direct manual mutation routes: product create, CSV bulk import, product update, product delete, quick stock adjustment, manual item-ledger posting.
@@ -16,29 +16,35 @@ GitHub branch prepared: `feature/maker-checker-inventory-pricing`
 - Included approval requests in tenant backup/restore collection handling, tenant bootstrap filtering, and tenant deletion cleanup.
 
 ## MC-07 — backend approval API
-- `POST /api/inventory-approvals`: Maker submits a pending request; no business data is changed at submission time.
-- `GET /api/inventory-approvals`: tenant-scoped listing, Maker sees own requests, Checker can see the tenant queue.
+- `POST /api/inventory-approvals`: Maker submits a pending request; submission does not mutate business data.
+- `GET /api/inventory-approvals`: tenant-scoped listing; Maker sees own requests, Checker sees the tenant queue.
 - `POST /api/inventory-approvals/:id/review`: Checker can approve or reject a pending request.
 - Self-approval and duplicate review are rejected.
 - Product edit/delete approval checks the original product snapshot to avoid applying stale changes.
 - Stock adjustments apply as deltas against the current balance, preserving intervening POS stock movements.
-- Supported approval actions: product create/update/delete, CSV bulk import, stock adjustment, and manual ledger entry.
+- Supported actions: product create/update/delete, CSV bulk import, stock adjustment, and manual ledger entry.
 - Approval is applied to a cloned database object and saved only after successful validation; failed application leaves the stored request pending.
 
-## Validation
-- `node --experimental-strip-types --test tests/*.test.ts`: 11/11 PASS (7 Maker–Checker guard tests + 4 existing order-status tests).
-- `node --experimental-strip-types --check server.ts`: PASS (syntax check only).
-- `python generate_manifest.py`: 47 files recorded.
-- `python static_verify.py`: PASS.
-- Full TypeScript typecheck/build is NOT verified: dependencies are not installed; `npm ci` timed out and `tsc` reports missing `vite/client` definitions.
+## MC-08 — mandatory backend gate for direct manual mutation routes
+- Added a common `APPROVAL_REQUIRED` response pointing clients to `/api/inventory-approvals`.
+- Enforced the gate on all six direct manual mutation routes: product create, CSV bulk import, product/pricing update, product delete, quick stock adjustment, and manual ledger posting.
+- The gate applies even when the caller has legacy `manageCatalog` permission or is `super_admin`; these routes cannot bypass Maker–Checker.
+- POS sale `POST /api/orders` and refund `POST /api/orders/:id/refund` are explicitly excluded from the direct-mutation gate.
+- Added route-wiring tests to ensure all six manual routes remain protected and POS sale/refund remain outside the gate.
 
-## Not complete — do not deploy
-- Existing direct product mutation endpoints have not yet been converted to mandatory approval routing (MC-08).
-- Catalog UI submission flow and Checker review queue have not yet been wired (MC-09).
-- End-to-end API integration tests and POS Sale/Refund regression tests remain pending (MC-10).
-- No production database or user data was accessed or changed.
+## Validation performed in isolated source copy
+- `node --experimental-strip-types --test tests/*.test.ts`: **14/14 PASS**.
+- `node --experimental-strip-types --check server.ts`: **PASS** (syntax check only).
+- `python generate_manifest.py`: **48 files recorded**.
+- `python static_verify.py`: **PASS**.
+- Full TypeScript typecheck/Vite build: **NOT VERIFIED**; `node_modules` is absent in this environment. Do not treat syntax check as a full build.
+- End-to-end API integration and live POS sale/refund runtime tests: **PENDING**.
 
-## GitHub sync status
-- Repository `aungkhaingtun999/akt-mm-pos-v4` currently has only its initial `.gitattributes` commit on `main`.
-- Branch `feature/maker-checker-inventory-pricing` has been created from `main`.
-- The working source changes have NOT yet been pushed. Use the included `SYNC_AKT_MC07_TO_GITHUB.ps1` with this ZIP on the Windows development machine to commit and push the verified working copy to that branch.
+## Remaining work
+- MC-09: connect Catalog UI Maker submission flows and Checker review queue to the approval APIs. Until then, legacy UI direct mutation calls receive HTTP 409 `APPROVAL_REQUIRED` by design.
+- MC-10: run end-to-end API tests and POS Sale/Refund regression tests, then full typecheck/build.
+- Do not deploy this work to production until MC-09/MC-10 validation is complete.
+
+## Data and production safety
+- Work was performed on an isolated extracted source copy.
+- No production database, credentials, or live business data were accessed or changed.

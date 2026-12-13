@@ -7,7 +7,7 @@ import JSZip from 'jszip';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
-import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
+import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import {
   checkLoginLockout,
   clearFailedLogins,
@@ -365,6 +365,11 @@ function assertTenantAccess(auth: AuthUser, tenantId: string, res: express.Respo
 function hasPermission(auth: AuthUser, key: keyof StaffPermissions): boolean {
   if (auth.role === 'super_admin') return true;
   return Boolean(auth.permissions[key]);
+}
+
+function rejectDirectCatalogMutation(res: express.Response, action: string): boolean {
+  res.status(409).json(getDirectCatalogMutationBlock(action));
+  return true;
 }
 
 function recordAudit(
@@ -1649,6 +1654,7 @@ async function startServer() {
       res.status(403).json({ error: 'Catalog management permission required.' });
       return;
     }
+    if (rejectDirectCatalogMutation(res, 'Product creation')) return;
     const body = req.body as {
       tenantId?: string;
       title?: string;
@@ -1783,6 +1789,7 @@ async function startServer() {
       res.status(403).json({ error: 'Catalog management permission required for bulk import.' });
       return;
     }
+    if (rejectDirectCatalogMutation(res, 'Bulk catalog import')) return;
 
     const body = req.body as {
       tenantId?: string;
@@ -2022,6 +2029,7 @@ async function startServer() {
       res.status(403).json({ error: 'Catalog management permission required.' });
       return;
     }
+    if (rejectDirectCatalogMutation(res, 'Product and pricing update')) return;
     const product = db.products.find((p) => p.id === req.params.id);
     if (!product) {
       res.status(404).json({ error: 'Product not found.' });
@@ -2117,6 +2125,7 @@ async function startServer() {
       res.status(403).json({ error: 'Catalog management permission required to delete items.' });
       return;
     }
+    if (rejectDirectCatalogMutation(res, 'Product deletion')) return;
     const idx = db.products.findIndex((p) => p.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'Product not found.' });
@@ -2136,6 +2145,7 @@ async function startServer() {
       res.status(403).json({ error: 'Catalog management permission required to update stock.' });
       return;
     }
+    if (rejectDirectCatalogMutation(res, 'Manual stock adjustment')) return;
     const product = db.products.find((p) => p.id === req.params.id);
     if (!product) {
       res.status(404).json({ error: 'Product not found.' });
@@ -2189,6 +2199,7 @@ async function startServer() {
       res.status(403).json({ error: 'Catalog management permission required to post item ledger entries.' });
       return;
     }
+    if (rejectDirectCatalogMutation(res, 'Manual inventory ledger entry')) return;
     const product = db.products.find((p) => p.id === req.params.id);
     if (!product) {
       res.status(404).json({ error: 'Product not found.' });

@@ -5,6 +5,7 @@ import {
   applyApprovedStockDelta,
   canReviewInventoryApproval,
   canSubmitInventoryApproval,
+  getDirectCatalogMutationBlock,
   getInventoryApprovalReviewError,
   hasApprovalSnapshotConflict,
 } from '../server/inventory-approval-guard.ts';
@@ -44,4 +45,22 @@ test('rejects a stock delta that would create negative stock', () => {
 test('detects stale product snapshots before applying an edit/delete', () => {
   assert.equal(hasApprovalSnapshotConflict({ id: 'p1', title: 'A' }, { id: 'p1', title: 'A' }), false);
   assert.equal(hasApprovalSnapshotConflict({ id: 'p1', title: 'A', qty: 4 }, { id: 'p1', title: 'A', qty: 5 }), true);
+});
+
+
+test('direct catalog and inventory mutations return an approval-required response', () => {
+  for (const action of [
+    'Product creation',
+    'Bulk catalog import',
+    'Product and pricing update',
+    'Product deletion',
+    'Manual stock adjustment',
+    'Manual inventory ledger entry',
+  ]) {
+    const response = getDirectCatalogMutationBlock(action);
+    assert.equal(response.code, 'APPROVAL_REQUIRED');
+    assert.equal(response.requestEndpoint, '/api/inventory-approvals');
+    assert.match(response.error, /Direct catalog and inventory mutations are disabled/);
+    assert.match(response.error, new RegExp(action));
+  }
 });
