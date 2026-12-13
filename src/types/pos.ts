@@ -333,6 +333,8 @@ export interface AuthUser {
 export interface AuthStatus {
   superAdminConfigured: boolean;
   superAdminEnvControlled: boolean;
+  superAdminTwoFactorEnabled?: boolean;
+  superAdminNameConfigured?: boolean;
   appName?: string;
   storePreview?: {
     id: string;
@@ -376,6 +378,13 @@ export interface PlatformConfig {
   superAdminPasswordHash?: string;
   superAdminPasswordConfigured?: boolean;
   superAdminEnvControlled?: boolean;
+  superAdminName?: string;
+  superAdminTotpEnabled?: boolean;
+  superAdminTotpSecretEncrypted?: string;
+  superAdminTotpSecretIv?: string;
+  superAdminTotpSecretAuthTag?: string;
+  superAdminTotpLastCounter?: number;
+  superAdminRecoveryCodeHashes?: string[];
   broadcastNotice?: string;
 }
 
