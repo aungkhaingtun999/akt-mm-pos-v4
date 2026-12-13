@@ -11,6 +11,7 @@ create table if not exists public.akt_mm_schema_migrations (
 create table if not exists public.akt_mm_database_meta (
   id text primary key check (id = 'primary'),
   revision bigint not null default 0 check (revision >= 0),
+  app_name text not null default 'Akt_MM_+959267772367' check (length(app_name) between 1 and 48),
   updated_at timestamptz not null default now()
 );
 
@@ -247,15 +248,20 @@ set search_path = ''
 as $function$
 declare
   v_revision bigint;
+  v_app_name text;
   v_state jsonb;
 begin
-  select revision
-    into v_revision
+  select revision, app_name
+    into v_revision, v_app_name
     from public.akt_mm_database_meta
    where id = 'primary';
 
   if not found then
-    return jsonb_build_object('state', null, 'revision', 0);
+    return jsonb_build_object(
+      'state', null,
+      'revision', 0,
+      'appSettings', jsonb_build_object('appName', 'Akt_MM_+959267772367')
+    );
   end if;
 
   select jsonb_build_object(
@@ -277,7 +283,11 @@ begin
   )
   into v_state;
 
-  return jsonb_build_object('state', v_state, 'revision', v_revision);
+  return jsonb_build_object(
+    'state', v_state,
+    'revision', v_revision,
+    'appSettings', jsonb_build_object('appName', v_app_name)
+  );
 end;
 $function$;
 
@@ -302,6 +312,11 @@ begin
 
   if jsonb_typeof(p_state->'platformConfig') <> 'object' then
     raise exception 'Akt_MM platformConfig must be a JSON object' using errcode = '22023';
+  end if;
+
+  if jsonb_typeof(p_state->'appSettings') <> 'object'
+     or coalesce(length(p_state->'appSettings'->>'appName'), 0) not between 1 and 48 then
+    raise exception 'Akt_MM appSettings.appName must contain 1 to 48 characters' using errcode = '22023';
   end if;
 
   foreach v_collection in array array[
@@ -376,6 +391,7 @@ begin
   v_next_revision := v_current_revision + 1;
   update public.akt_mm_database_meta
      set revision = v_next_revision,
+         app_name = p_state->'appSettings'->>'appName',
          updated_at = now()
    where id = 'primary';
 
