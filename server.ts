@@ -66,7 +66,6 @@ import {
   generateRecoveryCodes,
   generateTotpSecret,
   hashRecoveryCode,
-  hashRecoveryCode,
   parseTotpEncryptionKey,
   verifyRecoveryCode,
   verifyTotpCode,
@@ -122,6 +121,7 @@ interface SuperAdminChallenge {
 }
 const superAdminChallenges = new Map<string, SuperAdminChallenge>();
 const superAdminEnrollmentReceipts = new Map<string, { name: string; expiresAt: number }>();
+const SUPER_ADMIN_MFA_RATE_PREFIX = 'super-admin-mfa::';
 const SUPER_ADMIN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const SUPER_ADMIN_CHALLENGE_MAX_ATTEMPTS = 5;
 
@@ -1070,6 +1070,12 @@ export async function startServer() {
   // Confirm a first-time or migrated Super Admin authenticator enrollment.
   app.post('/api/auth/super-admin/2fa/enroll/confirm', (req, res) => {
     const db = ensureDb();
+    const rateKey = `${SUPER_ADMIN_MFA_RATE_PREFIX}${req.ip || 'local'}`;
+    const lock = checkLoginLockout(rateKey);
+    if (lock.locked) {
+      res.status(429).json({ error: `Too many 2FA attempts. Try again in ${lock.retryAfterSec} seconds.` });
+      return;
+    }
     const body = req.body as { challengeId?: string; code?: string };
     const challenge = getSuperAdminChallenge(body.challengeId, 'enroll');
     if (!challenge || !challenge.secret) {
@@ -1085,12 +1091,14 @@ export async function startServer() {
     if (counter === null || (db.platformConfig.superAdminTotpLastCounter !== undefined &&
         counter <= db.platformConfig.superAdminTotpLastCounter)) {
       failSuperAdminChallenge(challenge);
+      recordFailedLogin(rateKey);
       const remaining = Math.max(0, SUPER_ADMIN_CHALLENGE_MAX_ATTEMPTS - challenge.attempts);
       res.status(401).json({ error: remaining ? `Invalid authenticator code. ${remaining} attempts remaining.` : 'Enrollment challenge locked. Sign in again.' });
       return;
     }
     const encrypted = encryptTotpSecret(challenge.secret, key);
     const recoveryCodes = generateRecoveryCodes(10);
+    clearFailedLogins(rateKey);
     db.platformConfig.superAdminName = challenge.name;
     db.platformConfig.superAdminTotpSecretEncrypted = encrypted.ciphertext;
     db.platformConfig.superAdminTotpSecretIv = encrypted.iv;
@@ -1128,6 +1136,12 @@ export async function startServer() {
   // Second login factor: TOTP or a one-time recovery code.
   app.post('/api/auth/super-admin/2fa/verify', (req, res) => {
     const db = ensureDb();
+    const rateKey = `${SUPER_ADMIN_MFA_RATE_PREFIX}${req.ip || 'local'}`;
+    const lock = checkLoginLockout(rateKey);
+    if (lock.locked) {
+      res.status(429).json({ error: `Too many 2FA attempts. Try again in ${lock.retryAfterSec} seconds.` });
+      return;
+    }
     const body = req.body as { challengeId?: string; code?: string; recoveryCode?: string };
     const challenge = getSuperAdminChallenge(body.challengeId, 'verify');
     if (!challenge) {
@@ -1170,11 +1184,13 @@ export async function startServer() {
     }
     if (!authenticated) {
       failSuperAdminChallenge(challenge);
+      recordFailedLogin(rateKey);
       const remaining = Math.max(0, SUPER_ADMIN_CHALLENGE_MAX_ATTEMPTS - challenge.attempts);
       res.status(401).json({ error: remaining ? `Invalid two-factor code. ${remaining} attempts remaining.` : '2FA challenge locked. Sign in again.' });
       return;
     }
     superAdminChallenges.delete(challenge.id);
+    clearFailedLogins(rateKey);
     clearFailedLogins(`${req.ip || 'local'}::super_admin`);
     recordSuperAdminAudit(db, 'Super Admin 2FA Sign-In', 'Super Admin completed the second authentication factor.', challenge.name);
     saveDb(db);
