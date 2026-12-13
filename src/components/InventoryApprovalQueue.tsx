@@ -5,6 +5,7 @@ import type { InventoryApprovalRequest } from '../types/pos';
 interface InventoryApprovalQueueProps {
   requests: InventoryApprovalRequest[];
   canReview: boolean;
+  currentUserId: string;
   loading: boolean;
   error: string | null;
   onRefresh: () => Promise<void>;
@@ -12,7 +13,7 @@ interface InventoryApprovalQueueProps {
 }
 
 export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
-  requests, canReview, loading, error, onRefresh, onReview,
+  requests, canReview, currentUserId, loading, error, onRefresh, onReview,
 }) => {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -64,7 +65,7 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
       )}
       <div className="space-y-3">
         {requests.map((request) => {
-          const ownRequest = request.makerId === (window as any).__unusedCurrentUserId;
+          const ownRequest = request.makerId === currentUserId;
           const reviewable = canReview && request.status === 'pending' && !ownRequest;
           return (
             <article key={request.id} className="rounded-xl border border-slate-200 bg-white p-4">
