@@ -108,6 +108,7 @@ const SUPABASE_REQUIRED = !TEST_MODE && process.env.AKT_MM_POS_SUPABASE_REQUIRED
 const SUPABASE_BOOTSTRAP = process.env.AKT_MM_POS_SUPABASE_BOOTSTRAP?.trim().toLowerCase() || '';
 const requestPersistenceContext = new AsyncLocalStorage<{ pending: Promise<number> | null }>();
 let supabaseStore: SupabaseStateStore | null = null;
+let supabasePersistenceFailure: string | null = null;
 
 const FULL_PERMISSIONS: StaffPermissions = {
   viewCostPrice: true,
@@ -973,6 +974,13 @@ export async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '50mb' }));
   app.use((req, res, next) => {
+    if (supabasePersistenceFailure && req.path.startsWith('/api/')) {
+      res.status(503).json({
+        error: 'Cloud database persistence is temporarily blocked after a failed write. Restart the service to reload the committed cloud state before continuing.',
+        code: 'SUPABASE_PERSISTENCE_BLOCKED',
+      });
+      return;
+    }
     requestPersistenceContext.run({ pending: null }, () => {
       const originalJson = res.json.bind(res);
       res.json = ((body?: unknown) => {
@@ -983,7 +991,9 @@ export async function startServer() {
         void pending.then(
           () => originalJson(body),
           (error) => {
-            console.error('Supabase persistence failed before response:', error instanceof Error ? error.message : 'Unknown error');
+            const message = error instanceof Error ? error.message : 'Unknown error';
+            supabasePersistenceFailure = message;
+            console.error('Supabase persistence failed before response:', message);
             if (!res.headersSent) {
               res.statusCode = 503;
               res.setHeader('Retry-After', '5');
