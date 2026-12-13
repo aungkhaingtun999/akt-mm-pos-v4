@@ -21,7 +21,7 @@ test('all six catalog and inventory actions submit Maker approval requests', () 
 });
 
 test('catalog mutation UI is enabled by Maker permission, not legacy manageCatalog', () => {
-  assert.match(app, /canManageCatalog=\{activePermissions\.requestCatalogChanges\}/u);
+  assert.match(app, /canManageCatalog=\{activePermissions\.requestCatalogChanges === true\}/u);
 });
 
 test('Maker and Checker approval APIs are connected to the UI', () => {
@@ -36,7 +36,7 @@ test('approval queue does not offer self-approval', () => {
 });
 
 test('cashier Maker and Checker accounts can open the approval-only Admin view', () => {
-  assert.match(app, /activePermissions\.requestCatalogChanges \|\| activePermissions\.approveCatalogChanges/u);
+  assert.match(app, /activePermissions\.requestCatalogChanges === true \|\| activePermissions\.approveCatalogChanges === true/u);
   assert.match(admin, /operatorRole === 'cashier' && canViewApprovals \? 'approvals' : 'staff'/u);
   assert.match(admin, /tab === 'staff' && operatorRole !== 'cashier'/u);
   assert.match(admin, /tab === 'audit' && operatorRole !== 'cashier'/u);

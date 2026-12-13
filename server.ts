@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'node:url';
 import crypto from 'crypto';
 import JSZip from 'jszip';
 import { createServer as createViteServer } from 'vite';
@@ -59,8 +60,25 @@ import type {
 } from './src/types/pos.ts';
 import { PLAN_CATALOG } from './src/types/pos.ts';
 
-const PORT = 3000;
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const TEST_MODE = process.env.AKT_MM_POS_TEST_MODE === '1';
+const PRODUCTION_DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR = TEST_MODE
+  ? path.resolve(process.env.AKT_MM_POS_DATA_DIR?.trim() || path.join(process.cwd(), '.data-mc10-test'))
+  : PRODUCTION_DATA_DIR;
+const PORT = TEST_MODE ? Number(process.env.AKT_MM_POS_PORT?.trim() || '3301') : 3000;
+const AUTO_BACKUP_ENABLED = !TEST_MODE;
+
+if (TEST_MODE) {
+  const relative = path.relative(PRODUCTION_DATA_DIR, DATA_DIR);
+  const targetsProductionData = relative === '' ||
+    (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative));
+  if (targetsProductionData) {
+    throw new Error('MC-10 safety guard: Test DATA_DIR must be outside production .data.');
+  }
+  if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+    throw new Error('MC-10 safety guard: Invalid test port.');
+  }
+}
 const DB_FILE = path.join(DATA_DIR, 'kala-pos-db.json');
 const APP_SETTINGS_FILE = path.join(DATA_DIR, 'app-settings.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
@@ -758,7 +776,7 @@ function createStarterProductsForTenant(tenant: Tenant): Product[] {
   ];
 }
 
-async function startServer() {
+export async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '50mb' }));
@@ -1166,7 +1184,7 @@ async function startServer() {
         return { name, createdAt: stat.mtime.toISOString(), sizeBytes: stat.size };
       }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     }
-    res.json({ automaticBackupEnabled: true, intervalHours: 24, retentionCount: AUTO_BACKUP_RETENTION, backups });
+    res.json({ automaticBackupEnabled: AUTO_BACKUP_ENABLED, intervalHours: 24, retentionCount: AUTO_BACKUP_RETENTION, backups });
   });
 
   // Restore is explicit and creates a verified safety copy before replacing the live DB.
@@ -3752,14 +3770,24 @@ async function startServer() {
   // Validate/open the business database before accepting requests. A corrupt file
   // must stop startup rather than expose an empty or seeded replacement database.
   ensureDb();
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, TEST_MODE ? '127.0.0.1' : '0.0.0.0', () => {
     console.log(`Kala POS server running on http://localhost:${PORT}`);
-    try { runAutomaticBackup(); } catch (error) { console.error('Initial automatic backup failed:', error); }
-    const backupTimer = setInterval(() => {
-      try { runAutomaticBackup(); } catch (error) { console.error('Scheduled automatic backup failed:', error); }
-    }, 60 * 60 * 1000);
-    backupTimer.unref();
+    if (AUTO_BACKUP_ENABLED) {
+      try { runAutomaticBackup(); } catch (error) { console.error('Initial automatic backup failed:', error); }
+      const backupTimer = setInterval(() => {
+        try { runAutomaticBackup(); } catch (error) { console.error('Scheduled automatic backup failed:', error); }
+      }, 60 * 60 * 1000);
+      backupTimer.unref();
+    } else {
+      console.log('Automatic backup disabled in MC-10 test mode.');
+    }
   });
+  return server;
 }
 
-startServer();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void startServer().catch((error) => {
+    console.error('Server startup failed:', error);
+    process.exitCode = 1;
+  });
+}

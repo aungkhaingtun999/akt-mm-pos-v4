@@ -9,3 +9,5 @@ coverage/
 
 # Local POS business data and backups must never be committed
 .data/
+
+.data-mc10-test/

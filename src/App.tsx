@@ -314,7 +314,7 @@ export default function App() {
   }, [authToken, activeTenantId, authHeaders]);
 
   useEffect(() => {
-    if (activePermissions.requestCatalogChanges || activePermissions.approveCatalogChanges) {
+    if (activePermissions.requestCatalogChanges === true || activePermissions.approveCatalogChanges === true) {
       fetchInventoryApprovals();
     } else {
       setApprovalRequests([]);
@@ -1035,7 +1035,7 @@ export default function App() {
       icon: ShieldCheck,
       visible:
         operatorRole === 'super_admin' ||
-        ((operatorRole !== 'cashier' && activeTenant.featureFlags?.staffRbac !== false) || activePermissions.requestCatalogChanges || activePermissions.approveCatalogChanges),
+        ((operatorRole !== 'cashier' && activeTenant.featureFlags?.staffRbac !== false) || activePermissions.requestCatalogChanges === true || activePermissions.approveCatalogChanges === true),
     },
     {
       id: 'superadmin',
@@ -1338,7 +1338,7 @@ export default function App() {
                 itemLedger={tenantItemLedger}
                 copy={copy}
                 canViewCost={activePermissions.viewCostPrice}
-                canManageCatalog={activePermissions.requestCatalogChanges}
+                canManageCatalog={activePermissions.requestCatalogChanges === true}
                 onCreateProduct={handleCreateProduct}
                 onBulkImportProducts={handleBulkImportProducts}
                 onUpdateProduct={handleUpdateProduct}
@@ -1409,8 +1409,8 @@ export default function App() {
                 platformConfig={data.platformConfig}
                 approvalRequests={approvalRequests}
                 currentUserId={operatorId}
-                canViewApprovals={activePermissions.requestCatalogChanges || activePermissions.approveCatalogChanges}
-                canReviewApprovals={activePermissions.approveCatalogChanges}
+                canViewApprovals={activePermissions.requestCatalogChanges === true || activePermissions.approveCatalogChanges === true}
+                canReviewApprovals={activePermissions.approveCatalogChanges === true}
                 approvalsLoading={approvalsLoading}
                 approvalsError={approvalsError}
                 onRefreshApprovals={fetchInventoryApprovals}
