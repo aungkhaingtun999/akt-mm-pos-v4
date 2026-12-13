@@ -388,14 +388,6 @@ export interface PlatformConfig {
   broadcastNotice?: string;
 }
 
-export interface MedusaStatus {
-  mode: 'standalone' | 'connected';
-  backendConfigured: boolean;
-  backendReachable: boolean;
-  backendUrlLabel: string;
-  lastCheckedAt: string;
-}
-
 export type InventoryApprovalAction =
   | 'product_create'
   | 'product_update'

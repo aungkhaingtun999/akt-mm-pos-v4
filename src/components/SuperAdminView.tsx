@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, Download, Eye, EyeOff, Plus, RefreshCw, ShieldAlert, Sparkles, Store, X } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, Plus, RefreshCw, ShieldAlert, Sparkles, Store, X } from 'lucide-react';
 import type { BusinessMode, PlanTier, Tenant, TenantStatus } from '../types/pos';
 import { PLAN_CATALOG } from '../types/pos';
 import { daysUntil, formatMmk, formatShortDate } from '../lib/format';
@@ -83,18 +83,10 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
         <div>
           <h2 className="text-lg font-semibold text-slate-900">SaaS Tenant &amp; Subscription Console</h2>
           <p className="text-xs text-slate-500">
-            Provision shop accounts, manage monthly rentals, and enforce plan limits across one Medusa core
+            Provision shop accounts, manage monthly rentals, and enforce plan limits across the platform
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <a
-            href="/api/export-source"
-            download="Akt_MM-source.zip"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>Download ZIP</span>
-          </a>
           <button
             type="button"
             onClick={() => setShowNewModal(true)}

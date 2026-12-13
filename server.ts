@@ -5,7 +5,6 @@ import path from 'path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import JSZip from 'jszip';
 import { SupabaseStateStore } from './server/supabase-store.ts';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
@@ -40,7 +39,6 @@ import type {
   ItemLedgerEntryType,
   InventoryApprovalRequest,
   KitchenStatus,
-  MedusaStatus,
   OperatorRole,
   Order,
   OrderStatus,
@@ -786,58 +784,6 @@ function applyInventoryApproval(
     }
     default:
       throw new Error('Unsupported inventory approval action.');
-  }
-}
-
-async function checkMedusaConnection(): Promise<MedusaStatus> {
-  const backendUrl = process.env.MEDUSA_BACKEND_URL?.trim() || '';
-  const publishableKey = process.env.MEDUSA_PUBLISHABLE_KEY?.trim() || '';
-  const checkedAt = new Date().toISOString();
-
-  if (!backendUrl) {
-    return {
-      mode: 'standalone',
-      backendConfigured: false,
-      backendReachable: false,
-      backendUrlLabel: 'Local Medusa-Schema Engine',
-      lastCheckedAt: checkedAt,
-    };
-  }
-
-  let safeLabel = 'Remote Medusa Server';
-  try {
-    safeLabel = new URL(backendUrl).host;
-  } catch {
-    safeLabel = 'Configured Medusa Host';
-  }
-
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2500);
-    const headers: Record<string, string> = {};
-    if (publishableKey) {
-      headers['x-publishable-api-key'] = publishableKey;
-    }
-    const resp = await fetch(`${backendUrl.replace(/\/$/, '')}/health`, {
-      headers,
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-    return {
-      mode: resp.ok ? 'connected' : 'standalone',
-      backendConfigured: true,
-      backendReachable: resp.ok,
-      backendUrlLabel: safeLabel,
-      lastCheckedAt: checkedAt,
-    };
-  } catch {
-    return {
-      mode: 'standalone',
-      backendConfigured: true,
-      backendReachable: false,
-      backendUrlLabel: safeLabel,
-      lastCheckedAt: checkedAt,
-    };
   }
 }
 
@@ -1630,21 +1576,12 @@ export async function startServer() {
     }
   });
 
-  app.get('/api/bootstrap', async (req: AuthenticatedRequest, res) => {
+  app.get('/api/bootstrap', (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
-    const medusa = await checkMedusaConnection();
     const cleanDb = sanitizeDatabaseForUser(db, auth, Boolean(getEnvSuperAdminPassword()));
-    res.json({ ...cleanDb, medusa, currentUser: auth });
-  });
-
-  app.get('/api/medusa/status', async (req: AuthenticatedRequest, res) => {
-    const db = ensureDb();
-    const auth = requireAuth(req, res, db);
-    if (!auth) return;
-    const medusa = await checkMedusaConnection();
-    res.json(medusa);
+    res.json({ ...cleanDb, currentUser: auth });
   });
 
   app.post('/api/tenants', (req: AuthenticatedRequest, res) => {
@@ -4092,62 +4029,9 @@ export async function startServer() {
     res.json({ ok: true });
   });
 
-  app.get('/api/export-source', async (_req, res) => {
-    try {
-      const zip = new JSZip();
-      const rootDir = process.cwd();
-      const allowRootFiles = [
-        '.env.example',
-        '.gitignore',
-        'README.md',
-        'index.html',
-        'metadata.json',
-        'package.json',
-        'server.ts',
-        'tsconfig.json',
-        'vite.config.ts',
-      ];
-      const allowDirs = ['src', 'server'];
-
-      for (const fileName of allowRootFiles) {
-        const fullPath = path.join(rootDir, fileName);
-        if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
-          zip.file(fileName, fs.readFileSync(fullPath));
-        }
-      }
-
-      const addDirToZip = (dirRel: string) => {
-        const absDir = path.join(rootDir, dirRel);
-        if (!fs.existsSync(absDir)) return;
-        const entries = fs.readdirSync(absDir, { withFileTypes: true });
-        for (const entry of entries) {
-          if (entry.name.startsWith('.')) continue;
-          const relPath = path.join(dirRel, entry.name);
-          const absPath = path.join(rootDir, relPath);
-          if (entry.isDirectory()) {
-            addDirToZip(relPath);
-          } else if (entry.isFile()) {
-            zip.file(relPath.replace(/\\/g, '/'), fs.readFileSync(absPath));
-          }
-        }
-      };
-
-      for (const dir of allowDirs) {
-        addDirToZip(dir);
-      }
-
-      const buffer = await zip.generateAsync({
-        type: 'nodebuffer',
-        compression: 'DEFLATE',
-        compressionOptions: { level: 6 },
-      });
-
-      res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', 'attachment; filename="Akt_MM-source.zip"');
-      res.send(buffer);
-    } catch {
-      res.status(500).json({ error: 'Unable to package source archive.' });
-    }
+  // Source archives are for maintainers only and are intentionally unavailable in the customer app.
+  app.all('/api/export-source', (_req, res) => {
+    res.status(404).json({ error: 'Not found.' });
   });
 
   // Vite dev middleware or static dist serving

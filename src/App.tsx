@@ -26,7 +26,6 @@ import type {
   ExpenseCategory,
   KitchenStatus,
   LanguageCode,
-  MedusaStatus,
   OperatorRole,
   Order,
   PaymentMethod,
@@ -68,7 +67,6 @@ type NavSection =
 type PortalMode = 'pos' | 'rental_admin';
 
 interface BootstrapPayload extends PosDatabase {
-  medusa: MedusaStatus;
   currentUser?: AuthUser;
 }
 
@@ -1396,7 +1394,6 @@ export default function App() {
                 isTenantOwner={authUser?.role === 'store_owner'}
                 authToken={authToken || ''}
                 onSaveAppName={handleSaveAppName}
-                medusaStatus={data.medusa}
                 tables={tenantTables}
                 copy={copy}
                 onSaveSettings={handleSaveSettings}
