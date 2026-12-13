@@ -32,16 +32,17 @@ test('Visible rental/admin branding and downloaded filenames use Akt_MM', () => 
   assert.match(rental, /Akt_MM Rental Control/u);
   assert.match(rental, /Akt_MM POS SaaS Invoice/u);
   assert.doesNotMatch(rental, /Kala Rental Control|Kala POS SaaS Invoice|kala-pos-source\.zip|kala-rental-invoices\.csv/iu);
-  assert.match(settings, /Akt_MM-source\.zip/u);
   assert.match(settings, /Akt_MM-.*-backup-/u);
-  assert.match(superAdmin, /Akt_MM-source\.zip/u);
+  assert.doesNotMatch(settings, /api\/export-source|Download Project Source|Akt_MM-source\.zip/iu);
+  assert.match(settings, /Akt_MM-.*-backup-/u);
+  assert.doesNotMatch(superAdmin, /api\/export-source|Download ZIP|Akt_MM-source\.zip|Medusa/iu);
   assert.match(catalog, /Akt_MM-sample-/u);
 });
 
 test('Server download names use Akt_MM while legacy data formats remain compatible', () => {
   assert.match(server, /filename="Akt_MM-tenant-/u);
   assert.match(server, /filename="Akt_MM-backup-/u);
-  assert.match(server, /filename="Akt_MM-source\.zip"/u);
+  assert.match(server, /app\.all\('\/api\/export-source',\s*\(_req, res\) => \{\s*res\.status\(404\)/u);
   assert.match(server, /kala-pos-db\.json/u);
   assert.match(server, /KALA_POS_BACKUP/u);
   assert.match(server, /KALA_POS_TENANT_BACKUP/u);
