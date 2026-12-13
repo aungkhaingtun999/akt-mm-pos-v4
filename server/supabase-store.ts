@@ -119,7 +119,8 @@ export class SupabaseStateStore {
         method: 'POST',
         headers: {
           apikey: this.apiKey,
-          Authorization: `Bearer ${this.apiKey}`,
+          // New sb_secret keys are opaque and must not be sent as Bearer JWTs.
+          ...(this.apiKey.startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${this.apiKey}` }),
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
