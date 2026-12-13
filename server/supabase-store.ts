@@ -63,7 +63,7 @@ export class SupabaseStateStore {
         throw new Error('SUPABASE_KEY is not a server Secret key or legacy service_role JWT. Do not use the publishable/anon key for server database writes.');
       }
     }
-    this.baseUrl = parsedUrl.toString().replace(/\\/+$/, '');
+    this.baseUrl = parsedUrl.toString().replace(/\/+$/, '');
     this.apiKey = apiKey;
     this.fetcher = options.fetcher || globalThis.fetch.bind(globalThis);
     this.timeoutMs = options.timeoutMs ?? 15000;
@@ -106,7 +106,7 @@ export class SupabaseStateStore {
     }
     if (!isPosDatabaseState(state)) return Promise.reject(new Error('Refusing to save an incomplete POS database state.'));
     const normalizedAppName = appName.trim();
-    if (!normalizedAppName || normalizedAppName.length > 48 || /[<>\\r\\n]/.test(normalizedAppName)) {
+    if (!normalizedAppName || normalizedAppName.length > 48 || /[<>\r\n]/.test(normalizedAppName)) {
       return Promise.reject(new Error('Refusing to save an invalid application name.'));
     }
     const snapshot = JSON.parse(JSON.stringify(state)) as PosDatabase;
