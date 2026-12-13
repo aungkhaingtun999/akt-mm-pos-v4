@@ -13,22 +13,23 @@ test('Supabase initial migration creates the complete Akt_MM storage schema', ()
     'akt_mm_rental_invoices', 'akt_mm_platform_config',
   ];
   for (const table of tables) {
-    assert.match(sql, new RegExp('create table if not exists public\\\\.' + table + '\\\\b', 'u'), `Missing ${table}`);
-    assert.match(sql, new RegExp("alter table public\\\\.\\\\%I enable row level security", 'u'));
+    assert.ok(sql.includes(`create table if not exists public.${table} (`), `Missing ${table}`);
   }
-  assert.match(sql, /begin;[\\s\\S]*commit;/u);
+  assert.ok(sql.includes('alter table public.%I enable row level security'));
+  assert.ok(sql.startsWith('begin;'));
+  assert.ok(sql.trimEnd().endsWith('commit;'));
 });
 
 test('Supabase RPCs are server-only and use atomic revision-checked writes', () => {
-  assert.match(sql, /create or replace function public\\\\.akt_mm_load_state/u);
-  assert.match(sql, /create or replace function public\\\\.akt_mm_save_state/u);
-  assert.match(sql, /security invoker/u);
-  assert.match(sql, /for update/u);
-  assert.match(sql, /AKT_MM_STATE_REVISION_CONFLICT/u);
-  assert.match(sql, /revoke all on function public\\\\.akt_mm_load_state\\\\(\\\\) from public, anon, authenticated/u);
-  assert.match(sql, /revoke all on function public\\\\.akt_mm_save_state\\\\(jsonb, bigint\\\\) from public, anon, authenticated/u);
-  assert.match(sql, /grant execute on function public\\\\.akt_mm_load_state\\\\(\\\\) to service_role/u);
-  assert.match(sql, /grant execute on function public\\\\.akt_mm_save_state\\\\(jsonb, bigint\\\\) to service_role/u);
+  assert.ok(sql.includes('create or replace function public.akt_mm_load_state()'));
+  assert.ok(sql.includes('create or replace function public.akt_mm_save_state('));
+  assert.ok(sql.includes('security invoker'));
+  assert.ok(sql.includes('for update'));
+  assert.ok(sql.includes('AKT_MM_STATE_REVISION_CONFLICT'));
+  assert.ok(sql.includes('revoke all on function public.akt_mm_load_state() from public, anon, authenticated'));
+  assert.ok(sql.includes('revoke all on function public.akt_mm_save_state(jsonb, bigint) from public, anon, authenticated'));
+  assert.ok(sql.includes('grant execute on function public.akt_mm_load_state() to service_role'));
+  assert.ok(sql.includes('grant execute on function public.akt_mm_save_state(jsonb, bigint) to service_role'));
 });
 
 test('All application collections and application name are included in cloud state', () => {
@@ -39,7 +40,7 @@ test('All application collections and application name are included in cloud sta
   ]) {
     assert.ok(sql.includes(`'${collection}'`), `Missing collection ${collection}`);
   }
-  assert.match(sql, /app_name text not null/u);
-  assert.match(sql, /appSettings/u);
-  assert.match(sql, /rls\\$[\\s\\S]*enable row level security/u);
+  assert.ok(sql.includes('app_name text not null'));
+  assert.ok(sql.includes('appSettings'));
+  assert.ok(sql.includes('alter table public.%I enable row level security'));
 });
