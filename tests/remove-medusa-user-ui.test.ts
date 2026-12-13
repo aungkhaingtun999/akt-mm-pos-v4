@@ -12,7 +12,7 @@ const envExample = read('../.env.example');
 test('Store Settings no longer exposes Medusa mapping or project source download', () => {
   assert.doesNotMatch(settings, /Medusa Architecture Mapping|To connect your custom Medusa codebase|Download Project Source|api\/export-source|medusaStatus/iu);
   assert.match(settings, /lg:col-span-12/u);
-  assert.doesNotMatch(app, /MedusaStatus|medusaStatus|data\.medusa/iu);
+  assert.doesNotMatch(superAdmin, /Medusa|api\/export-source|Download ZIP|Akt_MM-source\.zip/iu);\n  assert.doesNotMatch(app, /MedusaStatus|medusaStatus|data\\.medusa/iu);
   assert.doesNotMatch(types, /MedusaStatus/iu);
 });
 
