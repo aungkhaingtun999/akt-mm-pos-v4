@@ -85,7 +85,7 @@ test('cloud state is validated and its revision is loaded', async () => {
 
 test('save includes app settings and uses monotonically increasing revisions', async () => {
   const calls: Array<{ args: Record<string, unknown>; url: string }> = [];
-  let revision = 4;
+  let revision = 0;
   const store = new SupabaseStateStore({
     url: 'https://project.supabase.co',
     apiKey: 'sb_secret_test_secret_key',
@@ -121,6 +121,6 @@ test('failed remote write blocks later writes until service restart', async () =
 
 test('invalid app names and non-HTTPS production URLs are rejected', async () => {
   const store = new SupabaseStateStore({ url: 'https://project.supabase.co', apiKey: 'sb_secret_test_secret_key', fetcher: async () => jsonResponse({ revision: 1 }) });
-  await assert.rejects(store.save(makeState(), 'bad\\nname'), /invalid application name/u);
+  await assert.rejects(store.save(makeState(), 'bad<name'), /invalid application name/u);
   assert.throws(() => new SupabaseStateStore({ url: 'http://project.supabase.co', apiKey: 'sb_secret_test_secret_key' }), /HTTPS/u);
 });
