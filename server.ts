@@ -59,6 +59,17 @@ import type {
   TenantStatus,
 } from './src/types/pos.ts';
 import { PLAN_CATALOG } from './src/types/pos.ts';
+import {
+  createTotpProvisioningUri,
+  decryptTotpSecret,
+  encryptTotpSecret,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  hashRecoveryCode,
+  parseTotpEncryptionKey,
+  verifyRecoveryCode,
+  verifyTotpCode,
+} from './server/super-admin-2fa.ts';
 
 const TEST_MODE = process.env.AKT_MM_POS_TEST_MODE === '1';
 const PRODUCTION_DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -96,6 +107,103 @@ const FULL_PERMISSIONS: StaffPermissions = {
 
 function getEnvSuperAdminPassword(): string {
   return process.env.SUPER_ADMIN_PASSWORD?.trim() || '';
+}
+
+type SuperAdminChallengePurpose = 'enroll' | 'verify';
+interface SuperAdminChallenge {
+  id: string;
+  name: string;
+  purpose: SuperAdminChallengePurpose;
+  secret?: string;
+  createdAt: number;
+  expiresAt: number;
+  attempts: number;
+}
+const superAdminChallenges = new Map<string, SuperAdminChallenge>();
+const SUPER_ADMIN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const SUPER_ADMIN_CHALLENGE_MAX_ATTEMPTS = 5;
+
+function validateSuperAdminName(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const name = value.trim().replace(/\s+/g, ' ');
+  if (name.length < 3 || name.length > 48 || /[<>\r\n]/.test(name)) return null;
+  return name;
+}
+
+function readSuperAdminTotpEncryptionKey(): Buffer | null {
+  try {
+    return parseTotpEncryptionKey();
+  } catch {
+    return null;
+  }
+}
+
+function createSuperAdminChallenge(
+  name: string,
+  purpose: SuperAdminChallengePurpose,
+): SuperAdminChallenge {
+  const now = Date.now();
+  for (const [id, challenge] of superAdminChallenges) {
+    if (challenge.expiresAt <= now) superAdminChallenges.delete(id);
+  }
+  while (superAdminChallenges.size >= 1000) {
+    const oldest = superAdminChallenges.keys().next().value as string | undefined;
+    if (!oldest) break;
+    superAdminChallenges.delete(oldest);
+  }
+  const challenge: SuperAdminChallenge = {
+    id: crypto.randomBytes(32).toString('base64url'),
+    name,
+    purpose,
+    secret: purpose === 'enroll' ? generateTotpSecret() : undefined,
+    createdAt: now,
+    expiresAt: now + SUPER_ADMIN_CHALLENGE_TTL_MS,
+    attempts: 0,
+  };
+  superAdminChallenges.set(challenge.id, challenge);
+  return challenge;
+}
+
+function getSuperAdminChallenge(
+  id: unknown,
+  purpose: SuperAdminChallengePurpose,
+): SuperAdminChallenge | null {
+  if (typeof id !== 'string' || id.length < 32 || id.length > 128) return null;
+  const challenge = superAdminChallenges.get(id);
+  if (!challenge || challenge.purpose !== purpose || challenge.expiresAt <= Date.now()) {
+    if (challenge) superAdminChallenges.delete(id);
+    return null;
+  }
+  return challenge;
+}
+
+function failSuperAdminChallenge(challenge: SuperAdminChallenge): void {
+  challenge.attempts += 1;
+  if (challenge.attempts >= SUPER_ADMIN_CHALLENGE_MAX_ATTEMPTS) {
+    superAdminChallenges.delete(challenge.id);
+  }
+}
+
+function createSuperAdminUser(name: string): AuthUser {
+  return {
+    id: 'super_admin',
+    role: 'super_admin',
+    name,
+    permissions: FULL_PERMISSIONS,
+  };
+}
+
+function recordSuperAdminAudit(db: PosDatabase, action: string, detail: string, actorName?: string): void {
+  db.adminAuditLogs.unshift({
+    id: `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    actorName: actorName || 'Platform Super Admin',
+    actorRole: 'super_admin',
+    tenantName: 'Platform Global',
+    action,
+    detail,
+    createdAt: new Date().toISOString(),
+  });
+  db.adminAuditLogs = db.adminAuditLogs.slice(0, 100);
 }
 
 function ensureDb(): PosDatabase {
@@ -338,10 +446,12 @@ function resolveAuthUser(req: express.Request, db: PosDatabase): AuthUser | null
   if (!session) return null;
 
   if (session.role === 'super_admin') {
+    // All legacy Super Admin sessions are rejected until a verified 2FA session is issued.
+    if (!session.twoFactorVerified || db.platformConfig.superAdminTotpEnabled !== true) return null;
     return {
       id: 'super_admin',
       role: 'super_admin',
-      name: 'Platform Super Admin',
+      name: db.platformConfig.superAdminName || session.name || 'Platform Super Admin',
       permissions: FULL_PERMISSIONS,
     };
   }
@@ -792,6 +902,8 @@ export async function startServer() {
     res.json({
       superAdminConfigured,
       superAdminEnvControlled: Boolean(envPass),
+      superAdminTwoFactorEnabled: db.platformConfig.superAdminTotpEnabled === true,
+      superAdminNameConfigured: Boolean(db.platformConfig.superAdminName),
       appName: readAppSettings().appName,
       storePreview: store
         ? {
