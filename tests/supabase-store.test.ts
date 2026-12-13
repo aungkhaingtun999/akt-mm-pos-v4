@@ -7,7 +7,7 @@ function makeState(): PosDatabase {
   return {
     tenants: [], products: [], orders: [], tables: [], shifts: [], staff: [], customers: [],
     creditTransactions: [], itemLedger: [], inventoryApprovalRequests: [], expenses: [],
-    heldTickets: [], adminAuditLogs: [], rentalInvoices: [], platformConfig: {},
+    heldTickets: [], adminAuditLogs: [], rentalInvoices: [], platformConfig: { defaultTrialDays: 14, enforcePlanLimits: true, maintenanceReadOnly: false },
   };
 }
 
