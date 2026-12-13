@@ -320,8 +320,10 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
           </div>
         </form>
 
-        {/* Medusa Schema Mapping & Integration Checklist */}
-        <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5">
+        {isApplicationOwner && (
+          <>
+            {/* Medusa Schema Mapping & Integration Checklist */}
+            <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">Medusa Architecture Mapping</h3>
             <p className="mt-0.5 text-xs text-slate-500">
@@ -370,7 +372,9 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
               <span>Download Project Source (.zip)</span>
             </a>
           </div>
-        </div>
+            </div>
+          </>
+        )}
       </div>
 
       {tenant.businessMode === 'restaurant' && (
