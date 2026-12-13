@@ -17,6 +17,7 @@ export interface SessionPayload {
   email?: string;
   iat: number;
   exp: number;
+  twoFactorVerified?: boolean;
 }
 
 const revokedJtis = new Set<string>();
@@ -84,7 +85,7 @@ export function signSessionToken(user: {
   tenantId?: string;
   name: string;
   email?: string;
-}): string {
+}, twoFactorVerified = false): string {
   const now = Date.now();
   const payload: SessionPayload = {
     jti: crypto.randomUUID(),
@@ -95,6 +96,7 @@ export function signSessionToken(user: {
     email: user.email,
     iat: now,
     exp: now + TOKEN_TTL_MS,
+    twoFactorVerified: user.role === 'super_admin' && twoFactorVerified,
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto
@@ -210,6 +212,8 @@ export function sanitizeDatabaseForUser(
     superAdminPasswordConfigured:
       envPasswordSet || Boolean(db.platformConfig.superAdminPasswordHash),
     superAdminEnvControlled: envPasswordSet,
+    superAdminTwoFactorEnabled: db.platformConfig.superAdminTotpEnabled === true,
+    superAdminNameConfigured: Boolean(db.platformConfig.superAdminName),
     broadcastNotice: db.platformConfig.broadcastNotice,
   };
 
