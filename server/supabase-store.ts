@@ -10,6 +10,7 @@ export interface SupabaseStateStoreOptions {
 export interface LoadedSupabaseState {
   state: PosDatabase | null;
   revision: number;
+  appName: string;
 }
 
 type RpcName = 'akt_mm_load_state' | 'akt_mm_save_state';
@@ -64,24 +65,32 @@ export class SupabaseStateStore {
     if (!Number.isSafeInteger(revision) || revision < 0) {
       throw new Error('Supabase returned an invalid database revision.');
     }
+    const settings = isRecord(result.appSettings) ? result.appSettings : {};
+    const appName = typeof settings.appName === 'string' && settings.appName.trim().length > 0 && settings.appName.length <= 48
+      ? settings.appName.trim()
+      : 'Akt_MM_+959267772367';
     const state = result.state;
     if (state === null || state === undefined) {
       this.revision = revision;
-      return { state: null, revision };
+      return { state: null, revision, appName };
     }
     if (!isPosDatabaseState(state)) {
       throw new Error('Supabase database state is incomplete or has an unsupported schema. Startup was stopped to protect data.');
     }
     this.revision = revision;
-    return { state, revision };
+    return { state, revision, appName };
   }
 
-  save(state: PosDatabase): Promise<number> {
+  save(state: PosDatabase, appName: string): Promise<number> {
     if (!isPosDatabaseState(state)) return Promise.reject(new Error('Refusing to save an incomplete POS database state.'));
+    const normalizedAppName = appName.trim();
+    if (!normalizedAppName || normalizedAppName.length > 48 || /[<>\\r\\n]/.test(normalizedAppName)) {
+      return Promise.reject(new Error('Refusing to save an invalid application name.'));
+    }
     const snapshot = JSON.parse(JSON.stringify(state)) as PosDatabase;
     const operation = this.writeQueue.then(async () => {
       const result = await this.rpc('akt_mm_save_state', {
-        p_state: snapshot,
+        p_state: { ...snapshot, appSettings: { appName: normalizedAppName } },
         p_expected_revision: this.revision,
       }) as unknown;
       if (!isRecord(result)) throw new Error('Supabase save RPC returned an invalid response.');
