@@ -37,6 +37,7 @@ export class SupabaseStateStore {
   private revision = 0;
   private writeQueue: Promise<void> = Promise.resolve();
   private pending: Promise<number> | null = null;
+  private failure: Error | null = null;
 
   constructor(options: SupabaseStateStoreOptions) {
     const parsedUrl = new URL(options.url);
@@ -100,6 +101,9 @@ export class SupabaseStateStore {
   }
 
   save(state: PosDatabase, appName: string): Promise<number> {
+    if (this.failure) {
+      return Promise.reject(new Error(`Supabase persistence is fail-closed after a previous write error. Restart the service to reload the committed cloud state. Cause: ${this.failure.message}`));
+    }
     if (!isPosDatabaseState(state)) return Promise.reject(new Error('Refusing to save an incomplete POS database state.'));
     const normalizedAppName = appName.trim();
     if (!normalizedAppName || normalizedAppName.length > 48 || /[<>\\r\\n]/.test(normalizedAppName)) {
@@ -107,7 +111,9 @@ export class SupabaseStateStore {
     }
     const snapshot = JSON.parse(JSON.stringify(state)) as PosDatabase;
     const operation = this.writeQueue.then(async () => {
-      const result = await this.rpc('akt_mm_save_state', {
+      if (this.failure) throw new Error(`Supabase persistence is fail-closed. Cause: ${this.failure.message}`);
+      try {
+        const result = await this.rpc('akt_mm_save_state', {
         p_state: { ...snapshot, appSettings: { appName: normalizedAppName } },
         p_expected_revision: this.revision,
       }) as unknown;
@@ -116,11 +122,15 @@ export class SupabaseStateStore {
       if (!Number.isSafeInteger(nextRevision) || nextRevision !== this.revision + 1) {
         throw new Error('Supabase returned an unexpected database revision.');
       }
-      this.revision = nextRevision;
-      return nextRevision;
+        this.revision = nextRevision;
+        return nextRevision;
+      } catch (error) {
+        this.failure = error instanceof Error ? error : new Error('Unknown Supabase persistence error.');
+        throw this.failure;
+      }
     });
 
-    // Keep the queue usable after a failed write; the failed request still receives its rejection.
+    // The failed request receives the error; later writes are blocked until restart/reload.
     this.writeQueue = operation.then(() => undefined, () => undefined);
     this.pending = operation;
     operation.then(
