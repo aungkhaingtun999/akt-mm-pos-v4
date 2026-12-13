@@ -73,9 +73,10 @@ import {
 
 const TEST_MODE = process.env.AKT_MM_POS_TEST_MODE === '1';
 const PRODUCTION_DATA_DIR = path.resolve(process.cwd(), '.data');
-const DATA_DIR = TEST_MODE
-  ? path.resolve(process.env.AKT_MM_POS_DATA_DIR?.trim() || path.join(process.cwd(), '.data-mc10-test'))
-  : PRODUCTION_DATA_DIR;
+const DATA_DIR = path.resolve(
+  process.env.AKT_MM_POS_DATA_DIR?.trim() ||
+    (TEST_MODE ? path.join(process.cwd(), '.data-mc10-test') : PRODUCTION_DATA_DIR),
+);
 const PORT = TEST_MODE ? Number(process.env.AKT_MM_POS_PORT?.trim() || '3301') : 3000;
 const AUTO_BACKUP_ENABLED = !TEST_MODE;
 
@@ -921,9 +922,20 @@ export async function startServer() {
   // First-run password setup never issues an authenticated session.
   app.post('/api/auth/setup-super-admin', (req, res) => {
     const db = ensureDb();
-    const body = req.body as { name?: string; password?: string };
+    const body = req.body as { name?: string; password?: string; setupToken?: string };
     if (getEnvSuperAdminPassword() || db.platformConfig?.superAdminPasswordHash) {
       res.status(409).json({ error: 'Super Admin credentials are already configured.' });
+      return;
+    }
+    const expectedSetupToken = process.env.SUPER_ADMIN_SETUP_TOKEN?.trim() || '';
+    if (Buffer.byteLength(expectedSetupToken, 'utf8') < 32) {
+      res.status(503).json({ error: 'First-run setup is disabled. Configure SUPER_ADMIN_SETUP_TOKEN with at least 32 characters.' });
+      return;
+    }
+
+    const suppliedSetupToken = typeof body.setupToken === 'string' ? body.setupToken.trim() : '';
+    if (!verifySecretConstantTime(suppliedSetupToken, expectedSetupToken)) {
+      res.status(401).json({ error: 'Invalid first-run setup authorization.' });
       return;
     }
     const name = validateSuperAdminName(body.name);

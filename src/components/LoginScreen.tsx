@@ -35,6 +35,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const needsSetup = !authStatus.superAdminConfigured;
 
   const [setupName, setSetupName] = useState('');
+  const [setupToken, setSetupToken] = useState('');
   const [setupPassword, setSetupPassword] = useState('');
   const [setupConfirm, setSetupConfirm] = useState('');
   const [showSetupPass, setShowSetupPass] = useState(false);
@@ -83,13 +84,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       const res = await fetch('/api/auth/setup-super-admin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: setupName.trim(), password: setupPassword }),
+        body: JSON.stringify({
+          name: setupName.trim(),
+          password: setupPassword,
+          setupToken: setupToken.trim(),
+        }),
       });
       const json = await res.json();
       if (!res.ok) {
         setError(json.error || 'Unable to set up Super Admin credentials.');
         return;
       }
+      setSetupToken('');
       enterEnrollment(json);
     } catch {
       setError('Unable to reach authentication server.');
@@ -303,6 +309,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 />
               </div>
               <div>
+                <label className="mb-1 block font-medium text-slate-700">One-Time Setup Authorization Token</label>
+                <input
+                  required
+                  minLength={32}
+                  maxLength={256}
+                  type="password"
+                  value={setupToken}
+                  onChange={(e) => setSetupToken(e.target.value)}
+                  placeholder="Enter the one-time setup token"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">Obtain this one-time authorization from the platform operator.</p>
+              </div>
+              <div>
                 <div className="mb-1 flex items-center justify-between">
                   <label className="font-medium text-slate-700">Master Password</label>
                   <button
@@ -375,7 +397,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   <div className="text-[11px] font-medium text-slate-500">Authenticator Secret (Base32)</div>
                   <button type="button" onClick={() => void copyText(enrollmentSecret, 'mfa')}
                     className="inline-flex items-center gap-1 text-blue-700 hover:text-blue-800">
-                    {copiedMfaValue ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3 />}
+                    {copiedMfaValue ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                     Copy
                   </button>
                 </div>

@@ -1,4 +1,10 @@
 import React, { useState } from 'react';
+import {
+  decryptBackupText,
+  ENCRYPTED_BACKUP_FORMAT,
+  encryptBackupText,
+  isEncryptedBackupEnvelope,
+} from '../lib/backup-crypto';
 import { Download, Plus, Trash2 } from 'lucide-react';
 import type { BusinessMode, MedusaStatus, RestaurantTable, Tenant } from '../types/pos';
 import { PLAN_CATALOG } from '../types/pos';
@@ -45,6 +51,8 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
   const [appNameBusy, setAppNameBusy] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [backupPassphrase, setBackupPassphrase] = useState('');
+  const [backupPassphraseConfirm, setBackupPassphraseConfirm] = useState('');
   const [name, setName] = useState(tenant.name);
   const [businessMode, setBusinessMode] = useState<BusinessMode>(tenant.businessMode);
   const [taxRatePercent, setTaxRatePercent] = useState(String(tenant.taxRatePercent));
@@ -96,52 +104,171 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
               {appNameBusy ? 'Saving...' : 'Save App Name'}
             </button>
           </form>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-xs font-medium text-slate-700">
+              Backup Passphrase (minimum 12 characters)
+              <input
+                type="password"
+                autoComplete="new-password"
+                minLength={12}
+                maxLength={256}
+                value={backupPassphrase}
+                onChange={(e) => setBackupPassphrase(e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                placeholder="Enter backup passphrase"
+              />
+            </label>
+            <label className="text-xs font-medium text-slate-700">
+              Confirm Passphrase (for new backup)
+              <input
+                type="password"
+                autoComplete="new-password"
+                maxLength={256}
+                value={backupPassphraseConfirm}
+                onChange={(e) => setBackupPassphraseConfirm(e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                placeholder="Confirm backup passphrase"
+              />
+            </label>
+          </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={backupBusy} onClick={async () => {
-              setBackupBusy(true); setBackupMessage(null);
+              if (backupPassphrase.length < 12 || backupPassphrase.length > 256) {
+                setBackupMessage('Passphrase must contain 12–256 characters.');
+                return;
+              }
+              if (backupPassphrase !== backupPassphraseConfirm) {
+                setBackupMessage('Passphrase confirmation does not match.');
+                return;
+              }
+
+              setBackupBusy(true);
+              setBackupMessage(null);
               try {
-                const res = await fetch('/api/backup', { headers: { Authorization: `Bearer ${authToken}` } });
-                if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || 'Backup download failed.'); }
-                const blob = await res.blob(); const url = URL.createObjectURL(blob);
-                const a = document.createElement('a'); a.href = url; a.download = `kala-pos-backup-${new Date().toISOString().slice(0,10)}.json`;
-                document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-                setBackupMessage('Backup downloaded successfully.');
-              } catch (err) { setBackupMessage(err instanceof Error ? err.message : 'Backup failed.'); }
-              finally { setBackupBusy(false); }
+                const res = await fetch('/api/backup', {
+                  headers: { Authorization: `Bearer ${authToken}` },
+                });
+                if (!res.ok) {
+                  const j = await res.json().catch(() => ({}));
+                  throw new Error(j.error || 'Backup download failed.');
+                }
+
+                const backupText = await res.text();
+                const backupData = JSON.parse(backupText);
+                if (backupData?.format !== 'KALA_POS_BACKUP' || backupData?.version !== 1) {
+                  throw new Error('Server returned an unsupported backup format.');
+                }
+
+                const encryptedText = await encryptBackupText(backupText, backupPassphrase);
+                const blob = new Blob([encryptedText], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `akt-mm-pos-full-backup-${new Date().toISOString().slice(0, 10)}.enc.json`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+                setBackupMessage('Encrypted full backup downloaded successfully. Keep your passphrase safe.');
+              } catch (err) {
+                setBackupMessage(err instanceof Error ? err.message : 'Encrypted backup failed.');
+              } finally {
+                setBackupBusy(false);
+                setBackupPassphrase('');
+                setBackupPassphraseConfirm('');
+              }
             }} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-800 disabled:opacity-50">
-              {backupBusy ? 'Working...' : 'Download Full Backup'}
+              {backupBusy ? 'Working...' : 'Download Encrypted Full Backup'}
             </button>
             <label className="cursor-pointer rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900">
-              Restore Backup (JSON)
+              Restore Backup (Encrypted or Legacy JSON)
               <input type="file" accept=".json,application/json" className="hidden" disabled={backupBusy} onChange={async (e) => {
-                const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
-                if (!window.confirm('Restore this backup? Current business data will be replaced. A safety backup will be created first.')) return;
-                setBackupBusy(true); setBackupMessage(null);
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+
+                setBackupBusy(true);
+                setBackupMessage(null);
                 try {
-                  const parsed = JSON.parse(await file.text());
-                  const res = await fetch('/api/backup/restore', { method: 'POST', headers: { Authorization: `Bearer ${authToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify(parsed) });
+                  const fileText = await file.text();
+                  let backupText = fileText;
+                  let parsed = JSON.parse(fileText);
+
+                  if (parsed?.format === ENCRYPTED_BACKUP_FORMAT) {
+                    if (!isEncryptedBackupEnvelope(parsed)) {
+                      throw new Error('Encrypted backup format is invalid or unsupported.');
+                    }
+                    if (backupPassphrase.length < 12) {
+                      throw new Error('Enter the backup passphrase (minimum 12 characters) before restoring.');
+                    }
+                    backupText = await decryptBackupText(fileText, backupPassphrase);
+                    parsed = JSON.parse(backupText);
+                  } else {
+                    if (!window.confirm(
+                      'WARNING: This is an unencrypted legacy JSON backup. It may contain password hashes and staff records. Continue only if this file is trusted and stored securely.'
+                    )) return;
+                  }
+
+                  if (parsed?.format !== 'KALA_POS_BACKUP' || parsed?.version !== 1) {
+                    throw new Error('Unsupported or invalid full backup file.');
+                  }
+
+                  if (!window.confirm(
+                    'Restore this backup? Current business data will be replaced. A safety backup will be created first.'
+                  )) return;
+
+                  const res = await fetch('/api/backup/restore', {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${authToken}`,
+                      'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify(parsed),
+                  });
                   const result = await res.json().catch(() => ({}));
                   if (!res.ok) throw new Error(result.error || 'Restore failed.');
+
                   setBackupMessage(`${result.message} Safety copy: ${result.safetyBackup}`);
                   window.setTimeout(() => window.location.reload(), 1200);
-                } catch (err) { setBackupMessage(err instanceof Error ? err.message : 'Restore failed.'); }
-                finally { setBackupBusy(false); }
+                } catch (err) {
+                  setBackupMessage(err instanceof Error ? err.message : 'Restore failed.');
+                } finally {
+                  setBackupBusy(false);
+                  setBackupPassphrase('');
+                  setBackupPassphraseConfirm('');
+                }
               }} />
             </label>
           </div>
           <button type="button" disabled={backupBusy} onClick={async () => {
-            setBackupBusy(true); setBackupMessage(null);
+            setBackupBusy(true);
+            setBackupMessage(null);
             try {
-              const res = await fetch('/api/backup/status', { headers: { Authorization: `Bearer ${authToken}` } });
+              const res = await fetch('/api/backup/status', {
+                headers: { Authorization: `Bearer ${authToken}` },
+              });
               const status = await res.json();
               if (!res.ok) throw new Error(status.error || 'Unable to read backup status.');
               const latest = status.backups?.[0];
-              setBackupMessage(`Automatic backup: every ${status.intervalHours} hours · Retention: ${status.retentionCount} copies · ${status.backups?.length || 0} local snapshots · Latest: ${latest ? new Date(latest.createdAt).toLocaleString() : 'Not created yet'}`);
-            } catch (err) { setBackupMessage(err instanceof Error ? err.message : 'Unable to read backup status.'); }
-            finally { setBackupBusy(false); }
-          }} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-800 disabled:opacity-50">Check Automatic Backup Status</button>
+              setBackupMessage(
+                `Automatic backup: every ${status.intervalHours} hours · Retention: ${status.retentionCount} copies · ${status.backups?.length || 0} local snapshots · Latest: ${latest ? new Date(latest.createdAt).toLocaleString() : 'Not created yet'}`
+              );
+            } catch (err) {
+              setBackupMessage(err instanceof Error ? err.message : 'Unable to read backup status.');
+            } finally {
+              setBackupBusy(false);
+            }
+          }} className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-800 disabled:opacity-50">
+            Check Automatic Backup Status
+          </button>
           {backupMessage && <p className="text-xs text-slate-600" role="status">{backupMessage}</p>}
-          <p className="text-[11px] text-slate-500">Automatic server snapshots run every 24 hours and keep the latest 30 copies in .data/backups. Restore replaces the current POS database. Keep an additional off-device copy: local snapshots do not protect against disk loss. Password hashes and staff records are included in full backups.</p>
+          <p className="text-[11px] text-slate-500">
+            Encrypted backups use AES-256-GCM and PBKDF2. The passphrase is never stored by the server.
+            Keep it separately: a lost passphrase cannot be recovered. Legacy plain JSON backups remain
+            restorable after an explicit warning. Automatic server snapshots remain local and do not
+            protect against disk loss. Full backups contain staff records and password hashes.
+          </p>
         </section>
       )}
       {isTenantOwner && (
