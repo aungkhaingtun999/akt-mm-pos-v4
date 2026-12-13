@@ -111,7 +111,7 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
   onUpdatePlatform,
   onResetDemo,
 }) => {
-  const [tab, setTab] = useState<'staff' | 'platform' | 'audit' | 'approvals'>('staff');
+  const [tab, setTab] = useState<'staff' | 'platform' | 'audit' | 'approvals'>(operatorRole === 'cashier' && canViewApprovals ? 'approvals' : 'staff');
   const [showAddStaff, setShowAddStaff] = useState(false);
   const [newName, setNewName] = useState('');
   const [newEmail, setNewEmail] = useState('');
@@ -215,15 +215,17 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
+          {operatorRole !== 'cashier' && (
           <button
             type="button"
-            onClick={() => setTab('staff')}
+            onClick={() => setTab('staff')
             className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
               tab === 'staff' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
             }`}
           >
             Staff &amp; Permissions ({staff.length})
           </button>
+          )}
           {canViewApprovals && (
             <button
               type="button"
@@ -244,6 +246,7 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
               Platform Controls
             </button>
           )}
+          {operatorRole !== 'cashier' && (
           <button
             type="button"
             onClick={() => setTab('audit')}
@@ -253,10 +256,11 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
           >
             Audit Trail ({visibleLogs.length})
           </button>
+          )}
         </div>
       </div>
 
-      {tab === 'staff' && (
+      {tab === 'staff' && operatorRole !== 'cashier' && (
         <div className="rounded-xl border border-slate-200 bg-white">
           <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="text-xs text-slate-600">
@@ -552,7 +556,7 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
         </div>
       )}
 
-      {tab === 'audit' && (
+      {tab === 'audit' && operatorRole !== 'cashier' && (
         <div className="rounded-xl border border-slate-200 bg-white">
           <div className="border-b border-slate-200 p-4">
             <div className="relative max-w-sm">
