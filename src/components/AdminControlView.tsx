@@ -218,7 +218,7 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
           {operatorRole !== 'cashier' && (
           <button
             type="button"
-            onClick={() => setTab('staff')
+            onClick={() => setTab('staff')}
             className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
               tab === 'staff' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
             }`}
