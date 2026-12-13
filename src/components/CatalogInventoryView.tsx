@@ -157,6 +157,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
   const [expiryDate, setExpiryDate] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
 
   // Edit Product Modal
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -446,6 +447,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
     setLedgerBusy(true);
     setLedgerErr(null);
     try {
+      setApprovalNotice(null);
       await onCreateItemLedger(ledgerProduct.id, {
         variantId: ledgerActiveVariant.id,
         type: ledgerType,
@@ -458,6 +460,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
         referenceId: ledgerRef.trim() || undefined,
         note: ledgerNote.trim() || `Manual ${ledgerType.replace('_', ' ')}`,
       });
+      setApprovalNotice('Stock ledger entry submitted for Checker approval. Stock has not changed yet.');
       setLedgerQty('1');
       setLedgerRef('');
       setLedgerNote('');
@@ -547,6 +550,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
         matrixVariants = combos;
       }
 
+      setApprovalNotice(null);
       await onCreateProduct({
         tenantId: tenant.id,
         title,
@@ -574,6 +578,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
       setDescription('');
       setExpiryDate('');
       setTaxExempt(false);
+      setApprovalNotice('Product creation submitted for Checker approval. Product data has not changed yet.');
       setShowAddModal(false);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to create product.');
@@ -588,6 +593,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
     setEditError(null);
     setSaving(true);
     try {
+      setApprovalNotice(null);
       await onUpdateProduct(editingProduct.id, {
         title: editTitle,
         category: editCategory,
@@ -599,6 +605,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
         expiryDate: editExpiry || null,
         variants: editVariants,
       });
+      setApprovalNotice('Product changes submitted for Checker approval. Product data has not changed yet.');
       setEditingProduct(null);
     } catch (err) {
       setEditError(err instanceof Error ? err.message : 'Failed to update product.');
@@ -1591,7 +1598,9 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
                   onClick={async () => {
                     setSaving(true);
                     try {
+                      setApprovalNotice(null);
                       await onDeleteProduct(editingProduct.id);
+                      setApprovalNotice('Product deletion submitted for Checker approval. Product data has not changed yet.');
                       setEditingProduct(null);
                     } finally {
                       setSaving(false);
