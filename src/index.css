@@ -27,22 +27,92 @@
 }
 
 @media print {
-  body * {
-    visibility: hidden;
+  @page {
+    margin: 12mm;
   }
+
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
   #thermal-receipt-print,
   #thermal-receipt-print * {
-    visibility: visible;
+    visibility: visible !important;
   }
+
   #thermal-receipt-print {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 80mm;
-    padding: 4mm;
-    background: #ffffff;
-    color: #000000;
-    box-shadow: none;
-    border: none;
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 80mm !important;
+    padding: 4mm !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  body.report-print-mode #thermal-receipt-print,
+  body.report-print-mode #thermal-receipt-print * {
+    visibility: hidden !important;
+  }
+
+  body.report-print-mode #business-report-print,
+  body.report-print-mode #business-report-print * {
+    visibility: visible !important;
+  }
+
+  body.report-print-mode #business-report-print {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    transform: none !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    box-shadow: none !important;
+  }
+
+  body.report-print-mode #business-report-print .no-print,
+  body.report-print-mode #business-report-print button,
+  body.report-print-mode #business-report-print input,
+  body.report-print-mode #business-report-print select,
+  body.report-print-mode #business-report-print textarea {
+    display: none !important;
+  }
+
+  body.report-print-mode #business-report-print .overflow-x-auto {
+    overflow: visible !important;
+  }
+
+  body.report-print-mode #business-report-print table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    break-inside: auto;
+  }
+
+  body.report-print-mode #business-report-print thead {
+    display: table-header-group;
+  }
+
+  body.report-print-mode #business-report-print tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  body.report-print-mode #business-report-print .rounded-xl {
+    border-radius: 0 !important;
+    box-shadow: none !important;
   }
 }

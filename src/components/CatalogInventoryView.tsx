@@ -346,7 +346,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `kala-pos-sample-${tenant.businessMode}.csv`;
+    a.download = `Akt_MM-sample-${tenant.businessMode}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };

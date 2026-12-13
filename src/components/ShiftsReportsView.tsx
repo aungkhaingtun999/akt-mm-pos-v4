@@ -508,8 +508,33 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
     );
   };
 
+  const handlePrintReport = () => {
+    const previousTitle = document.title;
+    const cleanup = () => {
+      document.body.classList.remove('report-print-mode');
+      document.title = previousTitle;
+    };
+
+    document.title = `Akt_MM Report - ${tenant.name}`;
+    document.body.classList.add('report-print-mode');
+    window.addEventListener('afterprint', cleanup, { once: true });
+
+    try {
+      window.print();
+    } catch (error) {
+      window.removeEventListener('afterprint', cleanup);
+      cleanup();
+      throw error;
+    }
+  };
+
   return (
-    <div className="space-y-5">
+    <div id="business-report-print" className="space-y-5">
+      <div className="hidden print:block mb-4 border-b border-slate-300 pb-3">
+        <div className="font-display text-xl font-bold text-slate-900">Akt_MM_+959267772367</div>
+        <div className="mt-1 text-sm font-semibold text-slate-700">{copy.shiftsTitle} · {tenant.name}</div>
+        <div className="mt-1 text-xs text-slate-500">Printed {formatShortDate(new Date().toISOString())}</div>
+      </div>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">{copy.shiftsTitle}</h2>
@@ -519,7 +544,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="no-print flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
             {(
               [
@@ -572,7 +597,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
 
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={handlePrintReport}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
           >
             <Printer className="h-3.5 w-3.5" />
@@ -582,7 +607,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       </div>
 
       {/* Report Center Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-3">
+      <div className="no-print flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-3">
         {(
           [
             { id: 'overview', label: copy.reportsTabOverview, icon: BarChart3 },

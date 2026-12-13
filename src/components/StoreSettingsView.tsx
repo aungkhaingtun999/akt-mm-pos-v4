@@ -287,7 +287,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                 if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || 'Shop backup download failed.'); }
                 const blob = await res.blob(); const url = URL.createObjectURL(blob);
                 const a = document.createElement('a'); a.href = url;
-                a.download = `kala-pos-${tenant.id}-backup-${new Date().toISOString().slice(0,10)}.json`;
+                a.download = `Akt_MM-${tenant.id}-backup-${new Date().toISOString().slice(0,10)}.json`;
                 document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
                 setBackupMessage('This shop backup downloaded successfully.');
               } catch (err) { setBackupMessage(err instanceof Error ? err.message : 'Shop backup failed.'); }
@@ -490,7 +490,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
           <div className="border-t border-slate-200 pt-3">
             <a
               href="/api/export-source"
-              download="kala-pos-source.zip"
+              download="Akt_MM-source.zip"
               className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />

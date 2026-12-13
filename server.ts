@@ -1307,7 +1307,7 @@ export async function startServer() {
       const payload = buildTenantBackupPayload(db, auth.tenantId);
       const safeTenant = auth.tenantId.replace(/[^a-zA-Z0-9_-]/g, '_');
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="kala-pos-tenant-${safeTenant}-${new Date().toISOString().replace(/[:.]/g, '-')}.json"`);
+      res.setHeader('Content-Disposition', `attachment; filename="Akt_MM-tenant-${safeTenant}-${new Date().toISOString().replace(/[:.]/g, '-')}.json"`);
       res.send(JSON.stringify(payload, null, 2));
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : 'Tenant backup failed.' });
@@ -1444,7 +1444,7 @@ export async function startServer() {
     }
     const payload = buildBackupPayload(db, 'manual');
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="kala-pos-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json"`);
+    res.setHeader('Content-Disposition', `attachment; filename="Akt_MM-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json"`);
     res.send(JSON.stringify(payload, null, 2));
   });
 
@@ -4024,7 +4024,7 @@ export async function startServer() {
       });
 
       res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', 'attachment; filename="kala-pos-source.zip"');
+      res.setHeader('Content-Disposition', 'attachment; filename="Akt_MM-source.zip"');
       res.send(buffer);
     } catch {
       res.status(500).json({ error: 'Unable to package source archive.' });
@@ -4050,7 +4050,7 @@ export async function startServer() {
   // must stop startup rather than expose an empty or seeded replacement database.
   ensureDb();
   const server = app.listen(PORT, TEST_MODE ? '127.0.0.1' : '0.0.0.0', () => {
-    console.log(`Kala POS server running on http://localhost:${PORT}`);
+    console.log(`Akt_MM server running on http://localhost:${PORT}`);
     if (AUTO_BACKUP_ENABLED) {
       try { runAutomaticBackup(); } catch (error) { console.error('Initial automatic backup failed:', error); }
       const backupTimer = setInterval(() => {

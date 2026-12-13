@@ -218,7 +218,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
         <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-6">
             <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-              Kala Rental Control
+              Akt_MM Rental Control
             </span>
 
             <nav className="flex items-center gap-1 rounded-lg bg-slate-100 p-1" aria-label="Admin Control Sections">
@@ -249,7 +249,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <a
               href="/api/export-source"
-              download="kala-pos-source.zip"
+              download="Akt_MM-source.zip"
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
@@ -524,7 +524,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
                     a.href = url;
-                    a.download = 'kala-rental-invoices.csv';
+                    a.download = 'Akt_MM-rental-invoices.csv';
                     a.click();
                     URL.revokeObjectURL(url);
                   }}
@@ -1458,7 +1458,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
             <div className="flex items-start justify-between border-b border-slate-200 pb-4">
               <div>
                 <div className="font-display text-base font-bold text-slate-900">
-                  Kala POS SaaS Invoice
+                  Akt_MM POS SaaS Invoice
                 </div>
                 <div className="font-mono text-xs text-slate-500">
                   {viewingInvoice.invoiceNumber}
