@@ -14,8 +14,8 @@ function routeBody(route: string): string {
 }
 
 test('developer diagnostics and source download are limited to the Application Owner UI', () => {
-  const ownerGuard = settings.lastIndexOf('{isApplicationOwner && (', medusaSection);
   const medusaSection = settings.indexOf('Medusa Architecture Mapping');
+  const ownerGuard = settings.lastIndexOf('{isApplicationOwner && (', medusaSection);
   const sourceDownload = settings.indexOf('href="/api/export-source"');
   const ownerGuardEnd = settings.indexOf('\n        )}', sourceDownload);
 
