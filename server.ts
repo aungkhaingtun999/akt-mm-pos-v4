@@ -4,7 +4,9 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import JSZip from 'jszip';
+import { SupabaseStateStore } from './server/supabase-store.ts';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
@@ -96,6 +98,16 @@ const APP_SETTINGS_FILE = path.join(DATA_DIR, 'app-settings.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const AUTO_BACKUP_RETENTION = 30;
+const SUPABASE_URL = process.env.SUPABASE_URL?.trim() || '';
+const SUPABASE_SERVER_KEY =
+  process.env.SUPABASE_SECRET_KEY?.trim() ||
+  process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+  process.env.SUPABASE_KEY?.trim() ||
+  '';
+const SUPABASE_REQUIRED = !TEST_MODE && process.env.AKT_MM_POS_SUPABASE_REQUIRED !== '0';
+const SUPABASE_BOOTSTRAP = process.env.AKT_MM_POS_SUPABASE_BOOTSTRAP?.trim().toLowerCase() || '';
+const requestPersistenceContext = new AsyncLocalStorage<{ pending: Promise<number> | null }>();
+let supabaseStore: SupabaseStateStore | null = null;
 
 const FULL_PERMISSIONS: StaffPermissions = {
   viewCostPrice: true,
@@ -315,14 +327,81 @@ function ensureDb(): PosDatabase {
   }
 }
 
-function saveDb(db: PosDatabase): void {
+function writeLocalDatabaseMirror(db: PosDatabase): void {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tempPath = `${DB_FILE}.tmp`;
   const serialized = JSON.stringify(db, null, 2);
   fs.writeFileSync(tempPath, serialized, { encoding: 'utf-8', flag: 'w' });
-  // Validate the completed temporary file before replacing the live database.
   JSON.parse(fs.readFileSync(tempPath, 'utf-8'));
   fs.renameSync(tempPath, DB_FILE);
+}
+
+function scheduleSupabasePersistence(db: PosDatabase): void {
+  if (!supabaseStore) return;
+  const snapshot = JSON.parse(JSON.stringify(db)) as PosDatabase;
+  const pending = supabaseStore.save(snapshot, readAppSettings().appName);
+  const context = requestPersistenceContext.getStore();
+  if (context) {
+    context.pending = pending;
+  } else {
+    void pending.catch((error) => {
+      console.error('Supabase background persistence failed:', error instanceof Error ? error.message : 'Unknown error');
+    });
+  }
+}
+
+function saveDb(db: PosDatabase): void {
+  writeLocalDatabaseMirror(db);
+  scheduleSupabasePersistence(db);
+}
+
+function persistRestoredDatabase(db: PosDatabase): void {
+  writeLocalDatabaseMirror(db);
+  scheduleSupabasePersistence(db);
+}
+
+async function initializeSupabaseDatabase(): Promise<void> {
+  if (TEST_MODE) return;
+
+  const hasUrl = Boolean(SUPABASE_URL);
+  const hasKey = Boolean(SUPABASE_SERVER_KEY);
+  if (!hasUrl && !hasKey) {
+    if (SUPABASE_REQUIRED) {
+      throw new Error('Supabase persistence is required. Configure SUPABASE_URL and a server-only SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY before starting the service.');
+    }
+    return;
+  }
+  if (!hasUrl || !hasKey) {
+    throw new Error('Incomplete Supabase configuration. Both SUPABASE_URL and a server-only key are required.');
+  }
+
+  supabaseStore = new SupabaseStateStore({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
+  const loaded = await supabaseStore.load();
+
+  if (loaded.state) {
+    writeLocalDatabaseMirror(loaded.state);
+    writeAppSettings(loaded.appName);
+    console.log(`Supabase database loaded (revision ${loaded.revision}).`);
+    return;
+  }
+
+  if (SUPABASE_BOOTSTRAP !== 'local' && SUPABASE_BOOTSTRAP !== 'seed') {
+    throw new Error('Supabase database is empty. Set AKT_MM_POS_SUPABASE_BOOTSTRAP=local to import an existing local database, or =seed to initialize demo data. No data was written.');
+  }
+
+  let initial: PosDatabase;
+  if (SUPABASE_BOOTSTRAP === 'local') {
+    if (!fs.existsSync(DB_FILE)) {
+      throw new Error('Supabase bootstrap mode is local, but no local database file exists. Refusing to seed or overwrite data.');
+    }
+    initial = ensureDb();
+  } else {
+    initial = createInitialDatabase();
+  }
+
+  const revision = await supabaseStore.save(initial, readAppSettings().appName);
+  writeLocalDatabaseMirror(initial);
+  console.log(`Supabase database initialized from ${SUPABASE_BOOTSTRAP} (revision ${revision}).`);
 }
 
 function buildBackupPayload(db: PosDatabase, backupType: 'manual' | 'automatic') {
@@ -893,6 +972,34 @@ export async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '50mb' }));
+  app.use((req, res, next) => {
+    requestPersistenceContext.run({ pending: null }, () => {
+      const originalJson = res.json.bind(res);
+      res.json = ((body?: unknown) => {
+        const context = requestPersistenceContext.getStore();
+        const pending = context?.pending;
+        if (!pending) return originalJson(body);
+        context.pending = null;
+        void pending.then(
+          () => originalJson(body),
+          (error) => {
+            console.error('Supabase persistence failed before response:', error instanceof Error ? error.message : 'Unknown error');
+            if (!res.headersSent) {
+              res.statusCode = 503;
+              res.setHeader('Retry-After', '5');
+              return originalJson({
+                error: 'Cloud database save failed. Do not retry this transaction until the database state has been checked.',
+                code: 'SUPABASE_PERSISTENCE_FAILED',
+              });
+            }
+            return res;
+          },
+        );
+        return res;
+      }) as typeof res.json;
+      next();
+    });
+  });
 
   // Public auth status (returns only configuration booleans + optional public store name)
   app.get('/api/auth/status', (req, res) => {
@@ -1291,6 +1398,7 @@ export async function startServer() {
       return;
     }
     writeAppSettings(appName);
+    scheduleSupabasePersistence(ensureDb());
     res.json({ ok: true, appName });
   });
 
@@ -1505,6 +1613,7 @@ export async function startServer() {
       if (typeof backup.appName === 'string' && backup.appName.trim() && backup.appName.length <= 48) {
         writeAppSettings(backup.appName.trim());
       }
+      persistRestoredDatabase(ensureDb());
       res.json({ ok: true, safetyBackup: safetyName, message: 'Backup restored. Please sign in again to reload the restored data.' });
     } catch (error) {
       res.status(500).json({ error: error instanceof Error ? error.message : 'Restore failed.' });
@@ -4046,8 +4155,9 @@ export async function startServer() {
     });
   }
 
-  // Validate/open the business database before accepting requests. A corrupt file
-  // must stop startup rather than expose an empty or seeded replacement database.
+  // Validate and hydrate the authoritative database before accepting requests.
+  // Production uses Supabase when configured; test mode remains isolated on local files.
+  await initializeSupabaseDatabase();
   ensureDb();
   const server = app.listen(PORT, TEST_MODE ? '127.0.0.1' : '0.0.0.0', () => {
     console.log(`Akt_MM server running on http://localhost:${PORT}`);
