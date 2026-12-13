@@ -104,7 +104,7 @@ const SUPABASE_SERVER_KEY =
   process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
   process.env.SUPABASE_KEY?.trim() ||
   '';
-const SUPABASE_REQUIRED = !TEST_MODE && process.env.AKT_MM_POS_SUPABASE_REQUIRED !== '0';
+const SUPABASE_REQUIRED = !TEST_MODE && (process.env.AKT_MM_POS_SUPABASE_REQUIRED === '1' || (process.env.NODE_ENV === 'production' && process.env.AKT_MM_POS_SUPABASE_REQUIRED !== '0'));
 const SUPABASE_BOOTSTRAP = process.env.AKT_MM_POS_SUPABASE_BOOTSTRAP?.trim().toLowerCase() || '';
 const requestPersistenceContext = new AsyncLocalStorage<{ pending: Promise<number> | null }>();
 let supabaseStore: SupabaseStateStore | null = null;
@@ -1403,7 +1403,7 @@ export async function startServer() {
       return;
     }
     const appName = typeof req.body?.appName === 'string' ? req.body.appName.trim() : '';
-    if (!appName || appName.length > 48 || /[<>\\r\\n]/.test(appName)) {
+    if (!appName || appName.length > 48 || /[<>\r\n]/.test(appName)) {
       res.status(400).json({ error: 'App name must be 1–48 characters and cannot contain markup or line breaks.' });
       return;
     }
