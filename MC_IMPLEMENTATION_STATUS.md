@@ -41,8 +41,11 @@ Feature branch: `feature/maker-checker-inventory-pricing`
 - End-to-end API integration and live POS sale/refund runtime tests: **PENDING**.
 
 ## Remaining work
-- MC-09: connect Catalog UI Maker submission flows and Checker review queue to the approval APIs. Until then, legacy UI direct mutation calls receive HTTP 409 `APPROVAL_REQUIRED` by design.
-- MC-10: run end-to-end API tests and POS Sale/Refund regression tests, then full typecheck/build.
+- MC-09: Catalog create, update, delete, CSV import, quick stock adjustment, and manual ledger UI actions now submit approval requests instead of calling direct mutation routes.
+- MC-09: Added permission-gated Approval Queue UI. Makers see only their own requests; Checkers see the tenant queue, review details, and approve/reject with an optional note. The UI prevents presenting a Maker's own pending request as reviewable.
+- MC-09: Cashier accounts with Maker/Checker permission can open the approval-only Admin view; staff and audit tabs remain hidden from cashier accounts.
+- MC-09: Catalog submission notices explicitly state that product/stock data has not changed until approval. CSV submission no longer displays a false "Import Complete" result.
+- MC-10: run end-to-end API tests and POS Sale/Refund regression tests, then full typecheck/build. Full TypeScript validation has not yet been performed.
 - Do not deploy this work to production until MC-09/MC-10 validation is complete.
 
 ## Data and production safety
