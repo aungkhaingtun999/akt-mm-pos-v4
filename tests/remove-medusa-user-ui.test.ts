@@ -4,15 +4,17 @@ import test from 'node:test';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const settings = read('../src/components/StoreSettingsView.tsx');
+const superAdmin = read('../src/components/SuperAdminView.tsx');
 const app = read('../src/App.tsx');
 const types = read('../src/types/pos.ts');
 const server = read('../server.ts');
 const envExample = read('../.env.example');
 
-test('Store Settings no longer exposes Medusa mapping or project source download', () => {
-  assert.doesNotMatch(settings, /Medusa Architecture Mapping|To connect your custom Medusa codebase|Download Project Source|api\/export-source|medusaStatus/iu);
+test('Store Settings and Super Admin no longer expose Medusa mapping or source download', () => {
+  assert.doesNotMatch(settings, /Medusa|api\/export-source|Download Project Source|Akt_MM-source\.zip/iu);
   assert.match(settings, /lg:col-span-12/u);
-  assert.doesNotMatch(superAdmin, /Medusa|api\/export-source|Download ZIP|Akt_MM-source\.zip/iu);\n  assert.doesNotMatch(app, /MedusaStatus|medusaStatus|data\\.medusa/iu);
+  assert.doesNotMatch(superAdmin, /Medusa|api\/export-source|Download ZIP|Akt_MM-source\.zip/iu);
+  assert.doesNotMatch(app, /MedusaStatus|medusaStatus|data\.medusa/iu);
   assert.doesNotMatch(types, /MedusaStatus/iu);
 });
 
