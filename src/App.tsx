@@ -749,26 +749,13 @@ export default function App() {
 
   const handleUpdateTenantAdmin = async (
     tenantId: string,
-    payload: {
-      name?: string;
-      city?: string;
-      ownerName?: string;
-      ownerEmail?: string;
-      businessMode?: BusinessMode;
-      planTier?: PlanTier;
-      status?: TenantStatus;
-      renewDays?: number;
-      monthlyFeeMmk?: number;
-      expiresAt?: string;
-      customMaxProducts?: number | null;
-      customMaxStaff?: number | null;
-      featureFlags?: Partial<TenantFeatureFlags>;
-    }
+    payload: TenantAdminUpdatePayload,
+    confirmationText: string,
   ) => {
     const res = await fetch(`/api/tenants/${tenantId}`, {
       method: 'PATCH',
       headers: authHeaders(),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, confirmationText }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to update tenant settings.');
