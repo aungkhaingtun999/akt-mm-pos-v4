@@ -341,6 +341,7 @@ function ensureDb(): PosDatabase {
       itemLedger,
       inventoryApprovalRequests: Array.isArray(parsed.inventoryApprovalRequests) ? parsed.inventoryApprovalRequests : [],
       locations: Array.isArray(parsed.locations) ? parsed.locations : [],
+      branchInventory: Array.isArray(parsed.branchInventory) ? parsed.branchInventory : [],
       expenses: parsed.expenses || seed.expenses,
       heldTickets: parsed.heldTickets || seed.heldTickets,
       adminAuditLogs: parsed.adminAuditLogs || seed.adminAuditLogs,
