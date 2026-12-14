@@ -422,7 +422,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {filteredTenants.map((t) => {
                     const days = daysUntil(t.expiresAt);
-                    const plan = PLAN_CATALOG[t.planTier];
+                    const plan = t.assignedPlan || PLAN_CATALOG[t.planTier];
                     const prodCount = products.filter((p) => p.tenantId === t.id).length;
                     const staffCount = staff.filter((s) => s.tenantId === t.id).length;
                     const orderCount = orders.filter((o) => o.tenantId === t.id).length;
@@ -806,7 +806,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
                   <div>
                     <label className="mb-1 block font-medium text-slate-700">
-                      Max Products (Plan default: {PLAN_CATALOG[selectedModuleTenant.planTier].maxProducts})
+                      Max Products (Plan default: {(selectedModuleTenant.assignedPlan || PLAN_CATALOG[selectedModuleTenant.planTier]).maxProducts})
                     </label>
                     <input
                       type="number"
@@ -819,7 +819,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                   </div>
                   <div>
                     <label className="mb-1 block font-medium text-slate-700">
-                      Max Staff (Plan default: {PLAN_CATALOG[selectedModuleTenant.planTier].maxStaff})
+                      Max Staff (Plan default: {(selectedModuleTenant.assignedPlan || PLAN_CATALOG[selectedModuleTenant.planTier]).maxStaff})
                     </label>
                     <input
                       type="number"
