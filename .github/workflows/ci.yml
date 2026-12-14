@@ -6,6 +6,7 @@ on:
       - feat/super-admin-name-totp-2fa-20261213
       - feat/supabase-postgres-database-20261214
       - fix/plan-api-validation-20261214
+      - feature/branch-inventory-foundation-20261215
   pull_request:
     branches:
       - main
