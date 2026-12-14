@@ -1683,12 +1683,42 @@ export async function startServer() {
     const db = ensureDb(); const auth = requireAuth(req, res, db); if (!auth) return;
     if (auth.role !== 'super_admin') { res.status(403).json({ error: 'Super Admin role required.' }); return; }
     const body = req.body as Partial<PlanDefinition> & { reason?: string; confirmationText?: string };
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'A valid plan update object is required.' }); return;
+    }
     const tier = String(req.params.tier || '').toLowerCase(), catalog = getPlanCatalog(db), current = catalog[tier];
     if (!current) { res.status(404).json({ error: 'Plan not found.' }); return; }
-    const reason = String(body.reason || '').trim();
-    if (reason.length < 10 || reason.length > 500 || body.confirmationText !== `SAVE PLAN ${tier.toUpperCase()}`) { res.status(400).json({ error: 'Reason and exact confirmation are required.' }); return; }
-    const next = { ...current, ...Object.fromEntries(['name','targetAudience','monthlyFeeMmk','maxProducts','maxStaff','maxLocations','offlineSync'].filter(k => body[k as keyof PlanDefinition] !== undefined).map(k => [k, body[k as keyof PlanDefinition]])) } as PlanDefinition;
-    if (!next.name.trim() || ![next.monthlyFeeMmk,next.maxProducts,next.maxStaff,next.maxLocations].every(v => Number.isSafeInteger(v) && v >= 1)) { res.status(400).json({ error: 'Plan name and positive whole-number limits are required.' }); return; }
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    if (reason.length < 10 || reason.length > 500 || body.confirmationText !== `SAVE PLAN ${tier.toUpperCase()}`) {
+      res.status(400).json({ error: 'Reason and exact confirmation are required.' }); return;
+    }
+    if (body.name !== undefined && (typeof body.name !== 'string' || !body.name.trim() || body.name.trim().length > 60)) {
+      res.status(400).json({ error: 'Plan name must be a non-empty string of at most 60 characters.' }); return;
+    }
+    if (body.targetAudience !== undefined && (typeof body.targetAudience !== 'string' || body.targetAudience.length > 120)) {
+      res.status(400).json({ error: 'Target audience must be text of at most 120 characters.' }); return;
+    }
+    if (body.offlineSync !== undefined && typeof body.offlineSync !== 'boolean') {
+      res.status(400).json({ error: 'Offline Sync must be a boolean value.' }); return;
+    }
+    const numericFields: Array<keyof Pick<PlanDefinition, 'monthlyFeeMmk' | 'maxProducts' | 'maxStaff' | 'maxLocations'>> =
+      ['monthlyFeeMmk', 'maxProducts', 'maxStaff', 'maxLocations'];
+    for (const field of numericFields) {
+      const value = body[field];
+      if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)) {
+        res.status(400).json({ error: 'Price and limits must be positive whole numbers.' }); return;
+      }
+    }
+    const next: PlanDefinition = {
+      ...current,
+      ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+      ...(body.targetAudience !== undefined ? { targetAudience: body.targetAudience.trim() } : {}),
+      ...(body.monthlyFeeMmk !== undefined ? { monthlyFeeMmk: body.monthlyFeeMmk } : {}),
+      ...(body.maxProducts !== undefined ? { maxProducts: body.maxProducts } : {}),
+      ...(body.maxStaff !== undefined ? { maxStaff: body.maxStaff } : {}),
+      ...(body.maxLocations !== undefined ? { maxLocations: body.maxLocations } : {}),
+      ...(body.offlineSync !== undefined ? { offlineSync: body.offlineSync } : {}),
+    };
     db.planDefinitions = Object.values({ ...catalog, [tier]: next });
     recordAudit(db, req, { tenantName: 'Platform Global', action: 'Subscription Plan Updated', detail: `Updated ${next.name} (${tier}). Reason: ${reason}` });
     saveDb(db); res.json({ plan: next });
