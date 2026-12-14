@@ -1,0 +1,90 @@
+name: Nightly Supabase PostgreSQL Backup
+
+on:
+  schedule:
+    # 02:00 Myanmar Time (UTC+06:30) = 19:30 UTC on the previous day.
+    - cron: "30 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-nightly-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Dump, encrypt and archive Supabase PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+
+    steps:
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_DB_URL" || { echo "::error::Missing SUPABASE_DB_URL repository secret"; exit 1; }
+          test -n "$BACKUP_ENCRYPTION_PASSPHRASE" || { echo "::error::Missing BACKUP_ENCRYPTION_PASSPHRASE repository secret"; exit 1; }
+
+      - name: Install PostgreSQL 17 client and GnuPG
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-17 gnupg
+
+      - name: Create PostgreSQL custom-format dump
+        id: dump
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p backup
+          stamp="$(date -u +'%Y%m%dT%H%M%SZ')"
+          dump="backup/akt-mm-supabase-${stamp}.dump"
+          pg_dump "$SUPABASE_DB_URL" \
+            --format=custom \
+            --no-owner \
+            --no-acl \
+            --verbose \
+            --file="$dump"
+          test -s "$dump"
+          pg_restore --list "$dump" > "${dump}.toc.txt"
+          echo "dump_file=$dump" >> "$GITHUB_OUTPUT"
+          echo "backup_stamp=$stamp" >> "$GITHUB_OUTPUT"
+
+      - name: Encrypt dump with AES-256
+        shell: bash
+        env:
+          DUMP_FILE: ${{ steps.dump.outputs.dump_file }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$BACKUP_ENCRYPTION_PASSPHRASE" > "$RUNNER_TEMP/backup-passphrase"
+          chmod 600 "$RUNNER_TEMP/backup-passphrase"
+          gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-file "$RUNNER_TEMP/backup-passphrase" \
+            --symmetric --cipher-algo AES256 \
+            --output "${DUMP_FILE}.gpg" "$DUMP_FILE"
+          gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-file "$RUNNER_TEMP/backup-passphrase" \
+            --decrypt --output /dev/null "${DUMP_FILE}.gpg"
+          sha256sum "${DUMP_FILE}.gpg" > "${DUMP_FILE}.gpg.sha256"
+          rm -f "$DUMP_FILE" "$RUNNER_TEMP/backup-passphrase"
+
+      - name: Upload encrypted backup artifact (90 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: akt-mm-supabase-backup-${{ steps.dump.outputs.backup_stamp }}
+          path: |
+            backup/*.dump.gpg
+            backup/*.dump.gpg.sha256
+            backup/*.dump.toc.txt
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+
+      - name: Remove temporary backup files
+        if: always()
+        run: rm -rf backup "$RUNNER_TEMP/backup-passphrase"
