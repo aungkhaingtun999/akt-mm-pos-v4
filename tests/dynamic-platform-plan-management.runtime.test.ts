@@ -156,7 +156,7 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
     assert.equal(crossTenantBranchRead.status, 403, 'tenant staff cannot read another tenant branch list');
     const badBranchConfirmation = await request(`/api/tenants/${tenantA.id}/locations`, 'POST', {
       name: 'Second Branch', code: 'SECOND', confirmationText: 'CREATE BRANCH WRONG',
-    }, managerHeaders);
+    }, checkerHeaders);
     assert.equal(badBranchConfirmation.status, 400, 'branch creation requires exact typed confirmation');
     let lastBranchId = '';
     for (let index = 2; index <= 8; index += 1) {
