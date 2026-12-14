@@ -423,8 +423,20 @@ export interface InventoryApprovalRequest {
   appliedAt?: string;
 }
 
+export interface BranchLocation {
+  id: string;
+  tenantId: string;
+  name: string;
+  code: string;
+  address?: string;
+  phone?: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
 export interface PosDatabase {
   tenants: Tenant[];
+  locations?: BranchLocation[];
   planDefinitions?: PlanDefinition[];
   products: Product[];
   orders: Order[];
