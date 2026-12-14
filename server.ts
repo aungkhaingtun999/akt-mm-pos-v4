@@ -109,10 +109,10 @@ function isPlanActive(plan: PlanDefinition | undefined): boolean {
   return Boolean(plan) && plan!.isActive !== false;
 }
 
-function ensureTenantLocations(db: PosDatabase): boolean {
+function ensureTenantLocations(db: PosDatabase, tenantId?: string): boolean {
   if (!Array.isArray(db.locations)) db.locations = [];
   let changed = false;
-  for (const tenant of db.tenants) {
+  for (const tenant of db.tenants.filter((item) => !tenantId || item.id === tenantId)) {
     if (db.locations.some((location) => location.tenantId === tenant.id && location.isActive)) continue;
     const id = tenant.stockLocationId || `sloc_${tenant.id.slice(-8).toUpperCase()}`;
     const main = db.locations.find((location) => location.id === id && location.tenantId === tenant.id);
@@ -1786,7 +1786,7 @@ export async function startServer() {
     if (!tenant) { res.status(404).json({ error: 'Tenant not found.' }); return; }
     if (!assertTenantAccess(auth, tenant.id, res)) return;
     if (!assertCustomerStoreOperator(auth, res)) return;
-    const changed = ensureTenantLocations(db);
+    const changed = ensureTenantLocations(db, tenant.id);
     if (changed) saveDb(db);
     res.json({ locations: (db.locations || []).filter((item) => item.tenantId === tenant.id) });
   });
@@ -1811,7 +1811,7 @@ export async function startServer() {
     if (body.confirmationText !== `CREATE BRANCH ${name}`) {
       res.status(400).json({ error: `Type exactly "CREATE BRANCH ${name}" to confirm this branch.` }); return;
     }
-    ensureTenantLocations(db);
+    ensureTenantLocations(db, tenant.id);
     const locations = (db.locations || []).filter((item) => item.tenantId === tenant.id);
     if (locations.some((item) => item.code.toUpperCase() === code)) { res.status(409).json({ error: 'A branch with this code already exists in this tenant.' }); return; }
     const plan = getPlanCatalog(db)[tenant.planTier];
