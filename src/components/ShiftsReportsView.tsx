@@ -269,6 +269,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       totalCogs,
       grossProfit,
       totalExpenses,
+      activeExpenseCount: activeExpenses.length,
       netProfit,
       avgOrder: activeOrderCount > 0 ? Math.round(netRevenue / activeOrderCount) : 0,
       byMethod,
@@ -667,7 +668,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
                 {formatMmk(metrics.totalExpenses)}
               </div>
               <div className="mt-1 text-[11px] text-slate-500">
-                {activeExpenses.length} active cash-outs
+                {metrics.activeExpenseCount} active cash-outs
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
