@@ -103,3 +103,10 @@ test('marks missing locations array as blocked rather than creating locations', 
   assert.equal(report.status, 'BLOCKED');
   assert.ok(report.issues.some((i) => i.code === 'LOCATION_NOT_FOUND'));
 });
+
+test('blocks absent required source collections', () => {
+  const malformed = { ...fixture(), tenants: undefined as never };
+  const report = buildLegacyStockPreflightReport(malformed);
+  assert.equal(report.status, 'BLOCKED');
+  assert.ok(report.issues.some((issue) => issue.code === 'SOURCE_COLLECTION_INVALID'));
+});
