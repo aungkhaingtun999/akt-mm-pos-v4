@@ -108,6 +108,24 @@ function getPlanCatalog(db: PosDatabase): Record<string, PlanDefinition> {
 function isPlanActive(plan: PlanDefinition | undefined): boolean {
   return Boolean(plan) && plan!.isActive !== false;
 }
+
+function ensureTenantLocations(db: PosDatabase): boolean {
+  if (!Array.isArray(db.locations)) db.locations = [];
+  let changed = false;
+  for (const tenant of db.tenants) {
+    if (db.locations.some((location) => location.tenantId === tenant.id && location.isActive)) continue;
+    const id = tenant.stockLocationId || `sloc_${tenant.id.slice(-8).toUpperCase()}`;
+    if (!db.locations.some((location) => location.id === id)) {
+      db.locations.push({
+        id, tenantId: tenant.id, name: 'Main Branch', code: 'MAIN',
+        isActive: true, createdAt: tenant.createdAt || new Date(0).toISOString(),
+      });
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 const SUPABASE_URL = process.env.SUPABASE_URL?.trim() || '';
 const SUPABASE_SERVER_KEY =
   process.env.SUPABASE_SECRET_KEY?.trim() ||
@@ -1757,6 +1775,85 @@ export async function startServer() {
     saveDb(db); res.json({ plan: next, assignedTenantCount });
   });
 
+  app.get('/api/tenants/:id/locations', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const tenant = db.tenants.find((item) => item.id === req.params.id);
+    if (!tenant) { res.status(404).json({ error: 'Tenant not found.' }); return; }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
+    const changed = ensureTenantLocations(db);
+    if (changed) saveDb(db);
+    res.json({ locations: (db.locations || []).filter((item) => item.tenantId === tenant.id) });
+  });
+
+  app.post('/api/tenants/:id/locations', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const tenant = db.tenants.find((item) => item.id === req.params.id);
+    if (!tenant) { res.status(404).json({ error: 'Tenant not found.' }); return; }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
+    if (!hasPermission(auth, 'editSettings')) { res.status(403).json({ error: 'Store settings permission is required to manage branches.' }); return; }
+    const body = req.body as { name?: unknown; code?: unknown; address?: unknown; phone?: unknown; confirmationText?: unknown };
+    const name = typeof body?.name === 'string' ? body.name.trim().replace(/\\s+/g, ' ') : '';
+    const code = typeof body?.code === 'string' ? body.code.trim().toUpperCase() : '';
+    const address = typeof body?.address === 'string' ? body.address.trim() : '';
+    const phone = typeof body?.phone === 'string' ? body.phone.trim() : '';
+    if (name.length < 2 || name.length > 80 || !/^[A-Z0-9][A-Z0-9_-]{1,19}$/.test(code) || address.length > 200 || phone.length > 32) {
+      res.status(400).json({ error: 'Branch name (2–80 chars), code (2–20 letters/numbers/_/-), address (max 200), or phone (max 32) is invalid.' }); return;
+    }
+    if (body.confirmationText !== `CREATE BRANCH ${name}`) {
+      res.status(400).json({ error: `Type exactly "CREATE BRANCH ${name}" to confirm this branch.` }); return;
+    }
+    ensureTenantLocations(db);
+    const locations = (db.locations || []).filter((item) => item.tenantId === tenant.id);
+    if (locations.some((item) => item.code.toUpperCase() === code)) { res.status(409).json({ error: 'A branch with this code already exists in this tenant.' }); return; }
+    const plan = getPlanCatalog(db)[tenant.planTier];
+    const activeCount = locations.filter((item) => item.isActive).length;
+    if (!plan || activeCount >= plan.maxLocations) {
+      res.status(409).json({ error: `Branch limit reached. Your assigned plan allows ${plan?.maxLocations ?? 0} active branch(es).`, code: 'LOCATION_LIMIT_REACHED' }); return;
+    }
+    const location = {
+      id: `loc_${crypto.randomUUID()}`, tenantId: tenant.id, name, code,
+      ...(address ? { address } : {}), ...(phone ? { phone } : {}),
+      isActive: true, createdAt: new Date().toISOString(),
+    };
+    db.locations!.push(location);
+    recordAudit(db, req, { tenantId: tenant.id, tenantName: tenant.name, action: 'Branch Created', detail: `Created branch ${name} (${code}).` });
+    saveDb(db);
+    res.status(201).json({ location });
+  });
+
+  app.patch('/api/tenants/:id/locations/:locationId', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    const tenant = db.tenants.find((item) => item.id === req.params.id);
+    if (!tenant) { res.status(404).json({ error: 'Tenant not found.' }); return; }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
+    if (!hasPermission(auth, 'editSettings')) { res.status(403).json({ error: 'Store settings permission is required to manage branches.' }); return; }
+    const body = req.body as { isActive?: unknown; confirmationText?: unknown };
+    if (typeof body?.isActive !== 'boolean') { res.status(400).json({ error: 'isActive must be a boolean.' }); return; }
+    const location = (db.locations || []).find((item) => item.id === req.params.locationId && item.tenantId === tenant.id);
+    if (!location) { res.status(404).json({ error: 'Branch not found in this tenant.' }); return; }
+    const verb = body.isActive ? 'ACTIVATE' : 'DEACTIVATE';
+    if (body.confirmationText !== `${verb} BRANCH ${location.code}`) {
+      res.status(400).json({ error: `Type exactly "${verb} BRANCH ${location.code}" to confirm.` }); return;
+    }
+    if (!body.isActive && location.isActive) {
+      const activeCount = (db.locations || []).filter((item) => item.tenantId === tenant.id && item.isActive).length;
+      if (activeCount <= 1) { res.status(409).json({ error: 'The final active branch cannot be deactivated.' }); return; }
+    }
+    location.isActive = body.isActive;
+    recordAudit(db, req, { tenantId: tenant.id, tenantName: tenant.name, action: body.isActive ? 'Branch Activated' : 'Branch Deactivated', detail: `${body.isActive ? 'Activated' : 'Deactivated'} branch ${location.name} (${location.code}).` });
+    saveDb(db);
+    res.json({ location });
+  });
+
   app.post('/api/tenants', (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
@@ -1820,6 +1917,8 @@ export async function startServer() {
     };
 
     db.tenants.push(newTenant);
+    if (!Array.isArray(db.locations)) db.locations = [];
+    db.locations.push({ id: newTenant.stockLocationId, tenantId: newTenant.id, name: 'Main Branch', code: 'MAIN', isActive: true, createdAt: newTenant.createdAt });
     const starterProducts = createStarterProductsForTenant(newTenant);
     db.products.push(...starterProducts);
 
