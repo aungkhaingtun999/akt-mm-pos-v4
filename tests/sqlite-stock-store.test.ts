@@ -110,7 +110,7 @@ test('balances are isolated by tenant and branch composite key', () => {
       delta: 6,
     }));
     const rows = db.prepare('SELECT tenant_id, location_id, quantity FROM branch_stock_balances ORDER BY tenant_id, location_id').all() as Array<{tenant_id: string; location_id: string; quantity: number}>;
-    assert.deepEqual(rows, [
+    assert.deepEqual(rows.map((row) => ({ tenant_id: row.tenant_id, location_id: row.location_id, quantity: row.quantity })), [
       { tenant_id: 'tenant-a', location_id: 'location-main', quantity: 10 },
       { tenant_id: 'tenant-a', location_id: 'location-second', quantity: 6 },
       { tenant_id: 'tenant-b', location_id: 'location-main', quantity: 4 },
