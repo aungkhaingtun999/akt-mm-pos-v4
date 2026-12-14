@@ -47,7 +47,7 @@ interface ShiftsReportsViewProps {
     amountMmk: number;
     paidFromCashDrawer: boolean;
   }) => Promise<void>;
-  onDeleteExpense: (expenseId: string) => Promise<void>;
+  onDeleteExpense: (expenseId: string, reason: string) => Promise<void>;
 }
 
 type DateRangeFilter = 'today' | '7d' | '30d' | 'all' | 'custom';
@@ -237,7 +237,8 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
 
     const netRevenue = Math.max(0, grossBilled - totalRefunds);
     const netSalesExclTax = Math.max(0, netRevenue - netTax);
-    const totalExpenses = scopedExpenses.reduce((acc, e) => acc + e.amountMmk, 0);
+    const activeExpenses = scopedExpenses.filter((e) => !e.voidedAt);
+    const totalExpenses = activeExpenses.reduce((acc, e) => acc + e.amountMmk, 0);
     const grossProfit = netSalesExclTax - totalCogs;
     const netProfit = grossProfit - totalExpenses;
 
@@ -666,7 +667,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
                 {formatMmk(metrics.totalExpenses)}
               </div>
               <div className="mt-1 text-[11px] text-slate-500">
-                {scopedExpenses.length} recorded cash-outs
+                {activeExpenses.length} active cash-outs
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -913,20 +914,25 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
                           </div>
                         </td>
                         <td className="px-4 py-3 capitalize text-slate-600">{exp.category}</td>
-                        <td className="px-4 py-3 text-slate-600">{exp.recordedBy}</td>
+                        <td className="px-4 py-3 text-slate-600">{exp.recordedBy}{exp.voidedAt && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">VOIDED</span>}</td>
                         <td className="px-4 py-3 text-slate-600">
-                          {exp.paidFromCashDrawer ? 'Cash Drawer Deducted' : 'Bank / Petty Cash'}
+                          {exp.paidFromCashDrawer ? 'Cash Drawer Deducted' : 'Bank / Petty Cash'}{exp.voidedAt && <div className="mt-1 text-[10px] text-amber-700">Voided by {exp.voidedBy}: {exp.voidReason}</div>}
                         </td>
                         <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-red-700">
-                          -{formatMmk(exp.amountMmk)}
+                          {exp.voidedAt ? '' : '-'}{formatMmk(exp.amountMmk)}
                         </td>
                         {canManageExpenses && (
                           <td className="px-4 py-3 text-right">
                             <button
                               type="button"
-                              onClick={() => onDeleteExpense(exp.id)}
+                              onClick={() => {
+                                const reason = window.prompt('Enter the reason for voiding this expense (at least 5 characters).');
+                                if (reason && reason.trim().length >= 5) {
+                                  void onDeleteExpense(exp.id, reason.trim()).catch((error) => window.alert(error instanceof Error ? error.message : 'Unable to void expense.'));
+                                }
+                              }}
                               className="rounded border border-slate-200 p-1 text-slate-400 hover:text-red-600"
-                              aria-label="Delete expense"
+                              aria-label="Void expense"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
