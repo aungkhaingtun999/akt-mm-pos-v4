@@ -1,5 +1,5 @@
 import type { BusinessMode, PlanTier, Tenant, TenantFeatureFlags, TenantStatus } from '../types/pos.ts';
-import { PLAN_CATALOG } from '../types/pos';
+import { PLAN_CATALOG } from '../types/pos.ts';
 
 export interface TenantAdminUpdatePayload {
   name?: string;
