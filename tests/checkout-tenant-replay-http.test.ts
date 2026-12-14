@@ -77,6 +77,7 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
       checkoutRequestFingerprint: fingerprint(ownBody),
     };
     initial.orders.push(foreignExistingOrder as typeof initial.orders[number], ownExistingOrder as typeof initial.orders[number]);
+    initial.platformConfig.superAdminTotpEnabled = true;
     await writeFile(path.join(dataDir, 'kala-pos-db.json'), JSON.stringify(initial, null, 2), 'utf8');
 
     const { startServer } = await import('../server.ts');
@@ -117,6 +118,31 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(ownResponse.status, 200, 'same-tenant retry must remain successful');
     assert.equal(ownResult.idempotentReplay, true);
     assert.equal(ownResult.order?.id, ownExistingOrder.id, 'same-tenant retry must return the original order');
+
+    const platformOwnerToken = signSessionToken({
+      id: 'super_admin',
+      role: 'super_admin',
+      name: 'Platform Owner',
+    }, true);
+    const beforePlatformOwnerAttempt = await readFile(databasePath, 'utf8');
+    const platformOwnerCheckout = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${platformOwnerToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify(makeBody(tenantA.id, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc')),
+    });
+    const platformOwnerCheckoutResult = await platformOwnerCheckout.json() as { error?: string; code?: string };
+    assert.equal(platformOwnerCheckout.status, 403, 'Platform Owner must not create customer store sales');
+    assert.equal(platformOwnerCheckoutResult.code, 'PLATFORM_OWNER_STORE_OPERATION_BLOCKED');
+    assert.match(platformOwnerCheckoutResult.error || '', /cannot perform customer store operations/i);
+    assert.equal(await readFile(databasePath, 'utf8'), beforePlatformOwnerAttempt, 'blocked Platform Owner checkout must not mutate tenant data');
+
+    const platformOwnerShift = await fetch(`${baseUrl}/api/shifts/open`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${platformOwnerToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ tenantId: tenantA.id, openingCashMmk: 0 }),
+    });
+    assert.equal(platformOwnerShift.status, 403, 'Platform Owner must not open customer cash shifts');
+    assert.equal(await readFile(databasePath, 'utf8'), beforePlatformOwnerAttempt, 'blocked Platform Owner shift opening must not mutate tenant data');
   } finally {
     if (server?.listening) {
       await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));

@@ -572,6 +572,15 @@ function assertTenantAccess(auth: AuthUser, tenantId: string, res: express.Respo
   return false;
 }
 
+function assertCustomerStoreOperator(auth: AuthUser, res: express.Response): boolean {
+  if (auth.role !== 'super_admin') return true;
+  res.status(403).json({
+    error: 'Platform App Owner accounts cannot perform customer store operations. Sign in with an authorized tenant staff account.',
+    code: 'PLATFORM_OWNER_STORE_OPERATION_BLOCKED',
+  });
+  return false;
+}
+
 function hasPermission(auth: AuthUser, key: keyof StaffPermissions): boolean {
   if (auth.role === 'super_admin') return true;
   return Boolean(auth.permissions[key]);
@@ -1580,7 +1589,15 @@ export async function startServer() {
       res.status(403).json({ error: 'Only the Application Owner can restore a full application backup.' });
       return;
     }
-    const backup = req.body as { format?: string; version?: number; sha256?: string; database?: unknown; appName?: string };
+    const backup = req.body as { format?: string; version?: number; sha256?: string; database?: unknown; appName?: string; reason?: string; confirmationText?: string };
+    if (backup.confirmationText !== 'RESTORE FULL APPLICATION BACKUP') {
+      res.status(400).json({ error: 'Type exactly RESTORE FULL APPLICATION BACKUP to confirm this destructive action.' });
+      return;
+    }
+    if (typeof backup.reason !== 'string' || backup.reason.trim().length < 10 || backup.reason.trim().length > 500) {
+      res.status(400).json({ error: 'A reason of 10–500 characters is required for full application restore.' });
+      return;
+    }
     if (backup?.format !== 'KALA_POS_BACKUP' || backup.version !== 1 || !backup.database || typeof backup.database !== 'object') {
       res.status(400).json({ error: 'Unsupported or invalid backup file.' });
       return;
@@ -1598,6 +1615,12 @@ export async function startServer() {
       res.status(400).json({ error: 'Backup checksum mismatch. The file may be damaged or modified.' });
       return;
     }
+    const restoredDatabase = backup.database as PosDatabase;
+    recordAudit(restoredDatabase, req, {
+      tenantName: 'Platform Global',
+      action: 'Full Application Backup Restored',
+      detail: `Full application backup restored. Reason: ${backup.reason.trim()}.`,
+    });
     try {
       fs.mkdirSync(DATA_DIR, { recursive: true });
       const safetyName = `pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
@@ -1966,6 +1989,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!canSubmitInventoryApproval(auth)) {
       res.status(403).json({ error: 'Maker permission required to submit catalog or inventory changes.' });
       return;
@@ -2041,6 +2065,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!canReviewInventoryApproval(auth)) {
       res.status(403).json({ error: 'Checker permission required to review inventory changes.' });
       return;
@@ -2086,6 +2111,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required.' });
       return;
@@ -2222,6 +2248,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required for bulk import.' });
       return;
@@ -2462,6 +2489,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required.' });
       return;
@@ -2558,6 +2586,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required to delete items.' });
       return;
@@ -2578,6 +2607,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required to update stock.' });
       return;
@@ -2632,6 +2662,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required to post item ledger entries.' });
       return;
@@ -2741,6 +2772,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const body = req.body as {
       tenantId?: string;
       checkoutRequestId?: string;
@@ -3065,6 +3097,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'processRefund')) {
       res.status(403).json({ error: 'Refund / Exchange permission required.' });
       return;
@@ -3278,6 +3311,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const order = db.orders.find((o) => o.id === req.params.id);
     if (!order) {
       res.status(404).json({ error: 'Order not found.' });
@@ -3323,6 +3357,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const table = db.tables.find((t) => t.id === req.params.id);
     if (!table) {
       res.status(404).json({ error: 'Table not found.' });
@@ -3346,6 +3381,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'editSettings')) {
       res.status(403).json({ error: 'Store settings permission required to add tables.' });
       return;
@@ -3377,6 +3413,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'editSettings')) {
       res.status(403).json({ error: 'Store settings permission required to remove tables.' });
       return;
@@ -3397,6 +3434,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const body = req.body as {
       tenantId?: string;
       label?: string;
@@ -3433,6 +3471,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const idx = db.heldTickets.findIndex((h) => h.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'Held ticket not found.' });
@@ -3449,6 +3488,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const body = req.body as {
       tenantId?: string;
       name?: string;
@@ -3504,6 +3544,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const customer = db.customers.find((c) => c.id === req.params.id);
     if (!customer) {
       res.status(404).json({ error: 'Customer not found.' });
@@ -3533,6 +3574,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const customer = db.customers.find((c) => c.id === req.params.id);
     if (!customer) {
       res.status(404).json({ error: 'Customer not found.' });
@@ -3648,6 +3690,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (auth.role === 'cashier') {
       res.status(403).json({ error: 'Cashier role cannot delete customer records.' });
       return;
@@ -3670,6 +3713,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (auth.role === 'cashier') {
       res.status(403).json({ error: 'Cashier role cannot record operating expenses.' });
       return;
@@ -3721,6 +3765,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (auth.role === 'cashier') {
       res.status(403).json({ error: 'Cashier role cannot delete expense records.' });
       return;
@@ -3740,6 +3785,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'closeShift')) {
       res.status(403).json({ error: 'Shift permission required to open a shift.' });
       return;
@@ -3778,6 +3824,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'closeShift')) {
       res.status(403).json({ error: 'Your role does not have permission to close shifts.' });
       return;
@@ -3818,7 +3865,12 @@ export async function startServer() {
       email?: string;
       role?: Exclude<OperatorRole, 'super_admin'>;
       password?: string;
+      reason?: string;
     };
+    if (auth.role === 'super_admin' && (typeof body.reason !== 'string' || body.reason.trim().length < 10 || body.reason.trim().length > 500)) {
+      res.status(400).json({ error: 'A reason of 10–500 characters is required for Platform Owner staff changes.' });
+      return;
+    }
     const tenant = db.tenants.find((t) => t.id === body.tenantId);
     if (!tenant) {
       res.status(404).json({ error: 'Store tenant not found.' });
@@ -3872,8 +3924,8 @@ export async function startServer() {
     recordAudit(db, req, {
       tenantId: tenant.id,
       tenantName: tenant.name,
-      action: 'Staff Added',
-      detail: `${newStaff.name} added as ${newStaff.role} with password auth.`,
+      action: auth.role === 'super_admin' ? 'Platform Owner Staff Added' : 'Staff Added',
+      detail: `${newStaff.name} added as ${newStaff.role} with password auth.${auth.role === 'super_admin' ? ' Reason: ' + body.reason!.trim() + '.' : ''}`,
     });
 
     saveDb(db);
@@ -3899,7 +3951,12 @@ export async function startServer() {
       active?: boolean;
       password?: string;
       permissions?: Partial<StaffPermissions>;
+      reason?: string;
     };
+    if (auth.role === 'super_admin' && (typeof body.reason !== 'string' || body.reason.trim().length < 10 || body.reason.trim().length > 500)) {
+      res.status(400).json({ error: 'A reason of 10–500 characters is required for Platform Owner staff changes.' });
+      return;
+    }
     if (body.role && ['store_owner', 'manager', 'cashier'].includes(body.role)) {
       member.role = body.role;
       if (!body.permissions) {
@@ -3950,8 +4007,8 @@ export async function startServer() {
     recordAudit(db, req, {
       tenantId: member.tenantId,
       tenantName: tenant?.name || member.tenantId,
-      action: 'Staff Updated',
-      detail: `Updated access control for ${member.name} (${member.role}, ${member.active ? 'active' : 'disabled'}).`,
+      action: auth.role === 'super_admin' ? 'Platform Owner Staff Updated' : 'Staff Updated',
+      detail: `Updated access control for ${member.name} (${member.role}, ${member.active ? 'active' : 'disabled'}).${auth.role === 'super_admin' ? ' Reason: ' + body.reason!.trim() + '.' : ''}`,
     });
 
     saveDb(db);
@@ -3972,6 +4029,11 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, member.tenantId, res)) return;
+    const body = req.body as { reason?: string };
+    if (auth.role === 'super_admin' && (typeof body.reason !== 'string' || body.reason.trim().length < 10 || body.reason.trim().length > 500)) {
+      res.status(400).json({ error: 'A reason of 10–500 characters is required for Platform Owner staff changes.' });
+      return;
+    }
     if (member.id === auth.id) {
       res.status(409).json({ error: 'You cannot deactivate your own account.' });
       return;
@@ -3995,8 +4057,8 @@ export async function startServer() {
       recordAudit(db, req, {
         tenantId: member.tenantId,
         tenantName: tenant?.name || member.tenantId,
-        action: 'Staff Deactivated',
-        detail: `Deactivated ${member.name} (${member.role}); staff history and linked records were retained.`,
+        action: auth.role === 'super_admin' ? 'Platform Owner Staff Deactivated' : 'Staff Deactivated',
+        detail: `Deactivated ${member.name} (${member.role}); staff history and linked records were retained.${auth.role === 'super_admin' ? ' Reason: ' + body.reason!.trim() + '.' : ''}`,
       });
       saveDb(db);
     }

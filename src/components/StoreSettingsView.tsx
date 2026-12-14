@@ -252,9 +252,14 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                     throw new Error('Unsupported or invalid full backup file.');
                   }
 
-                  if (!window.confirm(
-                    'Restore this backup? Current business data will be replaced. A safety backup will be created first.'
-                  )) return;
+                  const reason = window.prompt('Reason for full application restore (10–500 characters):')?.trim() || '';
+                  if (reason.length < 10 || reason.length > 500) {
+                    throw new Error('Restore cancelled. A reason of 10–500 characters is required.');
+                  }
+                  const confirmationText = window.prompt('Type exactly RESTORE FULL APPLICATION BACKUP to confirm:') || '';
+                  if (confirmationText !== 'RESTORE FULL APPLICATION BACKUP') {
+                    throw new Error('Restore cancelled. Confirmation text did not match.');
+                  }
 
                   const res = await fetch('/api/backup/restore', {
                     method: 'POST',
@@ -262,7 +267,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                       Authorization: `Bearer ${authToken}`,
                       'Content-Type': 'application/json',
                     },
-                    body: JSON.stringify(parsed),
+                    body: JSON.stringify({ ...parsed, reason, confirmationText }),
                   });
                   const result = await res.json().catch(() => ({}));
                   if (!res.ok) throw new Error(result.error || 'Restore failed.');

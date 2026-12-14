@@ -836,10 +836,12 @@ export default function App() {
     role: Exclude<OperatorRole, 'super_admin'>;
     password: string;
   }) => {
+    const reason = authUser?.role === 'super_admin' ? window.prompt('Reason for this cross-tenant staff change (10–500 characters):')?.trim() || '' : '';
+    if (authUser?.role === 'super_admin' && (reason.length < 10 || reason.length > 500)) throw new Error('Staff change cancelled. A reason of 10–500 characters is required.');
     const res = await fetch('/api/staff', {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, ...(authUser?.role === 'super_admin' ? { reason } : {}) }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to add staff.');
@@ -855,10 +857,12 @@ export default function App() {
       permissions?: Partial<StaffPermissions>;
     }
   ) => {
+    const reason = authUser?.role === 'super_admin' ? window.prompt('Reason for this cross-tenant staff change (10–500 characters):')?.trim() || '' : '';
+    if (authUser?.role === 'super_admin' && (reason.length < 10 || reason.length > 500)) throw new Error('Staff change cancelled. A reason of 10–500 characters is required.');
     const res = await fetch(`/api/staff/${staffId}`, {
       method: 'PATCH',
       headers: authHeaders(),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, ...(authUser?.role === 'super_admin' ? { reason } : {}) }),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || 'Failed to update staff member.');
@@ -866,9 +870,12 @@ export default function App() {
   };
 
   const handleDeleteStaff = async (staffId: string) => {
+    const reason = authUser?.role === 'super_admin' ? window.prompt('Reason for deactivating this cross-tenant staff account (10–500 characters):')?.trim() || '' : '';
+    if (authUser?.role === 'super_admin' && (reason.length < 10 || reason.length > 500)) throw new Error('Staff deactivation cancelled. A reason of 10–500 characters is required.');
     const res = await fetch(`/api/staff/${staffId}`, {
       method: 'DELETE',
-      headers: authHeaders(),
+      headers: { ...authHeaders(), 'content-type': 'application/json' },
+      body: JSON.stringify(authUser?.role === 'super_admin' ? { reason } : {}),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || 'Failed to remove staff member.');
