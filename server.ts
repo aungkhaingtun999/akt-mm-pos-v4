@@ -2065,6 +2065,28 @@ export async function startServer() {
       modifiers?: ProductModifierGroup[];
     };
 
+    const requestId = body.checkoutRequestId?.trim();
+    if (!requestId || !/^[0-9a-f-]{36}$/i.test(requestId)) {
+      res.status(400).json({ error: 'A valid checkoutRequestId is required.' });
+      return;
+    }
+    const requestFingerprint = JSON.stringify({
+      tenantId: body.tenantId, customerId: body.customerId, customerName: body.customerName,
+      customerPhone: body.customerPhone, tableId: body.tableId, serviceType: body.serviceType,
+      paymentMethod: body.paymentMethod, cashTenderedMmk: body.cashTenderedMmk,
+      splitCashMmk: body.splitCashMmk, splitDigitalMmk: body.splitDigitalMmk,
+      upfrontPaidMmk: body.upfrontPaidMmk, discountMmk: body.discountMmk, items: body.items,
+    });
+    const previousOrder = db.orders.find((order) => order.tenantId === body.tenantId && order.checkoutRequestId === requestId);
+    if (previousOrder) {
+      if (previousOrder.checkoutRequestFingerprint !== requestFingerprint) {
+        res.status(409).json({ error: 'Checkout request ID was already used with different order details. Start a new checkout attempt.' });
+        return;
+      }
+      res.status(200).json({ order: previousOrder, idempotentReplay: true });
+      return;
+    }
+
     const tenant = db.tenants.find((t) => t.id === body.tenantId);
     if (!tenant) {
       res.status(404).json({ error: 'Store tenant not found.' });
@@ -2694,6 +2716,7 @@ export async function startServer() {
     if (!auth) return;
     const body = req.body as {
       tenantId?: string;
+      checkoutRequestId?: string;
       customerId?: string;
       customerName?: string;
       customerPhone?: string;
@@ -2922,6 +2945,8 @@ export async function startServer() {
 
     const newOrder: Order = {
       id: orderId,
+      checkoutRequestId: requestId,
+      checkoutRequestFingerprint: requestFingerprint,
       displayId,
       tenantId: tenant.id,
       salesChannelId: tenant.salesChannelId,
