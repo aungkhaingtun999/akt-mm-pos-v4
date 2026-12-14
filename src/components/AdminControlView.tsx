@@ -121,6 +121,11 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
   const [copiedNewPass, setCopiedNewPass] = useState(false);
   const [staffError, setStaffError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [staffDrafts, setStaffDrafts] = useState<Record<string, {
+    role?: Exclude<OperatorRole, 'super_admin'>;
+    active?: boolean;
+    permissions?: Partial<StaffPermissions>;
+  }>>({});
 
   // Reset password modal for existing staff
   const [passwordTarget, setPasswordTarget] = useState<StaffMember | null>(null);
@@ -142,6 +147,69 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
   const isSuperAdmin = operatorRole === 'super_admin';
   const canManageStaff = isSuperAdmin || operatorRole === 'store_owner';
   const plan = PLAN_CATALOG[activeTenant.planTier];
+
+  const defaultPermissionsForRole = (role: Exclude<OperatorRole, 'super_admin'>): StaffPermissions => {
+    if (role === 'store_owner') return {
+      viewCostPrice: true, applyDiscount: true, processRefund: true, manageCatalog: true,
+      requestCatalogChanges: false, approveCatalogChanges: true, closeShift: true, editSettings: true,
+    };
+    if (role === 'manager') return {
+      viewCostPrice: true, applyDiscount: true, processRefund: true, manageCatalog: true,
+      requestCatalogChanges: true, approveCatalogChanges: false, closeShift: true, editSettings: false,
+    };
+    return {
+      viewCostPrice: false, applyDiscount: false, processRefund: false, manageCatalog: false,
+      requestCatalogChanges: false, approveCatalogChanges: false, closeShift: true, editSettings: false,
+    };
+  };
+
+  const stageStaffChange = (
+    member: StaffMember,
+    change: { role?: Exclude<OperatorRole, 'super_admin'>; active?: boolean; permissions?: Partial<StaffPermissions> },
+  ) => {
+    setStaffDrafts((previous) => {
+      const existing = previous[member.id] || {};
+      const nextRole = change.role ?? existing.role ?? member.role;
+      const roleChanged = change.role !== undefined && change.role !== member.role;
+      const basePermissions = roleChanged
+        ? defaultPermissionsForRole(nextRole)
+        : { ...member.permissions, ...(existing.permissions || {}) };
+      const permissions = change.permissions
+        ? { ...basePermissions, ...change.permissions }
+        : (roleChanged ? basePermissions : existing.permissions);
+      const next = { ...existing, ...change, ...(permissions ? { permissions } : {}) };
+      if (next.role === member.role) delete next.role;
+      if (next.active === member.active) delete next.active;
+      if (permissions && Object.keys(permissions).every((key) =>
+        permissions[key as keyof StaffPermissions] === member.permissions[key as keyof StaffPermissions]
+      )) delete next.permissions;
+      if (Object.keys(next).length === 0) {
+        const copy = { ...previous };
+        delete copy[member.id];
+        return copy;
+      }
+      return { ...previous, [member.id]: next };
+    });
+  };
+
+  const saveStaffChanges = async (member: StaffMember) => {
+    const draft = staffDrafts[member.id];
+    if (!draft) return;
+    setStaffError(null);
+    setSaving(true);
+    try {
+      await onUpdateStaff(member.id, draft);
+      setStaffDrafts((previous) => {
+        const copy = { ...previous };
+        delete copy[member.id];
+        return copy;
+      });
+    } catch (err) {
+      setStaffError(err instanceof Error ? err.message : 'Unable to save staff changes.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const visibleLogs = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -296,8 +364,14 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {staff.map((member) => (
-                  <tr key={member.id} className="hover:bg-slate-50/70">
+                {staff.map((member) => {
+                  const draft = staffDrafts[member.id] || {};
+                  const displayedRole = draft.role ?? member.role;
+                  const displayedActive = draft.active ?? member.active;
+                  const displayedPermissions = { ...member.permissions, ...(draft.permissions || {}) };
+                  const hasPendingChanges = Object.keys(draft).length > 0;
+                  return (
+                  <tr key={member.id} className={hasPendingChanges ? 'bg-amber-50/60' : 'hover:bg-slate-50/70'}>
                     <td className="px-4 py-3">
                       <div className="font-semibold text-slate-900">{member.name}</div>
                       <div className="text-[11px] text-slate-500">{member.email}</div>
@@ -305,12 +379,10 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                     <td className="px-4 py-3">
                       <select
                         disabled={!canManageStaff}
-                        value={member.role}
-                        onChange={(e) =>
-                          onUpdateStaff(member.id, {
-                            role: e.target.value as Exclude<OperatorRole, 'super_admin'>,
-                          })
-                        }
+                        value={displayedRole}
+                        onChange={(e) => stageStaffChange(member, {
+                          role: e.target.value as Exclude<OperatorRole, 'super_admin'>,
+                        })}
                         className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 disabled:bg-slate-50"
                       >
                         <option value="store_owner">Store Owner</option>
@@ -349,17 +421,15 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-1.5">
                         {PERMISSION_LABELS.map((perm) => {
-                          const enabled = member.permissions[perm.key];
+                          const enabled = displayedPermissions[perm.key];
                           return (
                             <button
                               key={perm.key}
                               type="button"
                               disabled={!canManageStaff}
-                              onClick={() =>
-                                onUpdateStaff(member.id, {
-                                  permissions: { [perm.key]: !enabled },
-                                })
-                              }
+                              onClick={() => stageStaffChange(member, {
+                                permissions: { [perm.key]: !enabled },
+                              })}
                               className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                                 enabled
                                   ? 'border-blue-200 bg-blue-50 text-blue-900'
@@ -376,28 +446,55 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                       <button
                         type="button"
                         disabled={!canManageStaff}
-                        onClick={() => onUpdateStaff(member.id, { active: !member.active })}
+                        onClick={() => stageStaffChange(member, { active: !displayedActive })}
                         className={`text-xs font-semibold ${
-                          member.active ? 'text-emerald-700' : 'text-red-600'
+                          displayedActive ? 'text-emerald-700' : 'text-red-600'
                         } disabled:cursor-not-allowed`}
                       >
-                        {member.active ? 'Active' : 'Disabled'}
+                        {displayedActive ? 'Active' : 'Disabled'}
                       </button>
                     </td>
                     {canManageStaff && (
                       <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onDeleteStaff(member.id)}
-                          className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                          aria-label={`Remove ${member.name}`}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="flex items-center justify-end gap-2">
+                          {hasPendingChanges && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setStaffDrafts((previous) => {
+                                  const copy = { ...previous };
+                                  delete copy[member.id];
+                                  return copy;
+                                })}
+                                className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => void saveStaffChanges(member)}
+                                className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                              >
+                                <Check className="h-3 w-3" />
+                                Save Changes
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onDeleteStaff(member.id)}
+                            className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                            aria-label={`Remove ${member.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </td>
                     )}
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
