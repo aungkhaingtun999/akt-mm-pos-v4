@@ -115,7 +115,10 @@ function ensureTenantLocations(db: PosDatabase): boolean {
   for (const tenant of db.tenants) {
     if (db.locations.some((location) => location.tenantId === tenant.id && location.isActive)) continue;
     const id = tenant.stockLocationId || `sloc_${tenant.id.slice(-8).toUpperCase()}`;
-    if (!db.locations.some((location) => location.id === id)) {
+    const main = db.locations.find((location) => location.id === id && location.tenantId === tenant.id);
+    if (main) {
+      if (!main.isActive) { main.isActive = true; changed = true; }
+    } else {
       db.locations.push({
         id, tenantId: tenant.id, name: 'Main Branch', code: 'MAIN',
         isActive: true, createdAt: tenant.createdAt || new Date(0).toISOString(),
