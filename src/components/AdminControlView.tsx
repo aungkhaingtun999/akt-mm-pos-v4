@@ -486,14 +486,24 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                               </button>
                             </>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => onDeleteStaff(member.id)}
-                            className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                            aria-label={`Remove ${member.name}`}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          {member.active && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const confirmed = window.confirm(
+                                  `Deactivate ${member.name}? They will lose login access, but their sales, approvals, and audit history will be retained. You can reactivate this account later.`
+                                );
+                                if (confirmed) void onDeleteStaff(member.id).catch((err) => {
+                                  setStaffError(err instanceof Error ? err.message : 'Unable to deactivate staff member.');
+                                });
+                              }}
+                              className="rounded-md p-1.5 text-slate-400 hover:bg-amber-50 hover:text-amber-700"
+                              aria-label={`Deactivate ${member.name}`}
+                              title="Deactivate account (history retained)"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     )}
