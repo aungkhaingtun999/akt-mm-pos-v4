@@ -741,6 +741,13 @@ export default function App() {
     await fetchBootstrap();
   };
 
+  const handleDeactivatePlan = async (tier: string, reason: string, confirmationText: string) => {
+    const res = await fetch(`/api/plans/${encodeURIComponent(tier)}/deactivate`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ reason, confirmationText }) });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Unable to deactivate subscription plan.');
+    await fetchBootstrap();
+  };
+
   const handleCreateTenant = async (payload: {
     name: string;
     city: string;
@@ -1491,6 +1498,7 @@ export default function App() {
                 plans={data.planDefinitions?.length ? data.planDefinitions : Object.values(PLAN_CATALOG)}
                 onCreatePlan={handleCreatePlan}
                 onUpdatePlan={handleUpdatePlan}
+                onDeactivatePlan={handleDeactivatePlan}
                 activeTenantId={activeTenant.id}
                 onSelectTenant={(id) => {
                   setActiveTenantId(id);
