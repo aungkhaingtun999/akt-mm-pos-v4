@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import type { PosDatabase } from '../src/types/pos';
 
 export type LegacyStockIssueCode =
-  | 'SOURCE_COLLECTION_INVALID'\n  | 'INVALID_PRODUCT_ID'
+  | 'SOURCE_COLLECTION_INVALID'
+  | 'INVALID_PRODUCT_ID'
   | 'INVALID_VARIANT_ID'
   | 'DUPLICATE_TENANT_ID'
   | 'DUPLICATE_LOCATION_ID'
@@ -77,7 +78,11 @@ export function buildLegacyStockPreflightReport(db: PosDatabase): LegacyStockPre
   const issues: LegacyStockIssue[] = [];
   const tenants = Array.isArray(db?.tenants) ? db.tenants : [];
   const locations = Array.isArray(db?.locations) ? db.locations : [];
-  const products = Array.isArray(db?.products) ? db.products : [];\n\n  if (!Array.isArray(db?.tenants)) issues.push({ code: 'SOURCE_COLLECTION_INVALID', severity: 'BLOCKER', message: 'Source tenants collection is missing or invalid.' });\n  if (!Array.isArray(db?.products)) issues.push({ code: 'SOURCE_COLLECTION_INVALID', severity: 'BLOCKER', message: 'Source products collection is missing or invalid.' });\n  if (!Array.isArray(db?.locations)) issues.push({ code: 'SOURCE_COLLECTION_INVALID', severity: 'BLOCKER', message: 'Source locations collection is missing or invalid; branch mapping cannot be verified.' });
+  const products = Array.isArray(db?.products) ? db.products : [];
+
+  if (!Array.isArray(db?.tenants)) issues.push({ code: 'SOURCE_COLLECTION_INVALID', severity: 'BLOCKER', message: 'Source tenants collection is missing or invalid.' });
+  if (!Array.isArray(db?.products)) issues.push({ code: 'SOURCE_COLLECTION_INVALID', severity: 'BLOCKER', message: 'Source products collection is missing or invalid.' });
+  if (!Array.isArray(db?.locations)) issues.push({ code: 'SOURCE_COLLECTION_INVALID', severity: 'BLOCKER', message: 'Source locations collection is missing or invalid; branch mapping cannot be verified.' });
 
   const tenantCounts = new Map<string, number>();
   for (const tenant of tenants) {
@@ -179,7 +184,8 @@ export function buildLegacyStockPreflightReport(db: PosDatabase): LegacyStockPre
       sourceVariantCount += 1;
       const variantId = validId(variant?.id) ? variant.id : '(invalid-variant-id)';
       const key = JSON.stringify([tenantId, productId, variantId]);
-      if (seenVariantKeys.has(key)) {
+      const duplicateVariant = seenVariantKeys.has(key);
+      if (duplicateVariant) {
         issues.push({
           code: 'DUPLICATE_VARIANT_ID', severity: 'BLOCKER', tenantId, productId, variantId,
           message: 'Variant key is duplicated within the tenant/product scope.',
@@ -197,7 +203,7 @@ export function buildLegacyStockPreflightReport(db: PosDatabase): LegacyStockPre
       }
 
       const identityValid = validId(product?.id) && productCounts.get(product.id) === 1
-        && validId(variant?.id) && tenantExists && !seenVariantKeys.has('__never__');
+        && validId(variant?.id) && tenantExists && !duplicateVariant;
       const rowLocationId = identityValid ? locationId : null;
       rows.push({
         tenantId,
