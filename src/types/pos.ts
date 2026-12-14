@@ -43,6 +43,8 @@ export interface Tenant {
   ownerEmail: string;
   businessMode: BusinessMode;
   planTier: PlanTier;
+  /** Sanitized bootstrap-only definition for this tenant's assigned plan. */
+  assignedPlan?: PlanDefinition;
   status: TenantStatus;
   expiresAt: string;
   monthlyFeeMmk: number;
