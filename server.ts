@@ -2066,27 +2066,6 @@ export async function startServer() {
       modifiers?: ProductModifierGroup[];
     };
 
-    const requestId = body.checkoutRequestId?.trim();
-    if (!requestId || !/^[0-9a-f-]{36}$/i.test(requestId)) {
-      res.status(400).json({ error: 'A valid checkoutRequestId is required.' });
-      return;
-    }
-    const requestFingerprint = JSON.stringify({
-      tenantId: body.tenantId, customerId: body.customerId, customerName: body.customerName,
-      customerPhone: body.customerPhone, tableId: body.tableId, serviceType: body.serviceType,
-      paymentMethod: body.paymentMethod, cashTenderedMmk: body.cashTenderedMmk,
-      splitCashMmk: body.splitCashMmk, splitDigitalMmk: body.splitDigitalMmk,
-      upfrontPaidMmk: body.upfrontPaidMmk, discountMmk: body.discountMmk, items: body.items,
-    });
-    const replay = resolveCheckoutReplay(db.orders, body.tenantId || '', requestId, requestFingerprint);
-    if (replay.kind === 'conflict') {
-      res.status(409).json({ error: 'Checkout request ID was already used with different order details. Start a new checkout attempt.' });
-      return;
-    }
-    if (replay.kind === 'replay') {
-      res.status(200).json({ order: replay.order, idempotentReplay: true });
-      return;
-    }
 
     const tenant = db.tenants.find((t) => t.id === body.tenantId);
     if (!tenant) {
@@ -2737,6 +2716,29 @@ export async function startServer() {
         note?: string;
       }>;
     };
+
+    const requestId = body.checkoutRequestId?.trim();
+    if (!requestId || !/^[0-9a-f-]{36}$/i.test(requestId)) {
+      res.status(400).json({ error: 'A valid checkoutRequestId is required.' });
+      return;
+    }
+    const requestFingerprint = JSON.stringify({
+      tenantId: body.tenantId, customerId: body.customerId, customerName: body.customerName,
+      customerPhone: body.customerPhone, tableId: body.tableId, serviceType: body.serviceType,
+      paymentMethod: body.paymentMethod, cashTenderedMmk: body.cashTenderedMmk,
+      splitCashMmk: body.splitCashMmk, splitDigitalMmk: body.splitDigitalMmk,
+      upfrontPaidMmk: body.upfrontPaidMmk, discountMmk: body.discountMmk, items: body.items,
+    });
+    const replay = resolveCheckoutReplay(db.orders, body.tenantId || '', requestId, requestFingerprint);
+    if (replay.kind === 'conflict') {
+      res.status(409).json({ error: 'Checkout request ID was already used with different order details. Start a new checkout attempt.' });
+      return;
+    }
+    if (replay.kind === 'replay') {
+      res.status(200).json({ order: replay.order, idempotentReplay: true });
+      return;
+    }
+
 
     const tenant = db.tenants.find((t) => t.id === body.tenantId);
     if (!tenant) {
