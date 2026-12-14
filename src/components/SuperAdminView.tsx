@@ -356,7 +356,20 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                           disabled={pending?.kind === 'delete'}
                           onClick={() => setEditingTenant({
                             ...t,
-                            ...(pendingPayload || {}),
+                            ...(pendingPayload ? {
+                              name: pendingPayload.name ?? t.name,
+                              city: pendingPayload.city ?? t.city,
+                              ownerName: pendingPayload.ownerName ?? t.ownerName,
+                              ownerEmail: pendingPayload.ownerEmail ?? t.ownerEmail,
+                              businessMode: pendingPayload.businessMode ?? t.businessMode,
+                              planTier: pendingPayload.planTier ?? t.planTier,
+                              status: pendingPayload.status ?? t.status,
+                              monthlyFeeMmk: pendingPayload.monthlyFeeMmk ?? (pendingPayload.planTier ? PLAN_CATALOG[pendingPayload.planTier].monthlyFeeMmk : t.monthlyFeeMmk),
+                              expiresAt: pendingPayload.expiresAt ?? t.expiresAt,
+                              customMaxProducts: pendingPayload.customMaxProducts === null ? undefined : pendingPayload.customMaxProducts ?? t.customMaxProducts,
+                              customMaxStaff: pendingPayload.customMaxStaff === null ? undefined : pendingPayload.customMaxStaff ?? t.customMaxStaff,
+                              featureFlags: pendingPayload.featureFlags ? { ...(t.featureFlags || {}), ...pendingPayload.featureFlags } : t.featureFlags,
+                            } : {}),
                           })}
                           className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap disabled:opacity-50"
                         >
