@@ -362,10 +362,11 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       setFeedback({ type: 'success', message: `Order ${order.displayId} completed.` });
       onShowReceipt(order);
     } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Unable to complete order.',
-      });
+      const message = err instanceof Error ? err.message : 'Unable to complete order.';
+      if (message.includes('already used with different order details')) {
+        setCheckoutRequestId(crypto.randomUUID());
+      }
+      setFeedback({ type: 'error', message });
     } finally {
       setSubmitting(false);
     }
