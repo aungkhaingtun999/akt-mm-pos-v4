@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { PosDatabase } from '../src/types/pos';
 
 export type LegacyStockIssueCode =
-  | 'INVALID_PRODUCT_ID'
+  | 'SOURCE_COLLECTION_INVALID'\n  | 'INVALID_PRODUCT_ID'
   | 'INVALID_VARIANT_ID'
   | 'DUPLICATE_TENANT_ID'
   | 'DUPLICATE_LOCATION_ID'
@@ -77,7 +77,7 @@ export function buildLegacyStockPreflightReport(db: PosDatabase): LegacyStockPre
   const issues: LegacyStockIssue[] = [];
   const tenants = Array.isArray(db?.tenants) ? db.tenants : [];
   const locations = Array.isArray(db?.locations) ? db.locations : [];
-  const products = Array.isArray(db?.products) ? db.products : [];
+  const products = Array.isArray(db?.products) ? db.products : [];\n\n  if (!Array.isArray(db?.tenants)) issues.push({ code: 'SOURCE_COLLECTION_INVALID', severity: 'BLOCKER', message: 'Source tenants collection is missing or invalid.' });\n  if (!Array.isArray(db?.products)) issues.push({ code: 'SOURCE_COLLECTION_INVALID', severity: 'BLOCKER', message: 'Source products collection is missing or invalid.' });\n  if (!Array.isArray(db?.locations)) issues.push({ code: 'SOURCE_COLLECTION_INVALID', severity: 'BLOCKER', message: 'Source locations collection is missing or invalid; branch mapping cannot be verified.' });
 
   const tenantCounts = new Map<string, number>();
   for (const tenant of tenants) {
