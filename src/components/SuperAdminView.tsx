@@ -368,7 +368,13 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                               expiresAt: pendingPayload.expiresAt ?? t.expiresAt,
                               customMaxProducts: pendingPayload.customMaxProducts === null ? undefined : pendingPayload.customMaxProducts ?? t.customMaxProducts,
                               customMaxStaff: pendingPayload.customMaxStaff === null ? undefined : pendingPayload.customMaxStaff ?? t.customMaxStaff,
-                              featureFlags: pendingPayload.featureFlags ? { ...(t.featureFlags || {}), ...pendingPayload.featureFlags } : t.featureFlags,
+                              featureFlags: pendingPayload.featureFlags ? {
+                                ...(t.featureFlags || {
+                                  retailMode: true, restaurantMode: true, fashionMode: true,
+                                  receiptPrinting: true, staffRbac: true,
+                                }),
+                                ...pendingPayload.featureFlags,
+                              } : t.featureFlags,
                             } : {}),
                           })}
                           className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap disabled:opacity-50"
