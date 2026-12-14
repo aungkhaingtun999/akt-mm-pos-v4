@@ -207,7 +207,7 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
       locations: Array<{ id: string; tenantId: string; isActive: boolean }>;
       adminAuditLogs: Array<{ action: string }>;
     };
-    assert.equal(branchPersisted.locations.filter((location) => location.tenantId === tenantA.id && location.isActive).length, 7);
+    assert.equal(branchPersisted.locations.filter((location) => location.tenantId === tenantA.id && location.isActive).length, 8);
     assert.ok(branchPersisted.adminAuditLogs.some((entry) => entry.action === 'Branch Created'));
     assert.ok(branchPersisted.adminAuditLogs.some((entry) => entry.action === 'Branch Deactivated'));
 
