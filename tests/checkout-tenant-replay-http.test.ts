@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
+import { createServer as createNetServer } from 'node:net';
 import test from 'node:test';
 
 test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreign replay', async () => {
@@ -14,12 +15,19 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     nodeEnv: process.env.NODE_ENV,
   };
   const dataDir = await mkdtemp(path.join(tmpdir(), 'akt-mm-checkout-http-'));
+  const portProbe = createNetServer();
+  portProbe.listen(0, '127.0.0.1');
+  await once(portProbe, 'listening');
+  const probeAddress = portProbe.address();
+  assert.ok(probeAddress && typeof probeAddress !== 'string');
+  const testPort = probeAddress.port;
+  await new Promise<void>((resolve, reject) => portProbe.close((error) => error ? reject(error) : resolve()));
   let server: Awaited<ReturnType<typeof import('../server.ts').startServer>> | undefined;
 
   try {
     process.env.AKT_MM_POS_TEST_MODE = '1';
     process.env.AKT_MM_POS_DATA_DIR = dataDir;
-    process.env.AKT_MM_POS_PORT = '0';
+    process.env.AKT_MM_POS_PORT = String(testPort);
     process.env.SESSION_SECRET = 'isolated-http-test-session-secret-not-for-production';
     process.env.NODE_ENV = 'production';
 
