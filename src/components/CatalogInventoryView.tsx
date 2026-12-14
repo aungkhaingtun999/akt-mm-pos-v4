@@ -236,7 +236,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
     return { totalIn, totalSold, totalReturned, totalDamageAdj };
   }, [variantLedgerRows]);
 
-  const plan = PLAN_CATALOG[tenant.planTier];
+  const plan = tenant.assignedPlan || PLAN_CATALOG[tenant.planTier];
   const maxProducts = tenant.customMaxProducts || plan.maxProducts;
   const usagePct = Math.min(100, Math.round((products.length / maxProducts) * 100));
 

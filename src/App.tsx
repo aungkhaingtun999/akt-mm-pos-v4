@@ -41,6 +41,7 @@ import type {
   InventoryApprovalAction,
   InventoryApprovalRequest,
 } from './types/pos';
+import { PLAN_CATALOG } from './types/pos';
 import { COPY } from './lib/i18n';
 import { PosTerminal } from './components/PosTerminal';
 import { OrdersKitchenView } from './components/OrdersKitchenView';
@@ -725,6 +726,28 @@ export default function App() {
     await fetchBootstrap();
   };
 
+
+  const handleCreatePlan = async (payload: import('./types/pos').PlanDefinition, reason: string, confirmationText: string) => {
+    const res = await fetch('/api/plans', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ ...payload, reason, confirmationText }) });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Unable to create subscription plan.');
+    await fetchBootstrap();
+  };
+
+  const handleUpdatePlan = async (tier: string, payload: Partial<import('./types/pos').PlanDefinition>, reason: string, confirmationText: string) => {
+    const res = await fetch(`/api/plans/${encodeURIComponent(tier)}`, { method: 'PATCH', headers: authHeaders(), body: JSON.stringify({ ...payload, reason, confirmationText }) });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Unable to update subscription plan.');
+    await fetchBootstrap();
+  };
+
+  const handleDeactivatePlan = async (tier: string, reason: string, confirmationText: string) => {
+    const res = await fetch(`/api/plans/${encodeURIComponent(tier)}/deactivate`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ reason, confirmationText }) });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Unable to deactivate subscription plan.');
+    await fetchBootstrap();
+  };
+
   const handleCreateTenant = async (payload: {
     name: string;
     city: string;
@@ -1008,6 +1031,7 @@ export default function App() {
     return (
       <RentalAdminApp
         tenants={data.tenants}
+        plans={data.planDefinitions?.length ? data.planDefinitions : Object.values(PLAN_CATALOG)}
         products={data.products}
         orders={data.orders}
         staff={data.staff}
@@ -1472,6 +1496,10 @@ export default function App() {
             {activeSection === 'superadmin' && operatorRole === 'super_admin' && (
               <SuperAdminView
                 tenants={data.tenants}
+                plans={data.planDefinitions?.length ? data.planDefinitions : Object.values(PLAN_CATALOG)}
+                onCreatePlan={handleCreatePlan}
+                onUpdatePlan={handleUpdatePlan}
+                onDeactivatePlan={handleDeactivatePlan}
                 activeTenantId={activeTenant.id}
                 onSelectTenant={(id) => {
                   setActiveTenantId(id);

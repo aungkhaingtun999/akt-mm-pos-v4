@@ -26,6 +26,7 @@ import {
 import type {
   AdminAuditLog,
   BusinessMode,
+  PlanDefinition,
   Order,
   PlanTier,
   PlatformConfig,
@@ -43,6 +44,7 @@ import { TenantChangeConfirmDialog } from './TenantChangeConfirmDialog';
 
 interface RentalAdminAppProps {
   tenants: Tenant[];
+  plans: PlanDefinition[];
   products: Product[];
   orders: Order[];
   staff: StaffMember[];
@@ -94,6 +96,7 @@ const DEFAULT_FLAGS: TenantFeatureFlags = {
 
 export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
   tenants,
+  plans,
   products,
   orders,
   staff,
@@ -125,6 +128,8 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
   const [newTenantError, setNewTenantError] = useState<string | null>(null);
   const [tMode, setTMode] = useState<BusinessMode>('retail');
   const [tPlan, setTPlan] = useState<PlanTier>('pro');
+  const activePlans = plans.filter((plan) => plan.isActive !== false);
+  const createPlanTier = activePlans.some((plan) => plan.tier === tPlan) ? tPlan : (activePlans[0]?.tier || '');
   const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
 
   // Record Payment Modal
@@ -422,7 +427,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {filteredTenants.map((t) => {
                     const days = daysUntil(t.expiresAt);
-                    const plan = PLAN_CATALOG[t.planTier];
+                    const plan = t.assignedPlan || PLAN_CATALOG[t.planTier];
                     const prodCount = products.filter((p) => p.tenantId === t.id).length;
                     const staffCount = staff.filter((s) => s.tenantId === t.id).length;
                     const orderCount = orders.filter((o) => o.tenantId === t.id).length;
@@ -445,9 +450,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                             onChange={(e) => stageTenantUpdate(t, { planTier: e.target.value as PlanTier })}
                             className="mt-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700"
                           >
-                            <option value="starter">Starter</option>
-                            <option value="pro">Pro</option>
-                            <option value="enterprise">Enterprise</option>
+                            {plans.filter((plan) => plan.isActive !== false || plan.tier === t.planTier).map((plan) => <option key={plan.tier} value={plan.tier}>{plan.name}{plan.isActive === false ? ' (Deactivated — existing tenant)' : ''}</option>)}
                           </select>
                         </td>
                         <td className="px-4 py-3 font-mono text-[11px] tabular-nums text-slate-600">
@@ -806,7 +809,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
                   <div>
                     <label className="mb-1 block font-medium text-slate-700">
-                      Max Products (Plan default: {PLAN_CATALOG[selectedModuleTenant.planTier].maxProducts})
+                      Max Products (Plan default: {(selectedModuleTenant.assignedPlan || PLAN_CATALOG[selectedModuleTenant.planTier]).maxProducts})
                     </label>
                     <input
                       type="number"
@@ -819,7 +822,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                   </div>
                   <div>
                     <label className="mb-1 block font-medium text-slate-700">
-                      Max Staff (Plan default: {PLAN_CATALOG[selectedModuleTenant.planTier].maxStaff})
+                      Max Staff (Plan default: {(selectedModuleTenant.assignedPlan || PLAN_CATALOG[selectedModuleTenant.planTier]).maxStaff})
                     </label>
                     <input
                       type="number"
@@ -1038,7 +1041,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                     ownerEmail: tEmail,
                     ownerPassword: tPassword.trim() || undefined,
                     businessMode: tMode,
-                    planTier: tPlan,
+                    planTier: createPlanTier,
                   });
                   setTName('');
                   setTOwner('');
@@ -1183,13 +1186,11 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">Plan Tier</label>
                   <select
-                    value={tPlan}
+                    value={createPlanTier}
                     onChange={(e) => setTPlan(e.target.value as PlanTier)}
                     className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
                   >
-                    <option value="starter">Starter (35,000 Ks)</option>
-                    <option value="pro">Pro (75,000 Ks)</option>
-                    <option value="enterprise">Enterprise (150,000 Ks)</option>
+                    {activePlans.map((plan) => <option key={plan.tier} value={plan.tier}>{plan.name} ({formatMmk(plan.monthlyFeeMmk)})</option>)}
                   </select>
                 </div>
               </div>
@@ -1533,7 +1534,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
         const action = tenantConfirm.kind === 'delete' ? 'DELETE' as const : 'SAVE' as const;
         const summary = tenantConfirm.kind === 'delete'
           ? ['Permanently remove this shop and all records linked to this tenant.']
-          : describeTenantChanges(tenant, tenantConfirm.payload);
+          : describeTenantChanges(tenant, tenantConfirm.payload, plans);
         return (
           <TenantChangeConfirmDialog
             key={`${tenant.id}-${tenantConfirm.kind}`}

@@ -1,6 +1,6 @@
 export type BusinessMode = 'retail' | 'restaurant' | 'fashion';
 
-export type PlanTier = 'starter' | 'pro' | 'enterprise';
+export type PlanTier = string;
 
 export type TenantStatus = 'active' | 'trial' | 'suspended';
 
@@ -23,6 +23,8 @@ export interface PlanDefinition {
   maxStaff: number;
   maxLocations: number;
   offlineSync: boolean;
+  /** Missing means active for backward compatibility with existing plans. */
+  isActive?: boolean;
 }
 
 export interface TenantFeatureFlags {
@@ -41,6 +43,8 @@ export interface Tenant {
   ownerEmail: string;
   businessMode: BusinessMode;
   planTier: PlanTier;
+  /** Sanitized bootstrap-only definition for this tenant's assigned plan. */
+  assignedPlan?: PlanDefinition;
   status: TenantStatus;
   expiresAt: string;
   monthlyFeeMmk: number;
@@ -421,6 +425,7 @@ export interface InventoryApprovalRequest {
 
 export interface PosDatabase {
   tenants: Tenant[];
+  planDefinitions?: PlanDefinition[];
   products: Product[];
   orders: Order[];
   tables: RestaurantTable[];

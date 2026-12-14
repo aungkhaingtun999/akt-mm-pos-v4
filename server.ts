@@ -45,6 +45,7 @@ import type {
   OrderStatus,
   PaymentMethod,
   PlanTier,
+  PlanDefinition,
   PlatformConfig,
   PosDatabase,
   Product,
@@ -97,6 +98,16 @@ const APP_SETTINGS_FILE = path.join(DATA_DIR, 'app-settings.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const AUTO_BACKUP_RETENTION = 30;
+
+function getPlanCatalog(db: PosDatabase): Record<string, PlanDefinition> {
+  // Keep built-in tiers available for legacy/partial catalogs while allowing persisted definitions to override them.
+  const definitions = [...Object.values(PLAN_CATALOG), ...(Array.isArray(db.planDefinitions) ? db.planDefinitions : [])];
+  return Object.fromEntries(definitions.map((plan) => [plan.tier, plan]));
+}
+
+function isPlanActive(plan: PlanDefinition | undefined): boolean {
+  return Boolean(plan) && plan!.isActive !== false;
+}
 const SUPABASE_URL = process.env.SUPABASE_URL?.trim() || '';
 const SUPABASE_SERVER_KEY =
   process.env.SUPABASE_SECRET_KEY?.trim() ||
@@ -298,6 +309,7 @@ function ensureDb(): PosDatabase {
 
     const db: PosDatabase = {
       tenants: parsed.tenants || seed.tenants,
+      planDefinitions: Array.isArray(parsed.planDefinitions) ? parsed.planDefinitions : Object.values(PLAN_CATALOG),
       products,
       orders: parsed.orders || seed.orders,
       tables: parsed.tables || seed.tables,
@@ -668,7 +680,7 @@ function applyInventoryApproval(
       const title = String(body.title || '').trim();
       const basePrice = Number(body.variants?.[0]?.priceMmk ?? body.priceMmk ?? 0);
       if (!title || !Number.isFinite(basePrice) || basePrice <= 0) throw new Error('Product title and valid price are required.');
-      const plan = PLAN_CATALOG[tenant.planTier];
+      const plan = getPlanCatalog(db)[tenant.planTier];
       const maxProducts = tenant.customMaxProducts || plan.maxProducts;
       if (db.platformConfig?.enforcePlanLimits !== false && db.products.filter((p) => p.tenantId === tenant.id).length >= maxProducts) {
         throw new Error(`Plan product limit reached (${maxProducts}).`);
@@ -769,7 +781,7 @@ function applyInventoryApproval(
       }
       const now = Date.now();
       let productCount = db.products.filter((p) => p.tenantId === tenant.id).length;
-      const maxProducts = tenant.customMaxProducts || PLAN_CATALOG[tenant.planTier].maxProducts;
+      const maxProducts = tenant.customMaxProducts || getPlanCatalog(db)[tenant.planTier].maxProducts;
       for (const [index, row] of rows.entries()) {
         const title = String(row.title || '').trim(); const price = Math.round(Number(row.priceMmk) || 0);
         if (!title || price <= 0) throw new Error(`CSV row ${index + 1} has invalid title or price.`);
@@ -1648,6 +1660,103 @@ export async function startServer() {
     res.json({ ...cleanDb, currentUser: auth });
   });
 
+
+  app.get('/api/plans', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb(); const auth = requireAuth(req, res, db); if (!auth) return;
+    if (auth.role !== 'super_admin') { res.status(403).json({ error: 'Super Admin role required.' }); return; }
+    res.json({ plans: Object.values(getPlanCatalog(db)) });
+  });
+  app.post('/api/plans', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb(); const auth = requireAuth(req, res, db); if (!auth) return;
+    if (auth.role !== 'super_admin') { res.status(403).json({ error: 'Super Admin role required.' }); return; }
+    const body = req.body as Partial<PlanDefinition> & { reason?: string; confirmationText?: string };
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'A valid plan creation object is required.' }); return;
+    }
+    if (typeof body.tier !== 'string' || typeof body.name !== 'string' || typeof body.reason !== 'string' ||
+        (body.targetAudience !== undefined && typeof body.targetAudience !== 'string')) {
+      res.status(400).json({ error: 'Plan code, name, reason, and target audience must be text values.' }); return;
+    }
+    const tier = body.tier.trim().toLowerCase(), name = body.name.trim(), reason = body.reason.trim();
+    if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(tier) || getPlanCatalog(db)[tier]) { res.status(400).json({ error: 'Plan code must be unique (2–40 lowercase letters, numbers, _ or -).' }); return; }
+    if (!name || name.length > 60 || reason.length < 10 || reason.length > 500 || body.confirmationText !== `CREATE PLAN ${tier.toUpperCase()}`) { res.status(400).json({ error: 'Plan name, reason (10–500 chars), and exact confirmation are required.' }); return; }
+    if (body.targetAudience !== undefined && body.targetAudience.length > 120) {
+      res.status(400).json({ error: 'Target audience must be text of at most 120 characters.' }); return;
+    }
+    const nums = [body.monthlyFeeMmk, body.maxProducts, body.maxStaff, body.maxLocations];
+    if (nums.some(v => typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) || typeof body.offlineSync !== 'boolean') { res.status(400).json({ error: 'Price and limits must be positive whole numbers.' }); return; }
+    const plan: PlanDefinition = { tier, name, targetAudience: String(body.targetAudience || '').trim().slice(0,120), monthlyFeeMmk: body.monthlyFeeMmk!, maxProducts: body.maxProducts!, maxStaff: body.maxStaff!, maxLocations: body.maxLocations!, offlineSync: body.offlineSync!, isActive: true };
+    db.planDefinitions = [...Object.values(getPlanCatalog(db)), plan];
+    recordAudit(db, req, { tenantName: 'Platform Global', action: 'Subscription Plan Created', detail: `Created ${name} (${tier}). Reason: ${reason}` });
+    saveDb(db); res.status(201).json({ plan });
+  });
+  app.patch('/api/plans/:tier', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb(); const auth = requireAuth(req, res, db); if (!auth) return;
+    if (auth.role !== 'super_admin') { res.status(403).json({ error: 'Super Admin role required.' }); return; }
+    const body = req.body as Partial<PlanDefinition> & { reason?: string; confirmationText?: string };
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'A valid plan update object is required.' }); return;
+    }
+    const tier = String(req.params.tier || '').toLowerCase(), catalog = getPlanCatalog(db), current = catalog[tier];
+    if (!current) { res.status(404).json({ error: 'Plan not found.' }); return; }
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    if (reason.length < 10 || reason.length > 500 || body.confirmationText !== `SAVE PLAN ${tier.toUpperCase()}`) {
+      res.status(400).json({ error: 'Reason and exact confirmation are required.' }); return;
+    }
+    if (body.name !== undefined && (typeof body.name !== 'string' || !body.name.trim() || body.name.trim().length > 60)) {
+      res.status(400).json({ error: 'Plan name must be a non-empty string of at most 60 characters.' }); return;
+    }
+    if (body.targetAudience !== undefined && (typeof body.targetAudience !== 'string' || body.targetAudience.length > 120)) {
+      res.status(400).json({ error: 'Target audience must be text of at most 120 characters.' }); return;
+    }
+    if (body.offlineSync !== undefined && typeof body.offlineSync !== 'boolean') {
+      res.status(400).json({ error: 'Offline Sync must be a boolean value.' }); return;
+    }
+    const numericFields: Array<keyof Pick<PlanDefinition, 'monthlyFeeMmk' | 'maxProducts' | 'maxStaff' | 'maxLocations'>> =
+      ['monthlyFeeMmk', 'maxProducts', 'maxStaff', 'maxLocations'];
+    for (const field of numericFields) {
+      const value = body[field];
+      if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)) {
+        res.status(400).json({ error: 'Price and limits must be positive whole numbers.' }); return;
+      }
+    }
+    const next: PlanDefinition = {
+      ...current,
+      ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+      ...(body.targetAudience !== undefined ? { targetAudience: body.targetAudience.trim() } : {}),
+      ...(body.monthlyFeeMmk !== undefined ? { monthlyFeeMmk: body.monthlyFeeMmk } : {}),
+      ...(body.maxProducts !== undefined ? { maxProducts: body.maxProducts } : {}),
+      ...(body.maxStaff !== undefined ? { maxStaff: body.maxStaff } : {}),
+      ...(body.maxLocations !== undefined ? { maxLocations: body.maxLocations } : {}),
+      ...(body.offlineSync !== undefined ? { offlineSync: body.offlineSync } : {}),
+    };
+    db.planDefinitions = Object.values({ ...catalog, [tier]: next });
+    recordAudit(db, req, { tenantName: 'Platform Global', action: 'Subscription Plan Updated', detail: `Updated ${next.name} (${tier}). Reason: ${reason}` });
+    saveDb(db); res.json({ plan: next });
+  });
+  app.post('/api/plans/:tier/deactivate', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb(); const auth = requireAuth(req, res, db); if (!auth) return;
+    if (auth.role !== 'super_admin') { res.status(403).json({ error: 'Super Admin role required.' }); return; }
+    const tier = String(req.params.tier || '').toLowerCase(), catalog = getPlanCatalog(db), current = catalog[tier];
+    if (!current) { res.status(404).json({ error: 'Plan not found.' }); return; }
+    if (!isPlanActive(current)) { res.status(409).json({ error: 'Plan is already deactivated.' }); return; }
+    const body = req.body as { reason?: string; confirmationText?: string };
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'A valid plan deactivation object is required.' }); return;
+    }
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    if (reason.length < 10 || reason.length > 500 || body.confirmationText !== `DEACTIVATE PLAN ${tier.toUpperCase()}`) {
+      res.status(400).json({ error: 'A reason (10–500 characters) and exact deactivation confirmation are required.' }); return;
+    }
+    const activePlanCount = Object.values(catalog).filter((plan) => isPlanActive(plan)).length;
+    if (activePlanCount <= 1) { res.status(409).json({ error: 'At least one active subscription plan must remain available.' }); return; }
+    const assignedTenantCount = db.tenants.filter((tenant) => tenant.planTier === tier).length;
+    const next = { ...current, isActive: false };
+    db.planDefinitions = Object.values({ ...catalog, [tier]: next });
+    recordAudit(db, req, { tenantName: 'Platform Global', action: 'Subscription Plan Deactivated', detail: `Deactivated ${current.name} (${tier}); ${assignedTenantCount} existing tenant(s) retain their assignment. Reason: ${reason}` });
+    saveDb(db); res.json({ plan: next, assignedTenantCount });
+  });
+
   app.post('/api/tenants', (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
@@ -1679,10 +1788,14 @@ export async function startServer() {
       }
     }
 
-    const planTier: PlanTier = body.planTier && PLAN_CATALOG[body.planTier] ? body.planTier : 'starter';
+    const planTier: PlanTier = body.planTier || 'starter';
+    const plan = getPlanCatalog(db)[planTier];
+    if (!isPlanActive(plan)) {
+      res.status(400).json({ error: 'Choose an active subscription plan before creating a tenant.' });
+      return;
+    }
     const businessMode: BusinessMode =
       body.businessMode === 'restaurant' || body.businessMode === 'fashion' ? body.businessMode : 'retail';
-    const plan = PLAN_CATALOG[planTier];
     const id = `ten_${Date.now()}`;
     const expires = new Date();
     expires.setDate(expires.getDate() + (db.platformConfig?.defaultTrialDays || 30));
@@ -1825,16 +1938,21 @@ export async function startServer() {
       return;
     }
 
-    if (body.planTier && PLAN_CATALOG[body.planTier]) {
+    if (body.planTier) {
+      const selectedPlan = getPlanCatalog(db)[body.planTier];
+      if (!selectedPlan) { res.status(400).json({ error: 'Selected subscription plan does not exist.' }); return; }
+      if (body.planTier !== tenant.planTier && !isPlanActive(selectedPlan)) {
+        res.status(400).json({ error: 'A deactivated plan cannot be newly assigned to a tenant.' }); return;
+      }
       tenant.planTier = body.planTier;
       if (typeof body.monthlyFeeMmk !== 'number') {
-        tenant.monthlyFeeMmk = PLAN_CATALOG[body.planTier].monthlyFeeMmk;
+        tenant.monthlyFeeMmk = selectedPlan.monthlyFeeMmk;
       }
       recordAudit(db, req, {
         tenantId: tenant.id,
         tenantName: tenant.name,
         action: 'Plan Updated',
-        detail: `Switched subscription plan to ${PLAN_CATALOG[body.planTier].name}.`,
+        detail: `Switched subscription plan to ${selectedPlan.name}.`,
       });
     }
     if (typeof body.monthlyFeeMmk === 'number' && body.monthlyFeeMmk >= 0) {
@@ -2157,7 +2275,7 @@ export async function startServer() {
       return;
     }
 
-    const plan = PLAN_CATALOG[tenant.planTier];
+    const plan = getPlanCatalog(db)[tenant.planTier];
     const maxProducts = tenant.customMaxProducts || plan.maxProducts;
     const currentCount = db.products.filter((p) => p.tenantId === tenant.id).length;
     if (db.platformConfig?.enforcePlanLimits !== false && currentCount >= maxProducts) {
@@ -2296,7 +2414,7 @@ export async function startServer() {
       return;
     }
 
-    const plan = PLAN_CATALOG[tenant.planTier];
+    const plan = getPlanCatalog(db)[tenant.planTier];
     const maxProducts = tenant.customMaxProducts || plan.maxProducts;
     let currentProductCount = db.products.filter((p) => p.tenantId === tenant.id).length;
     const upsertBySku = body.upsertBySku !== false;
@@ -3877,7 +3995,7 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, tenant.id, res)) return;
-    const plan = PLAN_CATALOG[tenant.planTier];
+    const plan = getPlanCatalog(db)[tenant.planTier];
     const maxStaff = tenant.customMaxStaff || plan.maxStaff;
     const currentStaffCount = db.staff.filter((s) => s.tenantId === tenant.id && s.active).length;
     if (db.platformConfig?.enforcePlanLimits !== false && currentStaffCount >= maxStaff) {

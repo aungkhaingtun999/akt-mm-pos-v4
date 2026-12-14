@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Copy, Eye, EyeOff, Plus, RefreshCw, ShieldAlert, Sparkles, Store, X, Pencil, Trash2, Save } from 'lucide-react';
-import type { BusinessMode, PlanTier, Tenant, TenantStatus } from '../types/pos';
+import type { BusinessMode, PlanDefinition, PlanTier, Tenant, TenantStatus } from '../types/pos';
 import { PLAN_CATALOG } from '../types/pos';
 import { daysUntil, formatMmk, formatShortDate } from '../lib/format';
 import { describeTenantChanges, type TenantAdminUpdatePayload } from '../lib/tenant-confirmation';
@@ -8,6 +8,10 @@ import { TenantChangeConfirmDialog } from './TenantChangeConfirmDialog';
 
 interface SuperAdminViewProps {
   tenants: Tenant[];
+  plans: PlanDefinition[];
+  onCreatePlan: (payload: PlanDefinition, reason: string, confirmationText: string) => Promise<void>;
+  onUpdatePlan: (tier: string, payload: Partial<PlanDefinition>, reason: string, confirmationText: string) => Promise<void>;
+  onDeactivatePlan: (tier: string, reason: string, confirmationText: string) => Promise<void>;
   activeTenantId: string;
   onSelectTenant: (tenantId: string) => void;
   onCreateTenant: (payload: {
@@ -30,6 +34,10 @@ interface SuperAdminViewProps {
 
 export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   tenants,
+  plans,
+  onCreatePlan,
+  onUpdatePlan,
+  onDeactivatePlan,
   activeTenantId,
   onSelectTenant,
   onCreateTenant,
@@ -37,6 +45,18 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   onDeleteTenant,
 }) => {
   const [showNewModal, setShowNewModal] = useState(false);
+  const [showPlanModal, setShowPlanModal] = useState(false);
+  const [editingPlanTier, setEditingPlanTier] = useState<string | null>(null);
+  const [planDraft, setPlanDraft] = useState<PlanDefinition>({ tier: '', name: '', targetAudience: '', monthlyFeeMmk: 35000, maxProducts: 50, maxStaff: 2, maxLocations: 1, offlineSync: false });
+  const [planReason, setPlanReason] = useState('');
+  const [planConfirmation, setPlanConfirmation] = useState('');
+  const [planBusy, setPlanBusy] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [deactivatingPlanTier, setDeactivatingPlanTier] = useState<string | null>(null);
+  const [deactivationReason, setDeactivationReason] = useState('');
+  const [deactivationConfirmation, setDeactivationConfirmation] = useState('');
+  const [deactivationBusy, setDeactivationBusy] = useState(false);
+  const [deactivationError, setDeactivationError] = useState<string | null>(null);
   const [pendingTenantChanges, setPendingTenantChanges] = useState<Record<string, { kind: 'update'; payload: TenantAdminUpdatePayload } | { kind: 'delete' }>>({});
   const [editingTenant, setEditingTenant] = useState<Tenant | null>(null);
   const [confirmingTenant, setConfirmingTenant] = useState<{ tenantId: string; kind: 'update' | 'delete' } | null>(null);
@@ -53,6 +73,8 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   const [businessMode, setBusinessMode] = useState<BusinessMode>('retail');
   const [planTier, setPlanTier] = useState<PlanTier>('pro');
   const [saving, setSaving] = useState(false);
+  const activePlans = plans.filter((plan) => plan.isActive !== false);
+  const createPlanTier = activePlans.some((plan) => plan.tier === planTier) ? planTier : (activePlans[0]?.tier || '');
 
   const summary = useMemo(() => {
     const active = tenants.filter((t) => t.status === 'active');
@@ -153,7 +175,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
         ownerEmail,
         ownerPassword: ownerPassword.trim() || undefined,
         businessMode,
-        planTier,
+        planTier: createPlanTier,
       });
       setName('');
       setOwnerName('');
@@ -221,13 +243,19 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       </div>
 
       {/* Plan Comparison Matrix */}
+      <div className="flex items-center justify-between"><h3 className="text-sm font-semibold text-slate-900">Subscription Plans ({plans.length})</h3><button type="button" onClick={() => { setEditingPlanTier(null); setPlanDraft({ tier: '', name: '', targetAudience: '', monthlyFeeMmk: 35000, maxProducts: 50, maxStaff: 2, maxLocations: 1, offlineSync: false }); setPlanReason(''); setPlanConfirmation(''); setPlanError(null); setShowPlanModal(true); }} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white">+ Create Plan</button></div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        {(['starter', 'pro', 'enterprise'] as PlanTier[]).map((tier) => {
-          const p = PLAN_CATALOG[tier];
+        {plans.map((p) => {
+          const tier = p.tier;
           return (
             <div key={tier} className="rounded-xl border border-slate-200 bg-white p-4">
-              <div className="flex items-baseline justify-between">
-                <h3 className="text-sm font-semibold text-slate-900">{p.name}</h3>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-baseline gap-2"><h3 className="text-sm font-semibold text-slate-900">{p.name}</h3><span className="text-[10px] text-slate-400">{p.tier}</span></div>
+                <div className="flex items-center gap-1">
+                  <span className={p.isActive === false ? "rounded bg-slate-100 px-2 py-1 text-[10px] text-slate-500" : "rounded bg-emerald-50 px-2 py-1 text-[10px] text-emerald-700"}>{p.isActive === false ? "Deactivated" : "Active"}</span>
+                  <button type="button" onClick={() => { setEditingPlanTier(p.tier); setPlanDraft({ ...p }); setPlanReason(""); setPlanConfirmation(""); setPlanError(null); setShowPlanModal(true); }} className="rounded border px-2 py-1 text-[11px] font-medium text-slate-700">Edit</button>
+                  {p.isActive !== false && <button type="button" onClick={() => { setDeactivatingPlanTier(p.tier); setDeactivationReason(""); setDeactivationConfirmation(""); setDeactivationError(null); }} className="rounded border border-red-200 px-2 py-1 text-[11px] font-medium text-red-700">Deactivate</button>}
+                </div>
                 <span className="font-mono text-sm font-bold tabular-nums text-slate-900">
                   {formatMmk(p.monthlyFeeMmk)}/mo
                 </span>
@@ -298,9 +326,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                         onChange={(e) => stageTenantUpdate(t, { planTier: e.target.value as PlanTier })}
                         className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none disabled:opacity-50"
                       >
-                        <option value="starter">Starter</option>
-                        <option value="pro">Pro</option>
-                        <option value="enterprise">Enterprise</option>
+                        {plans.filter((plan) => plan.isActive !== false || plan.tier === t.planTier).map((plan) => <option key={plan.tier} value={plan.tier}>{plan.name}{plan.isActive === false ? ' (Deactivated — existing tenant)' : ''}</option>)}
                       </select>
                     </td>
                     <td className="px-4 py-3">
@@ -365,7 +391,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                               businessMode: pendingPayload.businessMode ?? t.businessMode,
                               planTier: pendingPayload.planTier ?? t.planTier,
                               status: pendingPayload.status ?? t.status,
-                              monthlyFeeMmk: pendingPayload.monthlyFeeMmk ?? (pendingPayload.planTier ? PLAN_CATALOG[pendingPayload.planTier].monthlyFeeMmk : t.monthlyFeeMmk),
+                              monthlyFeeMmk: pendingPayload.monthlyFeeMmk ?? (pendingPayload.planTier ? (plans.find((p) => p.tier === pendingPayload.planTier)?.monthlyFeeMmk ?? t.monthlyFeeMmk) : t.monthlyFeeMmk),
                               expiresAt: pendingPayload.expiresAt ?? t.expiresAt,
                               customMaxProducts: pendingPayload.customMaxProducts === null ? undefined : pendingPayload.customMaxProducts ?? t.customMaxProducts,
                               customMaxStaff: pendingPayload.customMaxStaff === null ? undefined : pendingPayload.customMaxStaff ?? t.customMaxStaff,
@@ -492,7 +518,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
         const action = confirmingTenant.kind === 'delete' ? 'DELETE' as const : 'SAVE' as const;
         const summary = confirmingTenant.kind === 'delete'
           ? ['Permanently remove this shop and its tenant-linked records.']
-          : pending?.kind === 'update' ? describeTenantChanges(tenant, pending.payload) : [];
+          : pending?.kind === 'update' ? describeTenantChanges(tenant, pending.payload, plans) : [];
         return (
           <TenantChangeConfirmDialog
             key={`${tenant.id}-${confirmingTenant.kind}`}
@@ -505,6 +531,63 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
             onCancel={() => { if (!confirmBusy) setConfirmingTenant(null); }}
             onConfirm={handleConfirmTenantChange}
           />
+        );
+      })()}
+
+
+      {showPlanModal && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true">
+          <form className="w-full max-w-xl space-y-3 rounded-xl bg-white p-5 shadow-xl" onSubmit={async (event) => {
+            event.preventDefault(); setPlanBusy(true); setPlanError(null);
+            const reason = planReason.trim();
+            try {
+              if (editingPlanTier) await onUpdatePlan(editingPlanTier, planDraft, reason, planConfirmation.trim());
+              else await onCreatePlan(planDraft, reason, planConfirmation.trim());
+              setShowPlanModal(false);
+            } catch (error) { setPlanError(error instanceof Error ? error.message : 'Unable to create plan.'); }
+            finally { setPlanBusy(false); }
+          }}>
+            <div className="flex items-center justify-between"><h3 className="font-semibold">{editingPlanTier ? 'Edit Subscription Plan' : 'Create Subscription Plan'}</h3><button type="button" onClick={() => setShowPlanModal(false)}><X className="h-4 w-4"/></button></div>
+            <div className="grid grid-cols-2 gap-3">
+              <label>Plan Code<input required pattern="[a-z0-9][a-z0-9_-]{1,39}" value={planDraft.tier} disabled={Boolean(editingPlanTier)} onChange={e=>setPlanDraft({...planDraft,tier:e.target.value.toLowerCase()})} placeholder="business_plus" className="mt-1 w-full rounded border p-2"/></label>
+              <label>Plan Name<input required maxLength={60} value={planDraft.name} onChange={e=>setPlanDraft({...planDraft,name:e.target.value})} className="mt-1 w-full rounded border p-2"/></label>
+              <label>Monthly Fee (MMK)<input required type="number" min="1" step="1" value={planDraft.monthlyFeeMmk} onChange={e=>setPlanDraft({...planDraft,monthlyFeeMmk:Number(e.target.value)})} className="mt-1 w-full rounded border p-2"/></label>
+              <label>Max Products<input required type="number" min="1" step="1" value={planDraft.maxProducts} onChange={e=>setPlanDraft({...planDraft,maxProducts:Number(e.target.value)})} className="mt-1 w-full rounded border p-2"/></label>
+              <label>Max Staff<input required type="number" min="1" step="1" value={planDraft.maxStaff} onChange={e=>setPlanDraft({...planDraft,maxStaff:Number(e.target.value)})} className="mt-1 w-full rounded border p-2"/></label>
+              <label>Max Branches<input required type="number" min="1" step="1" value={planDraft.maxLocations} onChange={e=>setPlanDraft({...planDraft,maxLocations:Number(e.target.value)})} className="mt-1 w-full rounded border p-2"/></label>
+            </div>
+            <label className="block">Target Audience<input value={planDraft.targetAudience} onChange={e=>setPlanDraft({...planDraft,targetAudience:e.target.value})} className="mt-1 w-full rounded border p-2"/></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={planDraft.offlineSync} onChange={e=>setPlanDraft({...planDraft,offlineSync:e.target.checked})}/> Offline Sync included</label>
+            <label className="block">Reason (10–500 characters)<textarea required minLength={10} maxLength={500} value={planReason} onChange={e=>setPlanReason(e.target.value)} className="mt-1 w-full rounded border p-2"/></label>
+            <label className="block text-xs">Type exactly: <strong>{editingPlanTier ? `SAVE PLAN ${editingPlanTier.toUpperCase()}` : `CREATE PLAN ${planDraft.tier.toUpperCase()}`}</strong><input required value={planConfirmation} onChange={e=>setPlanConfirmation(e.target.value)} className="mt-1 w-full rounded border p-2" autoComplete="off"/></label>
+            {planError && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{planError}</p>}
+            <div className="flex justify-end gap-2"><button type="button" onClick={()=>setShowPlanModal(false)} className="rounded border px-3 py-2">Cancel</button><button disabled={planBusy || !planDraft.tier || planReason.trim().length<10 || planConfirmation.trim() !== (editingPlanTier ? `SAVE PLAN ${editingPlanTier.toUpperCase()}` : `CREATE PLAN ${planDraft.tier.toUpperCase()}`)} className="rounded bg-blue-700 px-3 py-2 font-semibold text-white disabled:opacity-50">{planBusy?'Saving…':editingPlanTier?'Save Plan':'Create Plan'}</button></div>
+          </form>
+        </div>
+      )}
+
+      {deactivatingPlanTier && (() => {
+        const plan = plans.find((item) => item.tier === deactivatingPlanTier);
+        if (!plan) return null;
+        const expected = `DEACTIVATE PLAN ${deactivatingPlanTier.toUpperCase()}`;
+        return (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-4" role="dialog" aria-modal="true">
+            <form className="w-full max-w-lg space-y-3 rounded-xl bg-white p-5 shadow-xl" onSubmit={async (event) => {
+              event.preventDefault(); setDeactivationBusy(true); setDeactivationError(null);
+              try {
+                await onDeactivatePlan(deactivatingPlanTier, deactivationReason.trim(), deactivationConfirmation.trim());
+                setDeactivatingPlanTier(null);
+              } catch (error) { setDeactivationError(error instanceof Error ? error.message : 'Unable to deactivate plan.'); }
+              finally { setDeactivationBusy(false); }
+            }}>
+              <h3 className="font-semibold text-red-700">Deactivate {plan.name}?</h3>
+              <p className="text-sm text-slate-600">New tenants cannot select this plan. Existing tenants keep their current plan and limits. No tenant, invoice, or sales data is deleted.</p>
+              <label className="block text-sm">Reason (10–500 characters)<textarea required minLength={10} maxLength={500} value={deactivationReason} onChange={(e) => setDeactivationReason(e.target.value)} className="mt-1 w-full rounded border p-2"/></label>
+              <label className="block text-sm">Type exactly: <strong>{expected}</strong><input required value={deactivationConfirmation} onChange={(e) => setDeactivationConfirmation(e.target.value)} className="mt-1 w-full rounded border p-2" autoComplete="off"/></label>
+              {deactivationError && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{deactivationError}</p>}
+              <div className="flex justify-end gap-2"><button type="button" onClick={() => setDeactivatingPlanTier(null)} disabled={deactivationBusy} className="rounded border px-3 py-2">Cancel</button><button type="submit" disabled={deactivationBusy || deactivationReason.trim().length < 10 || deactivationConfirmation.trim() !== expected} className="rounded bg-red-700 px-3 py-2 font-semibold text-white disabled:opacity-50">{deactivationBusy ? 'Deactivating…' : 'Confirm Deactivation'}</button></div>
+            </form>
+          </div>
         );
       })()}
 
@@ -657,13 +740,11 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">Rental Plan</label>
                   <select
-                    value={planTier}
+                    value={createPlanTier}
                     onChange={(e) => setPlanTier(e.target.value as PlanTier)}
                     className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
                   >
-                    <option value="starter">Starter (35,000 Ks)</option>
-                    <option value="pro">Pro (75,000 Ks)</option>
-                    <option value="enterprise">Enterprise (150,000 Ks)</option>
+                    {activePlans.map((plan) => <option key={plan.tier} value={plan.tier}>{plan.name} ({formatMmk(plan.monthlyFeeMmk)})</option>)}
                   </select>
                 </div>
               </div>
