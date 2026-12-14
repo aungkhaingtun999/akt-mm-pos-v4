@@ -111,7 +111,7 @@ export const TenantChangeConfirmDialog: React.FC<TenantChangeConfirmDialogProps>
           </button>
           <button
             type="button"
-            onClick={() => void onConfirm(phrase)}
+            onClick={() => void onConfirm(phrase, reason.trim())}
             disabled={!valid || reason.trim().length < 10 || busy}
             className={`rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300 ${action === 'DELETE' ? 'bg-red-700 hover:bg-red-800' : 'bg-slate-900 hover:bg-slate-800'}`}
           >
