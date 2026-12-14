@@ -146,7 +146,7 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
 
   const isSuperAdmin = operatorRole === 'super_admin';
   const canManageStaff = isSuperAdmin || operatorRole === 'store_owner';
-  const plan = PLAN_CATALOG[activeTenant.planTier];
+  const plan = activeTenant.assignedPlan || PLAN_CATALOG[activeTenant.planTier];
 
   const defaultPermissionsForRole = (role: Exclude<OperatorRole, 'super_admin'>): StaffPermissions => {
     if (role === 'store_owner') return {
