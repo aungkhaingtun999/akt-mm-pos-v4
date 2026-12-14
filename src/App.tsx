@@ -49,6 +49,7 @@ import { CustomersView } from './components/CustomersView';
 import { ShiftsReportsView } from './components/ShiftsReportsView';
 import { StoreSettingsView } from './components/StoreSettingsView';
 import { SuperAdminView } from './components/SuperAdminView';
+import type { TenantAdminUpdatePayload } from './lib/tenant-confirmation';
 import { AdminControlView } from './components/AdminControlView';
 import { RentalAdminApp } from './components/RentalAdminApp';
 import { RoleSwitcherModal } from './components/RoleSwitcherModal';
@@ -733,12 +734,13 @@ export default function App() {
 
   const handleUpdateTenantPlan = async (
     tenantId: string,
-    payload: { planTier?: PlanTier; status?: TenantStatus; renewDays?: number }
+    payload: TenantAdminUpdatePayload,
+    confirmationText: string,
   ) => {
     const res = await fetch(`/api/tenants/${tenantId}`, {
       method: 'PATCH',
       headers: authHeaders(),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, confirmationText }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to update tenant plan.');
@@ -773,10 +775,11 @@ export default function App() {
     await fetchBootstrap();
   };
 
-  const handleDeleteTenant = async (tenantId: string) => {
+  const handleDeleteTenant = async (tenantId: string, confirmationText: string) => {
     const res = await fetch(`/api/tenants/${tenantId}`, {
       method: 'DELETE',
       headers: authHeaders(),
+      body: JSON.stringify({ confirmationText }),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || 'Failed to delete tenant.');
@@ -1435,6 +1438,7 @@ export default function App() {
                 }}
                 onCreateTenant={handleCreateTenant}
                 onUpdateTenantPlan={handleUpdateTenantPlan}
+                onDeleteTenant={handleDeleteTenant}
               />
             )}
           </div>
