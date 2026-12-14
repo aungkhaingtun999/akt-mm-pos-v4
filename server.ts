@@ -1330,6 +1330,9 @@ export async function startServer() {
     invalidateSubjectSessions(member.id);
     const token = signSessionToken(auth);
     const tenant = db.tenants.find((t) => t.id === member.tenantId);
+    if (tenant) {
+      tenant.staffCount = db.staff.filter((s) => s.tenantId === tenant.id && s.active).length;
+    }
     recordAudit(db, req, {
       tenantId: member.tenantId,
       tenantName: tenant?.name || member.tenantId,
