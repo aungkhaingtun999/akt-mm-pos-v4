@@ -42,6 +42,7 @@ interface PosTerminalProps {
   canApplyDiscount: boolean;
   maintenanceReadOnly: boolean;
   onCompleteOrder: (payload: {
+    checkoutRequestId: string;
     tenantId: string;
     customerId?: string;
     customerName: string;
