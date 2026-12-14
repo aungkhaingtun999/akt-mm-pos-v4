@@ -60,6 +60,22 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
     const forbiddenCatalog = await request('/api/plans', 'GET', undefined, managerHeaders);
     assert.equal(forbiddenCatalog.status, 403, 'non-Super Admin cannot read the global plan catalog');
 
+    const invalidPlanUpdates = [
+      { name: 123 },
+      { targetAudience: { unexpected: true } },
+      { offlineSync: 'yes' },
+      { monthlyFeeMmk: '225000' },
+      { maxStaff: 0 },
+    ];
+    for (const invalidFields of invalidPlanUpdates) {
+      const invalidResponse = await request('/api/plans/starter', 'PATCH', {
+        ...invalidFields,
+        reason: 'Reject malformed plan update values.',
+        confirmationText: 'SAVE PLAN STARTER',
+      });
+      assert.equal(invalidResponse.status, 400, 'malformed plan updates must return a validation response, not a server error');
+    }
+
     const created = await request('/api/plans', 'POST', {
       tier: 'custom_gold',
       name: 'Custom Gold',
