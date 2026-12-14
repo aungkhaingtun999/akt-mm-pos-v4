@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { PosDatabase } from '../src/types/pos';
-import { buildLegacyStockPreflightReport } from '../server/legacy-stock-preflight';
+import { buildLegacyStockPreflightReport } from '../server/legacy-stock-preflight.ts';
 
 export interface LegacyStockFileAudit {
   sourcePath: string;
