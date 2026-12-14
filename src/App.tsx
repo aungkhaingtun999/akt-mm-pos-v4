@@ -745,11 +745,12 @@ export default function App() {
     tenantId: string,
     payload: TenantAdminUpdatePayload,
     confirmationText: string,
+    reason: string,
   ) => {
     const res = await fetch(`/api/tenants/${tenantId}`, {
       method: 'PATCH',
       headers: authHeaders(),
-      body: JSON.stringify({ ...payload, confirmationText }),
+      body: JSON.stringify({ ...payload, confirmationText, reason }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to update tenant plan.');
@@ -760,22 +761,23 @@ export default function App() {
     tenantId: string,
     payload: TenantAdminUpdatePayload,
     confirmationText: string,
+    reason: string,
   ) => {
     const res = await fetch(`/api/tenants/${tenantId}`, {
       method: 'PATCH',
       headers: authHeaders(),
-      body: JSON.stringify({ ...payload, confirmationText }),
+      body: JSON.stringify({ ...payload, confirmationText, reason }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to update tenant settings.');
     await fetchBootstrap();
   };
 
-  const handleDeleteTenant = async (tenantId: string, confirmationText: string) => {
+  const handleDeleteTenant = async (tenantId: string, confirmationText: string, reason: string) => {
     const res = await fetch(`/api/tenants/${tenantId}`, {
       method: 'DELETE',
       headers: authHeaders(),
-      body: JSON.stringify({ confirmationText }),
+      body: JSON.stringify({ confirmationText, reason }),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || 'Failed to delete tenant.');
