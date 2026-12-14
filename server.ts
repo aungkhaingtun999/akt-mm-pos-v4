@@ -3860,6 +3860,19 @@ export async function startServer() {
       }
     }
     if (typeof body.active === 'boolean') {
+      if (!body.active && member.id === auth.id) {
+        res.status(409).json({ error: 'You cannot deactivate your own account.' });
+        return;
+      }
+      if (!body.active && member.active && member.role === 'store_owner') {
+        const activeOwners = db.staff.filter((s) =>
+          s.tenantId === member.tenantId && s.role === 'store_owner' && s.active
+        ).length;
+        if (activeOwners <= 1) {
+          res.status(409).json({ error: 'The last active Store Owner cannot be deactivated.' });
+          return;
+        }
+      }
       member.active = body.active;
       if (!body.active) {
         invalidateSubjectSessions(member.id);
