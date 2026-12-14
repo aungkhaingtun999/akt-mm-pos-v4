@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { once } from 'node:events';
+import { createServer as createNetServer } from 'node:net';
+import test from 'node:test';
+
+test('dynamic plans support create, edit, assignment, audited deactivation, and safe retention over HTTP', async () => {
+  const originalEnv = {
+    testMode: process.env.AKT_MM_POS_TEST_MODE,
+    dataDir: process.env.AKT_MM_POS_DATA_DIR,
+    port: process.env.AKT_MM_POS_PORT,
+    sessionSecret: process.env.SESSION_SECRET,
+    nodeEnv: process.env.NODE_ENV,
+  };
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'akt-mm-dynamic-plans-'));
+  const portProbe = createNetServer();
+  portProbe.listen(0, '127.0.0.1');
+  await once(portProbe, 'listening');
+  const probeAddress = portProbe.address();
+  assert.ok(probeAddress && typeof probeAddress !== 'string');
+  const testPort = probeAddress.port;
+  await new Promise<void>((resolve, reject) => portProbe.close((error) => error ? reject(error) : resolve()));
+  let server: Awaited<ReturnType<typeof import('../server.ts').startServer>> | undefined;
+
+  try {
+    process.env.AKT_MM_POS_TEST_MODE = '1';
+    process.env.AKT_MM_POS_DATA_DIR = dataDir;
+    process.env.AKT_MM_POS_PORT = String(testPort);
+    process.env.SESSION_SECRET = 'isolated-dynamic-plan-http-test-secret-not-for-production';
+    process.env.NODE_ENV = 'production';
+
+    const { createInitialDatabase } = await import('../server/seed.ts');
+    const { signSessionToken } = await import('../server/auth.ts');
+    const initial = createInitialDatabase();
+    const tenantA = initial.tenants.find((tenant) => tenant.id === 'ten_mingalar_mart');
+    const tenantB = initial.tenants.find((tenant) => tenant.id === 'ten_shwe_bistro');
+    const manager = initial.staff.find((member) => member.id === 'stf_mm_mgr');
+    assert.ok(tenantA && tenantB && manager, 'seed tenants and manager must exist');
+    await writeFile(path.join(dataDir, 'kala-pos-db.json'), JSON.stringify(initial, null, 2), 'utf8');
+
+    const { startServer } = await import('../server.ts');
+    server = await startServer();
+    if (!server.listening) await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string', 'test server must bind to a TCP port');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const ownerToken = signSessionToken({ id: 'super_admin', role: 'super_admin', name: 'Platform Owner' }, true);
+    const managerToken = signSessionToken({
+      id: manager.id, role: manager.role, tenantId: manager.tenantId, name: manager.name, email: manager.email,
+    });
+    const ownerHeaders = { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' };
+    const managerHeaders = { authorization: `Bearer ${managerToken}`, 'content-type': 'application/json' };
+    const request = async (url: string, method: string, body?: unknown, headers = ownerHeaders) =>
+      fetch(`${baseUrl}${url}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const databasePath = path.join(dataDir, 'kala-pos-db.json');
+
+    const forbiddenCatalog = await request('/api/plans', 'GET', undefined, managerHeaders);
+    assert.equal(forbiddenCatalog.status, 403, 'non-Super Admin cannot read the global plan catalog');
+
+    const created = await request('/api/plans', 'POST', {
+      tier: 'custom_gold',
+      name: 'Custom Gold',
+      targetAudience: 'Growing multi-branch shops',
+      monthlyFeeMmk: 220000,
+      maxProducts: 1500,
+      maxStaff: 30,
+      maxLocations: 8,
+      offlineSync: true,
+      reason: 'Create a custom tier for growing stores.',
+      confirmationText: 'CREATE PLAN CUSTOM_GOLD',
+    });
+    assert.equal(created.status, 201);
+    const createdPayload = await created.json() as { plan?: { tier?: string; isActive?: boolean } };
+    assert.equal(createdPayload.plan?.tier, 'custom_gold');
+    assert.equal(createdPayload.plan?.isActive, true);
+
+    const edited = await request('/api/plans/custom_gold', 'PATCH', {
+      monthlyFeeMmk: 225000,
+      maxStaff: 35,
+      reason: 'Adjust the custom tier after review.',
+      confirmationText: 'SAVE PLAN CUSTOM_GOLD',
+    });
+    assert.equal(edited.status, 200);
+    const editedPayload = await edited.json() as { plan?: { monthlyFeeMmk?: number; maxStaff?: number } };
+    assert.equal(editedPayload.plan?.monthlyFeeMmk, 225000);
+    assert.equal(editedPayload.plan?.maxStaff, 35);
+
+    const assigned = await request(`/api/tenants/${tenantA.id}`, 'PATCH', {
+      planTier: 'custom_gold',
+      reason: 'Assign the new custom plan to an existing store.',
+      confirmationText: `SAVE ${tenantA.name}`,
+    });
+    assert.equal(assigned.status, 200, 'an active custom plan can be assigned to an existing tenant');
+
+    const provisioned = await request('/api/tenants', 'POST', {
+      name: 'Dynamic Plan Runtime Shop',
+      city: 'Yangon',
+      ownerName: 'Runtime Test Owner',
+      ownerEmail: 'dynamic-plan-runtime@example.invalid',
+      businessMode: 'retail',
+      planTier: 'custom_gold',
+    });
+    assert.equal(provisioned.status, 201, 'an active custom plan can provision a new tenant');
+    const provisionedPayload = await provisioned.json() as { tenant?: { id?: string; planTier?: string; monthlyFeeMmk?: number } };
+    assert.equal(provisionedPayload.tenant?.planTier, 'custom_gold');
+    assert.equal(provisionedPayload.tenant?.monthlyFeeMmk, 225000);
+
+    const deactivated = await request('/api/plans/custom_gold/deactivate', 'POST', {
+      reason: 'Retire this plan from future tenant assignments.',
+      confirmationText: 'DEACTIVATE PLAN CUSTOM_GOLD',
+    });
+    assert.equal(deactivated.status, 200);
+    const deactivatedPayload = await deactivated.json() as { plan?: { isActive?: boolean }; assignedTenantCount?: number };
+    assert.equal(deactivatedPayload.plan?.isActive, false);
+    assert.equal(deactivatedPayload.assignedTenantCount, 2);
+
+    const persisted = JSON.parse(await readFile(databasePath, 'utf8')) as {
+      planDefinitions: Array<{ tier: string; isActive?: boolean }>;
+      tenants: Array<{ id: string; planTier: string; monthlyFeeMmk: number }>;
+      adminAuditLogs: Array<{ action: string }>;
+    };
+    assert.equal(persisted.planDefinitions.find((plan) => plan.tier === 'custom_gold')?.isActive, false);
+    assert.equal(persisted.tenants.find((tenant) => tenant.id === tenantA.id)?.planTier, 'custom_gold');
+    assert.equal(persisted.tenants.find((tenant) => tenant.id === provisionedPayload.tenant?.id)?.monthlyFeeMmk, 225000);
+    assert.ok(persisted.adminAuditLogs.some((entry) => entry.action === 'Subscription Plan Deactivated'));
+
+    const rejectedProvision = await request('/api/tenants', 'POST', {
+      name: 'Should Not Be Created',
+      ownerName: 'Blocked Owner',
+      ownerEmail: 'blocked-plan@example.invalid',
+      planTier: 'custom_gold',
+    });
+    assert.equal(rejectedProvision.status, 400, 'deactivated plans cannot be assigned to new tenants');
+
+    const rejectedSwitch = await request(`/api/tenants/${tenantB.id}`, 'PATCH', {
+      planTier: 'custom_gold',
+      reason: 'Attempt to assign a retired plan to another tenant.',
+      confirmationText: `SAVE ${tenantB.name}`,
+    });
+    assert.equal(rejectedSwitch.status, 400, 'deactivated plans cannot be newly assigned to existing tenants');
+
+    for (const tier of ['pro', 'enterprise']) {
+      const response = await request(`/api/plans/${tier}/deactivate`, 'POST', {
+        reason: `Retire ${tier} during final-plan guard test.`,
+        confirmationText: `DEACTIVATE PLAN ${tier.toUpperCase()}`,
+      });
+      assert.equal(response.status, 200);
+    }
+    const finalPlanAttempt = await request('/api/plans/starter/deactivate', 'POST', {
+      reason: 'Attempt to retire the final active plan.',
+      confirmationText: 'DEACTIVATE PLAN STARTER',
+    });
+    assert.equal(finalPlanAttempt.status, 409, 'the final active plan must remain available');
+
+    const finalState = JSON.parse(await readFile(databasePath, 'utf8')) as {
+      planDefinitions: Array<{ tier: string; isActive?: boolean }>;
+    };
+    assert.notEqual(finalState.planDefinitions.find((plan) => plan.tier === 'starter')?.isActive, false);
+  } finally {
+    if (server?.listening) {
+      await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
+    }
+    await rm(dataDir, { recursive: true, force: true });
+    if (originalEnv.testMode === undefined) delete process.env.AKT_MM_POS_TEST_MODE; else process.env.AKT_MM_POS_TEST_MODE = originalEnv.testMode;
+    if (originalEnv.dataDir === undefined) delete process.env.AKT_MM_POS_DATA_DIR; else process.env.AKT_MM_POS_DATA_DIR = originalEnv.dataDir;
+    if (originalEnv.port === undefined) delete process.env.AKT_MM_POS_PORT; else process.env.AKT_MM_POS_PORT = originalEnv.port;
+    if (originalEnv.sessionSecret === undefined) delete process.env.SESSION_SECRET; else process.env.SESSION_SECRET = originalEnv.sessionSecret;
+    if (originalEnv.nodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = originalEnv.nodeEnv;
+  }
+});
