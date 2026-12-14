@@ -129,7 +129,7 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
       confirmationText: 'SAVE PLAN CUSTOM_GOLD',
     });
     assert.equal(edited.status, 200);
-    const editedPayload = await edited.json() as { plan?: { monthlyFeeMmk?: number; maxStaff?: number } };
+    const editedPayload = await edited.json() as { plan?: { monthlyFeeMmk?: number; maxProducts?: number; maxStaff?: number } };
     assert.equal(editedPayload.plan?.monthlyFeeMmk, 225000);
     assert.equal(editedPayload.plan?.maxProducts, 1);
     assert.equal(editedPayload.plan?.maxStaff, 1);
