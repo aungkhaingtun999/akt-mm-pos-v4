@@ -1672,9 +1672,16 @@ export async function startServer() {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       res.status(400).json({ error: 'A valid plan creation object is required.' }); return;
     }
-    const tier = String(body.tier || '').trim().toLowerCase(), name = String(body.name || '').trim(), reason = String(body.reason || '').trim();
+    if (typeof body.tier !== 'string' || typeof body.name !== 'string' || typeof body.reason !== 'string' ||
+        (body.targetAudience !== undefined && typeof body.targetAudience !== 'string')) {
+      res.status(400).json({ error: 'Plan code, name, reason, and target audience must be text values.' }); return;
+    }
+    const tier = body.tier.trim().toLowerCase(), name = body.name.trim(), reason = body.reason.trim();
     if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(tier) || getPlanCatalog(db)[tier]) { res.status(400).json({ error: 'Plan code must be unique (2–40 lowercase letters, numbers, _ or -).' }); return; }
     if (!name || name.length > 60 || reason.length < 10 || reason.length > 500 || body.confirmationText !== `CREATE PLAN ${tier.toUpperCase()}`) { res.status(400).json({ error: 'Plan name, reason (10–500 chars), and exact confirmation are required.' }); return; }
+    if (body.targetAudience !== undefined && body.targetAudience.length > 120) {
+      res.status(400).json({ error: 'Target audience must be text of at most 120 characters.' }); return;
+    }
     const nums = [body.monthlyFeeMmk, body.maxProducts, body.maxStaff, body.maxLocations];
     if (nums.some(v => typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) || typeof body.offlineSync !== 'boolean') { res.status(400).json({ error: 'Price and limits must be positive whole numbers.' }); return; }
     const plan: PlanDefinition = { tier, name, targetAudience: String(body.targetAudience || '').trim().slice(0,120), monthlyFeeMmk: body.monthlyFeeMmk!, maxProducts: body.maxProducts!, maxStaff: body.maxStaff!, maxLocations: body.maxLocations!, offlineSync: body.offlineSync!, isActive: true };
