@@ -92,6 +92,15 @@ export function initializeSqliteStockSchema(db: DatabaseSync): void {
       PRIMARY KEY (tenant_id, request_id),
       FOREIGN KEY (movement_id) REFERENCES stock_movements(movement_id)
     ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS stock_batch_idempotency (
+      tenant_id TEXT NOT NULL,
+      batch_request_id TEXT NOT NULL,
+      payload_hash TEXT NOT NULL,
+      result_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, batch_request_id)
+    ) STRICT;
   `);
 }
 
