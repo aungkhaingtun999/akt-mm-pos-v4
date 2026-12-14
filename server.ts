@@ -775,7 +775,7 @@ function applyInventoryApproval(
       }
       const now = Date.now();
       let productCount = db.products.filter((p) => p.tenantId === tenant.id).length;
-      const maxProducts = tenant.customMaxProducts || PLAN_CATALOG[tenant.planTier].maxProducts;
+      const maxProducts = tenant.customMaxProducts || getPlanCatalog(db)[tenant.planTier].maxProducts;
       for (const [index, row] of rows.entries()) {
         const title = String(row.title || '').trim(); const price = Math.round(Number(row.priceMmk) || 0);
         if (!title || price <= 0) throw new Error(`CSV row ${index + 1} has invalid title or price.`);
@@ -1866,7 +1866,7 @@ export async function startServer() {
       return;
     }
 
-    if (body.planTier && PLAN_CATALOG[body.planTier]) {
+    if (body.planTier && getPlanCatalog(db)[body.planTier]) {
       tenant.planTier = body.planTier;
       if (typeof body.monthlyFeeMmk !== 'number') {
         tenant.monthlyFeeMmk = PLAN_CATALOG[body.planTier].monthlyFeeMmk;
