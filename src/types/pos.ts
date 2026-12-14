@@ -248,8 +248,13 @@ export interface ExpenseRecord {
   title: string;
   amountMmk: number;
   paidFromCashDrawer: boolean;
+  /** Exact shift whose drawer funded this expense, when applicable. */
+  shiftId?: string;
   recordedBy: string;
   createdAt: string;
+  voidedAt?: string;
+  voidedBy?: string;
+  voidReason?: string;
 }
 
 export interface HeldTicket {
