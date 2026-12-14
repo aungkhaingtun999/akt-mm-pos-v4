@@ -60,6 +60,18 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
     const forbiddenCatalog = await request('/api/plans', 'GET', undefined, managerHeaders);
     assert.equal(forbiddenCatalog.status, 403, 'non-Super Admin cannot read the global plan catalog');
 
+    const invalidPlanCreations = [null, [], 'invalid', 123];
+    for (const invalidBody of invalidPlanCreations) {
+      const invalidResponse = await request('/api/plans', 'POST', invalidBody);
+      assert.equal(invalidResponse.status, 400, 'malformed plan creation bodies must return HTTP 400');
+    }
+
+    const invalidDeactivations = [null, [], 'invalid', 123];
+    for (const invalidBody of invalidDeactivations) {
+      const invalidResponse = await request('/api/plans/starter/deactivate', 'POST', invalidBody);
+      assert.equal(invalidResponse.status, 400, 'malformed deactivation bodies must return HTTP 400');
+    }
+
     const invalidPlanUpdates = [
       { name: 123 },
       { targetAudience: { unexpected: true } },
