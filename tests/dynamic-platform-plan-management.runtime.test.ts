@@ -65,6 +65,20 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
       const invalidResponse = await request('/api/plans', 'POST', invalidBody);
       assert.equal(invalidResponse.status, 400, 'malformed plan creation bodies must return HTTP 400');
     }
+    const validCreatePayload = {
+      tier: 'invalid_type', name: 'Invalid Type Plan', targetAudience: 'Growing shops',
+      monthlyFeeMmk: 10000, maxProducts: 100, maxStaff: 5, maxLocations: 1,
+      offlineSync: true, reason: 'Reject malformed field types in plan creation.',
+      confirmationText: 'CREATE PLAN INVALID_TYPE',
+    };
+    for (const invalidFields of [
+      { tier: { value: 'invalid_type' } }, { name: { value: 'Invalid Type Plan' } },
+      { reason: { value: 'Reject malformed field types in plan creation.' } },
+      { targetAudience: { value: 'Growing shops' } }, { targetAudience: 'x'.repeat(121) },
+    ]) {
+      const invalidResponse = await request('/api/plans', 'POST', { ...validCreatePayload, ...invalidFields });
+      assert.equal(invalidResponse.status, 400, 'malformed plan creation field types must return HTTP 400');
+    }
 
     const invalidDeactivations = [null, [], 'invalid', 123];
     for (const invalidBody of invalidDeactivations) {
