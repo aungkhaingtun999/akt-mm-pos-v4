@@ -42,7 +42,8 @@ test('only Super Admin bootstrap receives the full plan catalog', () => {
   const sanitizer = auth.slice(auth.indexOf('export function sanitizeDatabaseForUser'));
   assert.match(sanitizer, /if \(auth\.role === 'super_admin'\)/);
   assert.match(sanitizer, /\.\.\.db/);
-  assert.match(sanitizer, /tenants: db\.tenants\.filter\(\(t\) => t\.id === tid\)/);
+  assert.match(sanitizer, /assignedPlan: planForTenant\(tenant\)/);
+  assert.match(sanitizer, /planForTenant = \(tenant: PosDatabase/);
   assert.doesNotMatch(sanitizer.slice(sanitizer.indexOf('const tid =')), /planDefinitions/);
 });
 
