@@ -434,9 +434,21 @@ export interface BranchLocation {
   createdAt: string;
 }
 
+export interface BranchInventoryBalance {
+  id: string;
+  tenantId: string;
+  locationId: string;
+  productId: string;
+  variantId: string;
+  quantity: number;
+  updatedAt: string;
+}
+
 export interface PosDatabase {
   tenants: Tenant[];
   locations?: BranchLocation[];
+  /** Optional until branch inventory runtime migration is explicitly enabled. */
+  branchInventory?: BranchInventoryBalance[];
   planDefinitions?: PlanDefinition[];
   products: Product[];
   orders: Order[];
