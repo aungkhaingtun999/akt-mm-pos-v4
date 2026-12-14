@@ -40,7 +40,8 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
     const tenantA = initial.tenants.find((tenant) => tenant.id === 'ten_mingalar_mart');
     const tenantB = initial.tenants.find((tenant) => tenant.id === 'ten_shwe_bistro');
     const manager = initial.staff.find((member) => member.id === 'stf_mm_mgr');
-    assert.ok(tenantA && tenantB && manager, 'seed tenants and manager must exist');
+    const storeOwner = initial.staff.find((member) => member.id === 'stf_mm_owner');
+    assert.ok(tenantA && tenantB && manager && storeOwner, 'seed tenants, maker, and checker must exist');
     await writeFile(path.join(dataDir, 'kala-pos-db.json'), JSON.stringify(initial, null, 2), 'utf8');
 
     const { startServer } = await import('../server.ts');
@@ -53,8 +54,12 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
     const managerToken = signSessionToken({
       id: manager.id, role: manager.role, tenantId: manager.tenantId, name: manager.name, email: manager.email,
     });
+    const storeOwnerToken = signSessionToken({
+      id: storeOwner.id, role: storeOwner.role, tenantId: storeOwner.tenantId, name: storeOwner.name, email: storeOwner.email,
+    });
     const ownerHeaders = { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' };
     const managerHeaders = { authorization: `Bearer ${managerToken}`, 'content-type': 'application/json' };
+    const checkerHeaders = { authorization: `Bearer ${storeOwnerToken}`, 'content-type': 'application/json' };
     const request = async (url: string, method: string, body?: unknown, headers = ownerHeaders) =>
       fetch(`${baseUrl}${url}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const databasePath = path.join(dataDir, 'kala-pos-db.json');
@@ -142,13 +147,25 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
     assert.equal(assigned.status, 200, 'an active custom plan can be assigned to an existing tenant');
 
     // Exercise real tenant HTTP routes against the dynamically assigned limits.
-    const productAtLimit = await request('/api/products', 'POST', {
+    const productRequest = await request('/api/inventory-approvals', 'POST', {
       tenantId: tenantA.id,
-      title: 'Must Be Blocked By Dynamic Product Quota',
-      priceMmk: 2500,
-      inventoryQty: 0,
+      action: 'product_create',
+      summary: 'Runtime quota guard product creation',
+      payload: {
+        title: 'Must Be Blocked By Dynamic Product Quota',
+        priceMmk: 2500,
+        inventoryQty: 0,
+      },
     }, managerHeaders);
-    assert.equal(productAtLimit.status, 403, 'product creation must enforce the assigned plan maxProducts at runtime');
+    assert.equal(productRequest.status, 201, 'Maker can submit product creation through the approval workflow');
+    const productRequestPayload = await productRequest.json() as { request?: { id?: string } };
+    assert.ok(productRequestPayload.request?.id, 'product approval request id must be returned');
+    const productAtLimit = await request(`/api/inventory-approvals/${productRequestPayload.request.id}/review`, 'POST', {
+      decision: 'approve',
+    }, checkerHeaders);
+    assert.equal(productAtLimit.status, 409, 'Checker approval must enforce the assigned plan maxProducts at runtime');
+    const productLimitPayload = await productAtLimit.json() as { error?: string };
+    assert.match(productLimitPayload.error || '', /product limit reached/i, 'quota failure must be distinguishable from approval workflow guards');
 
     const staffAtLimit = await request('/api/staff', 'POST', {
       tenantId: tenantA.id,
