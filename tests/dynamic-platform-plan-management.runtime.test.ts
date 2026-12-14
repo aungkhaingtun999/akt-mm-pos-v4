@@ -34,6 +34,8 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
     const { createInitialDatabase } = await import('../server/seed.ts');
     const { signSessionToken } = await import('../server/auth.ts');
     const initial = createInitialDatabase();
+    // Simulate an older/partial persisted catalog: built-in Enterprise is absent.
+    initial.planDefinitions = (initial.planDefinitions || []).filter((plan) => plan.tier !== 'enterprise');
     initial.platformConfig.superAdminTotpEnabled = true;
     const tenantA = initial.tenants.find((tenant) => tenant.id === 'ten_mingalar_mart');
     const tenantB = initial.tenants.find((tenant) => tenant.id === 'ten_shwe_bistro');
