@@ -572,6 +572,15 @@ function assertTenantAccess(auth: AuthUser, tenantId: string, res: express.Respo
   return false;
 }
 
+function assertCustomerStoreOperator(auth: AuthUser, res: express.Response): boolean {
+  if (auth.role !== 'super_admin') return true;
+  res.status(403).json({
+    error: 'Platform App Owner accounts cannot perform customer store operations. Sign in with an authorized tenant staff account.',
+    code: 'PLATFORM_OWNER_STORE_OPERATION_BLOCKED',
+  });
+  return false;
+}
+
 function hasPermission(auth: AuthUser, key: keyof StaffPermissions): boolean {
   if (auth.role === 'super_admin') return true;
   return Boolean(auth.permissions[key]);
@@ -2741,6 +2750,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const body = req.body as {
       tenantId?: string;
       checkoutRequestId?: string;
@@ -3065,6 +3075,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'processRefund')) {
       res.status(403).json({ error: 'Refund / Exchange permission required.' });
       return;
@@ -3740,6 +3751,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'closeShift')) {
       res.status(403).json({ error: 'Shift permission required to open a shift.' });
       return;
@@ -3778,6 +3790,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'closeShift')) {
       res.status(403).json({ error: 'Your role does not have permission to close shifts.' });
       return;
