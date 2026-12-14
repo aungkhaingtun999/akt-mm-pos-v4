@@ -1708,7 +1708,29 @@ export async function startServer() {
       customMaxProducts?: number | null;
       customMaxStaff?: number | null;
       featureFlags?: Partial<TenantFeatureFlags>;
+      confirmationText?: string;
     };
+
+    const requiresTenantConfirmation =
+      auth.role === 'super_admin' && (
+        body.planTier !== undefined ||
+        body.status !== undefined ||
+        body.renewDays !== undefined ||
+        body.monthlyFeeMmk !== undefined ||
+        body.expiresAt !== undefined ||
+        body.customMaxProducts !== undefined ||
+        body.customMaxStaff !== undefined ||
+        body.featureFlags !== undefined ||
+        body.businessMode !== undefined ||
+        body.name !== undefined ||
+        body.city !== undefined ||
+        body.ownerName !== undefined ||
+        body.ownerEmail !== undefined
+      );
+    if (requiresTenantConfirmation && body.confirmationText !== `SAVE ${tenant.name}`) {
+      res.status(400).json({ error: `Type exactly "SAVE ${tenant.name}" to confirm this tenant change.` });
+      return;
+    }
 
     const isPlanOrStatusEdit =
       body.planTier !== undefined ||
@@ -1847,13 +1869,19 @@ export async function startServer() {
       res.status(403).json({ error: 'Super Admin role required to delete tenants.' });
       return;
     }
-    if (db.tenants.length <= 1) {
-      res.status(400).json({ error: 'Cannot delete the last remaining tenant store.' });
-      return;
-    }
     const idx = db.tenants.findIndex((t) => t.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'Tenant not found.' });
+      return;
+    }
+    const tenantToDelete = db.tenants[idx];
+    const confirmationText = (req.body as { confirmationText?: unknown } | undefined)?.confirmationText;
+    if (confirmationText !== `DELETE ${tenantToDelete.name}`) {
+      res.status(400).json({ error: `Type exactly "DELETE ${tenantToDelete.name}" to confirm tenant deletion.` });
+      return;
+    }
+    if (db.tenants.length <= 1) {
+      res.status(400).json({ error: 'Cannot delete the last remaining tenant store.' });
       return;
     }
     const [removed] = db.tenants.splice(idx, 1);
@@ -1868,6 +1896,7 @@ export async function startServer() {
     db.inventoryApprovalRequests = (db.inventoryApprovalRequests || []).filter((r) => r.tenantId !== removed.id);
     db.expenses = db.expenses.filter((e) => e.tenantId !== removed.id);
     db.heldTickets = db.heldTickets.filter((h) => h.tenantId !== removed.id);
+    db.rentalInvoices = (db.rentalInvoices || []).filter((invoice) => invoice.tenantId !== removed.id);
 
     recordAudit(db, req, {
       tenantName: removed.name,
