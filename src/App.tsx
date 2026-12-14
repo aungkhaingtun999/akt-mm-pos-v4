@@ -699,13 +699,16 @@ export default function App() {
       businessMode: BusinessMode;
       taxRatePercent: number;
       receiptFooter: string;
-    }
+    },
+    confirmationText?: string,
   ) => {
-    await fetch(`/api/tenants/${tenantId}`, {
+    const res = await fetch(`/api/tenants/${tenantId}`, {
       method: 'PATCH',
       headers: authHeaders(),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, ...(confirmationText ? { confirmationText } : {}) }),
     });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Unable to save store settings.');
     await fetchBootstrap();
   };
 
