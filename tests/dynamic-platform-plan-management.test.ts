@@ -16,6 +16,10 @@ test('plan catalog endpoints are restricted to Super Admin and require reason pl
   assert.match(routes, /reason\.length > 500/);
   assert.match(routes, /Subscription Plan Created/);
   assert.match(routes, /Subscription Plan Updated/);
+  assert.match(routes, /app\.post\('\/api\/plans\/:tier\/deactivate'/);
+  assert.match(routes, /DEACTIVATE PLAN/);
+  assert.match(routes, /Subscription Plan Deactivated/);
+  assert.match(routes, /activeTenantCount/);
 });
 
 test('plan catalog is persisted and backward compatible with built-in plans', () => {
@@ -29,6 +33,8 @@ test('tenant provisioning, plan changes, product import, and staff limits use dy
   assert.doesNotMatch(server, /PLAN_CATALOG\[tenant\.planTier\]/);
   assert.match(server, /getPlanCatalog\(db\)\[tenant\.planTier\]/);
   assert.match(server, /getPlanCatalog\(db\)\[body\.planTier\]/);
+  assert.match(server, /A deactivated plan cannot be newly assigned/);
+  assert.match(server, /Choose an active subscription plan/);
 });
 
 test('only Super Admin bootstrap receives the full plan catalog', () => {
@@ -43,5 +49,8 @@ test('Super Admin can edit plans with exact confirmation and tenant custom plan 
   assert.match(ui, /onUpdatePlan\(editingPlanTier, planDraft, reason, `SAVE PLAN/);
   assert.match(ui, /plans\.find\(\(p\) => p\.tier === pendingPayload\.planTier\)/);
   assert.match(ui, /setEditingPlanTier\(null\)/);
+  assert.match(ui, /DEACTIVATE PLAN/);
+  assert.match(ui, /planConfirmation\.trim\(\)/);
+  assert.match(ui, /plan\.isActive !== false/);
   assert.match(app, /onUpdatePlan=\{handleUpdatePlan\}/);
 });
