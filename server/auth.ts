@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { PLAN_CATALOG } from '../src/types/pos.ts';
 import type { OperatorRole, PosDatabase, StaffMember } from '../src/types/pos.ts';
 
 const SESSION_SECRET =
@@ -217,9 +218,13 @@ export function sanitizeDatabaseForUser(
     broadcastNotice: db.platformConfig.broadcastNotice,
   };
 
+  const planForTenant = (tenant: PosDatabase['tenants'][number]) =>
+    db.planDefinitions?.find((plan) => plan.tier === tenant.planTier) || PLAN_CATALOG[tenant.planTier];
+
   if (auth.role === 'super_admin') {
     return {
       ...db,
+      tenants: db.tenants.map((tenant) => ({ ...tenant, assignedPlan: planForTenant(tenant) })),
       staff: db.staff.map(sanitizeStaff),
       platformConfig: cleanPlatform,
     };
@@ -227,7 +232,7 @@ export function sanitizeDatabaseForUser(
 
   const tid = auth.tenantId || '';
   return {
-    tenants: db.tenants.filter((t) => t.id === tid),
+    tenants: db.tenants.filter((t) => t.id === tid).map((tenant) => ({ ...tenant, assignedPlan: planForTenant(tenant) })),
     products: db.products.filter((p) => p.tenantId === tid),
     orders: db.orders.filter((o) => o.tenantId === tid),
     tables: db.tables.filter((t) => t.tenantId === tid),
