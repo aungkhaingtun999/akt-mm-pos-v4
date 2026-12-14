@@ -139,6 +139,15 @@ export function applySqliteStockDelta(
       };
     }
 
+    const existing = db.prepare(`
+      SELECT quantity FROM branch_stock_balances
+      WHERE tenant_id = ? AND location_id = ? AND product_id = ? AND variant_id = ?
+    `).get(input.tenantId, input.locationId, input.productId, input.variantId) as QuantityRow | undefined;
+    const expectedQuantity = (existing?.quantity ?? 0) + input.delta;
+    if (!Number.isSafeInteger(expectedQuantity) || expectedQuantity < 0) {
+      throw new Error('Insufficient branch stock or invalid resulting balance.');
+    }
+
     const balance = db.prepare(`
       INSERT INTO branch_stock_balances
         (tenant_id, location_id, product_id, variant_id, quantity, updated_at)
