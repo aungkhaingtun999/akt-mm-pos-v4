@@ -56,3 +56,12 @@ test('Super Admin can edit plans with exact confirmation and tenant custom plan 
   assert.match(ui, /plan\.isActive !== false/);
   assert.match(app, /onUpdatePlan=\{handleUpdatePlan\}/);
 });
+
+test('plan update API validates optional field types and numeric bounds before mutation', () => {
+  const updateRoute = server.slice(server.indexOf("app.patch('/api/plans/:tier'"), server.indexOf("app.post('/api/plans/:tier/deactivate'"));
+  assert.match(updateRoute, /typeof body\.name !== 'string'/);
+  assert.match(updateRoute, /typeof body\.targetAudience !== 'string'/);
+  assert.match(updateRoute, /typeof body\.offlineSync !== 'boolean'/);
+  assert.match(updateRoute, /Number\.isSafeInteger\(value\)/);
+  assert.match(updateRoute, /A valid plan update object is required/);
+});
