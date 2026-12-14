@@ -100,7 +100,8 @@ const AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const AUTO_BACKUP_RETENTION = 30;
 
 function getPlanCatalog(db: PosDatabase): Record<string, PlanDefinition> {
-  const definitions = Array.isArray(db.planDefinitions) && db.planDefinitions.length ? db.planDefinitions : Object.values(PLAN_CATALOG);
+  // Keep built-in tiers available for legacy/partial catalogs while allowing persisted definitions to override them.
+  const definitions = [...Object.values(PLAN_CATALOG), ...(Array.isArray(db.planDefinitions) ? db.planDefinitions : [])];
   return Object.fromEntries(definitions.map((plan) => [plan.tier, plan]));
 }
 
