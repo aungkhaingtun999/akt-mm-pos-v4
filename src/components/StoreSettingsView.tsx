@@ -9,6 +9,8 @@ import { Plus, Trash2 } from 'lucide-react';
 import type { BusinessMode, RestaurantTable, Tenant } from '../types/pos';
 import { PLAN_CATALOG } from '../types/pos';
 import type { CopyDict } from '../lib/i18n';
+import { describeTenantChanges, type TenantAdminUpdatePayload } from '../lib/tenant-confirmation';
+import { TenantChangeConfirmDialog } from './TenantChangeConfirmDialog';
 
 interface StoreSettingsViewProps {
   tenant: Tenant;
@@ -26,7 +28,8 @@ interface StoreSettingsViewProps {
       businessMode: BusinessMode;
       taxRatePercent: number;
       receiptFooter: string;
-    }
+    },
+    confirmationText?: string,
   ) => Promise<void>;
   onAddTable: (payload: { tenantId: string; label: string; seats: number }) => Promise<void>;
   onDeleteTable: (tableId: string) => Promise<void>;
@@ -57,6 +60,10 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
   const [receiptFooter, setReceiptFooter] = useState(tenant.receiptFooter);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [settingsConfirmOpen, setSettingsConfirmOpen] = useState(false);
+  const [settingsConfirmBusy, setSettingsConfirmBusy] = useState(false);
+  const [settingsConfirmError, setSettingsConfirmError] = useState<string | null>(null);
+  const [settingsDraft, setSettingsDraft] = useState<TenantAdminUpdatePayload | null>(null);
 
   const [newTableLabel, setNewTableLabel] = useState('');
   const [newTableSeats, setNewTableSeats] = useState('4');
@@ -65,18 +72,49 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setSavedMsg(null);
+    const payload: TenantAdminUpdatePayload = {
+      name: name.trim(),
+      businessMode,
+      taxRatePercent: Number(taxRatePercent) || 0,
+      receiptFooter,
+    };
+    if (isApplicationOwner) {
+      setSettingsDraft(payload);
+      setSettingsConfirmError(null);
+      setSettingsConfirmOpen(true);
+      return;
+    }
+
+    setSaving(true);
     try {
-      await onSaveSettings(tenant.id, {
-        name,
-        businessMode,
-        taxRatePercent: Number(taxRatePercent) || 0,
-        receiptFooter,
-      });
+      await onSaveSettings(tenant.id, payload);
       setSavedMsg('Store settings & industry mode updated.');
+    } catch (error) {
+      setSavedMsg(error instanceof Error ? error.message : 'Unable to save store settings.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleConfirmSettings = async (confirmationText: string) => {
+    if (!settingsDraft) return;
+    setSettingsConfirmBusy(true);
+    setSettingsConfirmError(null);
+    try {
+      await onSaveSettings(tenant.id, settingsDraft as {
+        name: string;
+        businessMode: BusinessMode;
+        taxRatePercent: number;
+        receiptFooter: string;
+      }, confirmationText);
+      setSavedMsg('Store settings & industry mode updated.');
+      setSettingsConfirmOpen(false);
+      setSettingsDraft(null);
+    } catch (error) {
+      setSettingsConfirmError(error instanceof Error ? error.message : 'Unable to save store settings.');
+    } finally {
+      setSettingsConfirmBusy(false);
     }
   };
 
@@ -446,6 +484,25 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
         </form>
 
       </div>
+
+      {settingsConfirmOpen && settingsDraft && (
+        <TenantChangeConfirmDialog
+          key={tenant.id}
+          open
+          tenantName={tenant.name}
+          action="SAVE"
+          summary={describeTenantChanges(tenant, settingsDraft)}
+          busy={settingsConfirmBusy}
+          error={settingsConfirmError}
+          onCancel={() => {
+            if (!settingsConfirmBusy) {
+              setSettingsConfirmOpen(false);
+              setSettingsDraft(null);
+            }
+          }}
+          onConfirm={handleConfirmSettings}
+        />
+      )}
 
       {tenant.businessMode === 'restaurant' && (
         <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
