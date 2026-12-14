@@ -1669,6 +1669,9 @@ export async function startServer() {
     const db = ensureDb(); const auth = requireAuth(req, res, db); if (!auth) return;
     if (auth.role !== 'super_admin') { res.status(403).json({ error: 'Super Admin role required.' }); return; }
     const body = req.body as Partial<PlanDefinition> & { reason?: string; confirmationText?: string };
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'A valid plan creation object is required.' }); return;
+    }
     const tier = String(body.tier || '').trim().toLowerCase(), name = String(body.name || '').trim(), reason = String(body.reason || '').trim();
     if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(tier) || getPlanCatalog(db)[tier]) { res.status(400).json({ error: 'Plan code must be unique (2–40 lowercase letters, numbers, _ or -).' }); return; }
     if (!name || name.length > 60 || reason.length < 10 || reason.length > 500 || body.confirmationText !== `CREATE PLAN ${tier.toUpperCase()}`) { res.status(400).json({ error: 'Plan name, reason (10–500 chars), and exact confirmation are required.' }); return; }
@@ -1730,7 +1733,10 @@ export async function startServer() {
     if (!current) { res.status(404).json({ error: 'Plan not found.' }); return; }
     if (!isPlanActive(current)) { res.status(409).json({ error: 'Plan is already deactivated.' }); return; }
     const body = req.body as { reason?: string; confirmationText?: string };
-    const reason = String(body.reason || '').trim();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'A valid plan deactivation object is required.' }); return;
+    }
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
     if (reason.length < 10 || reason.length > 500 || body.confirmationText !== `DEACTIVATE PLAN ${tier.toUpperCase()}`) {
       res.status(400).json({ error: 'A reason (10–500 characters) and exact deactivation confirmation are required.' }); return;
     }
