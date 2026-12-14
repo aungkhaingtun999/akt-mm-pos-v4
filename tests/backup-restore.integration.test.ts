@@ -255,7 +255,7 @@ test('isolated full backup and restore preserves business data and app settings'
   const invalidRestore = await callApi(
     'POST',
     '/api/backup/restore',
-    { ...backup, sha256: '0'.repeat(64) },
+    { ...backup, sha256: '0'.repeat(64), reason: 'Integration test invalid checksum rejection', confirmationText: 'RESTORE FULL APPLICATION BACKUP' },
     session.token,
   );
 
@@ -286,7 +286,7 @@ test('isolated full backup and restore preserves business data and app settings'
   const restoreResponse = await callApi(
     'POST',
     '/api/backup/restore',
-    restoredBackup,
+    { ...restoredBackup, reason: 'Integration test verified full backup restore', confirmationText: 'RESTORE FULL APPLICATION BACKUP' },
     session.token,
   );
 
