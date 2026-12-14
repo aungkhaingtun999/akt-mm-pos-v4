@@ -83,8 +83,13 @@ export function applySqliteStockBatch(
 
   const normalized = [...totals.values()]
     .filter((line) => line.delta !== 0)
-    .sort((a, b) => JSON.stringify([a.locationId, a.productId, a.variantId])
-      .localeCompare(JSON.stringify([b.locationId, b.productId, b.variantId])));
+    .sort((a, b) => {
+      const keyA = JSON.stringify([a.locationId, a.productId, a.variantId]);
+      const keyB = JSON.stringify([b.locationId, b.productId, b.variantId]);
+      // Use code-point ordering so the idempotency fingerprint is independent
+      // of machine locale and Intl collation settings.
+      return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
+    });
   if (normalized.length === 0) {
     throw new Error('Stock batch has no non-zero aggregated movements.');
   }
