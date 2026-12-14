@@ -1031,6 +1031,7 @@ export default function App() {
     return (
       <RentalAdminApp
         tenants={data.tenants}
+        plans={data.planDefinitions?.length ? data.planDefinitions : Object.values(PLAN_CATALOG)}
         products={data.products}
         orders={data.orders}
         staff={data.staff}
