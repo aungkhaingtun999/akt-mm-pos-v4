@@ -123,14 +123,16 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
 
     const edited = await request('/api/plans/custom_gold', 'PATCH', {
       monthlyFeeMmk: 225000,
-      maxStaff: 35,
-      reason: 'Adjust the custom tier after review.',
+      maxProducts: 1,
+      maxStaff: 1,
+      reason: 'Set deliberately low limits to verify runtime quota enforcement.',
       confirmationText: 'SAVE PLAN CUSTOM_GOLD',
     });
     assert.equal(edited.status, 200);
     const editedPayload = await edited.json() as { plan?: { monthlyFeeMmk?: number; maxStaff?: number } };
     assert.equal(editedPayload.plan?.monthlyFeeMmk, 225000);
-    assert.equal(editedPayload.plan?.maxStaff, 35);
+    assert.equal(editedPayload.plan?.maxProducts, 1);
+    assert.equal(editedPayload.plan?.maxStaff, 1);
 
     const assigned = await request(`/api/tenants/${tenantA.id}`, 'PATCH', {
       planTier: 'custom_gold',
@@ -138,6 +140,25 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
       confirmationText: `SAVE ${tenantA.name}`,
     });
     assert.equal(assigned.status, 200, 'an active custom plan can be assigned to an existing tenant');
+
+    // Exercise real tenant HTTP routes against the dynamically assigned limits.
+    const productAtLimit = await request('/api/products', 'POST', {
+      tenantId: tenantA.id,
+      title: 'Must Be Blocked By Dynamic Product Quota',
+      priceMmk: 2500,
+      inventoryQty: 0,
+    }, managerHeaders);
+    assert.equal(productAtLimit.status, 403, 'product creation must enforce the assigned plan maxProducts at runtime');
+
+    const staffAtLimit = await request('/api/staff', 'POST', {
+      tenantId: tenantA.id,
+      name: 'Must Be Blocked By Dynamic Staff Quota',
+      email: 'quota-blocked-staff@example.invalid',
+      role: 'cashier',
+      password: 'StrongRuntimePassword!2026',
+      reason: 'Verify assigned plan staff quota is enforced.',
+    });
+    assert.equal(staffAtLimit.status, 403, 'staff creation must enforce the assigned plan maxStaff at runtime');
 
     const provisioned = await request('/api/tenants', 'POST', {
       name: 'Dynamic Plan Runtime Shop',
@@ -169,6 +190,9 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
     assert.equal(persisted.planDefinitions.find((plan) => plan.tier === 'custom_gold')?.isActive, false);
     assert.equal(persisted.tenants.find((tenant) => tenant.id === tenantA.id)?.planTier, 'custom_gold');
     assert.equal(persisted.tenants.find((tenant) => tenant.id === provisionedPayload.tenant?.id)?.monthlyFeeMmk, 225000);
+    assert.ok(persisted.adminAuditLogs.some((entry) => entry.action === 'Subscription Plan Created'));
+    assert.ok(persisted.adminAuditLogs.some((entry) => entry.action === 'Subscription Plan Updated'));
+    assert.ok(persisted.adminAuditLogs.some((entry) => entry.action === 'Plan Updated'));
     assert.ok(persisted.adminAuditLogs.some((entry) => entry.action === 'Subscription Plan Deactivated'));
 
     const rejectedProvision = await request('/api/tenants', 'POST', {
