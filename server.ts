@@ -2338,7 +2338,7 @@ export async function startServer() {
       return;
     }
 
-    const plan = PLAN_CATALOG[tenant.planTier];
+    const plan = getPlanCatalog(db)[tenant.planTier];
     const maxProducts = tenant.customMaxProducts || plan.maxProducts;
     let currentProductCount = db.products.filter((p) => p.tenantId === tenant.id).length;
     const upsertBySku = body.upsertBySku !== false;
@@ -3919,7 +3919,7 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, tenant.id, res)) return;
-    const plan = PLAN_CATALOG[tenant.planTier];
+    const plan = getPlanCatalog(db)[tenant.planTier];
     const maxStaff = tenant.customMaxStaff || plan.maxStaff;
     const currentStaffCount = db.staff.filter((s) => s.tenantId === tenant.id && s.active).length;
     if (db.platformConfig?.enforcePlanLimits !== false && currentStaffCount >= maxStaff) {
