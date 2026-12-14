@@ -120,6 +120,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [selectedModifiers, setSelectedModifiers] = useState<Record<string, SelectedModifier[]>>({});
 
+  const [checkoutRequestId, setCheckoutRequestId] = useState(() => crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
 
@@ -323,6 +324,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     setFeedback(null);
     try {
       const order = await onCompleteOrder({
+        checkoutRequestId,
         tenantId: tenant.id,
         customerId: selectedCustomerId || undefined,
         customerName: customerName.trim(),
@@ -348,6 +350,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       });
 
       setCart([]);
+      setCheckoutRequestId(crypto.randomUUID());
       setDiscountInput('0');
       setCashTenderedInput('');
       setSplitCashInput('');
