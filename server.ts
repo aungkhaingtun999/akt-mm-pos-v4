@@ -103,6 +103,10 @@ function getPlanCatalog(db: PosDatabase): Record<string, PlanDefinition> {
   const definitions = Array.isArray(db.planDefinitions) && db.planDefinitions.length ? db.planDefinitions : Object.values(PLAN_CATALOG);
   return Object.fromEntries(definitions.map((plan) => [plan.tier, plan]));
 }
+
+function isPlanActive(plan: PlanDefinition | undefined): boolean {
+  return Boolean(plan) && plan!.isActive !== false;
+}
 const SUPABASE_URL = process.env.SUPABASE_URL?.trim() || '';
 const SUPABASE_SERVER_KEY =
   process.env.SUPABASE_SECRET_KEY?.trim() ||
@@ -1670,7 +1674,7 @@ export async function startServer() {
     if (!name || name.length > 60 || reason.length < 10 || reason.length > 500 || body.confirmationText !== `CREATE PLAN ${tier.toUpperCase()}`) { res.status(400).json({ error: 'Plan name, reason (10–500 chars), and exact confirmation are required.' }); return; }
     const nums = [body.monthlyFeeMmk, body.maxProducts, body.maxStaff, body.maxLocations];
     if (nums.some(v => typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) || typeof body.offlineSync !== 'boolean') { res.status(400).json({ error: 'Price and limits must be positive whole numbers.' }); return; }
-    const plan: PlanDefinition = { tier, name, targetAudience: String(body.targetAudience || '').trim().slice(0,120), monthlyFeeMmk: body.monthlyFeeMmk!, maxProducts: body.maxProducts!, maxStaff: body.maxStaff!, maxLocations: body.maxLocations!, offlineSync: body.offlineSync! };
+    const plan: PlanDefinition = { tier, name, targetAudience: String(body.targetAudience || '').trim().slice(0,120), monthlyFeeMmk: body.monthlyFeeMmk!, maxProducts: body.maxProducts!, maxStaff: body.maxStaff!, maxLocations: body.maxLocations!, offlineSync: body.offlineSync!, isActive: true };
     db.planDefinitions = [...Object.values(getPlanCatalog(db)), plan];
     recordAudit(db, req, { tenantName: 'Platform Global', action: 'Subscription Plan Created', detail: `Created ${name} (${tier}). Reason: ${reason}` });
     saveDb(db); res.status(201).json({ plan });
@@ -1688,6 +1692,23 @@ export async function startServer() {
     db.planDefinitions = Object.values({ ...catalog, [tier]: next });
     recordAudit(db, req, { tenantName: 'Platform Global', action: 'Subscription Plan Updated', detail: `Updated ${next.name} (${tier}). Reason: ${reason}` });
     saveDb(db); res.json({ plan: next });
+  });
+  app.post('/api/plans/:tier/deactivate', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb(); const auth = requireAuth(req, res, db); if (!auth) return;
+    if (auth.role !== 'super_admin') { res.status(403).json({ error: 'Super Admin role required.' }); return; }
+    const tier = String(req.params.tier || '').toLowerCase(), catalog = getPlanCatalog(db), current = catalog[tier];
+    if (!current) { res.status(404).json({ error: 'Plan not found.' }); return; }
+    if (!isPlanActive(current)) { res.status(409).json({ error: 'Plan is already deactivated.' }); return; }
+    const body = req.body as { reason?: string; confirmationText?: string };
+    const reason = String(body.reason || '').trim();
+    if (reason.length < 10 || reason.length > 500 || body.confirmationText !== `DEACTIVATE PLAN ${tier.toUpperCase()}`) {
+      res.status(400).json({ error: 'A reason (10–500 characters) and exact deactivation confirmation are required.' }); return;
+    }
+    const activeTenantCount = db.tenants.filter((tenant) => tenant.planTier === tier && tenant.status !== 'suspended').length;
+    const next = { ...current, isActive: false };
+    db.planDefinitions = Object.values({ ...catalog, [tier]: next });
+    recordAudit(db, req, { tenantName: 'Platform Global', action: 'Subscription Plan Deactivated', detail: `Deactivated ${current.name} (${tier}); ${activeTenantCount} existing tenant(s) retain their assignment. Reason: ${reason}` });
+    saveDb(db); res.json({ plan: next, activeTenantCount });
   });
 
   app.post('/api/tenants', (req: AuthenticatedRequest, res) => {
@@ -1721,10 +1742,14 @@ export async function startServer() {
       }
     }
 
-    const planTier: PlanTier = body.planTier && getPlanCatalog(db)[body.planTier] ? body.planTier : 'starter';
+    const planTier: PlanTier = body.planTier || 'starter';
+    const plan = getPlanCatalog(db)[planTier];
+    if (!isPlanActive(plan)) {
+      res.status(400).json({ error: 'Choose an active subscription plan before creating a tenant.' });
+      return;
+    }
     const businessMode: BusinessMode =
       body.businessMode === 'restaurant' || body.businessMode === 'fashion' ? body.businessMode : 'retail';
-    const plan = getPlanCatalog(db)[planTier];
     const id = `ten_${Date.now()}`;
     const expires = new Date();
     expires.setDate(expires.getDate() + (db.platformConfig?.defaultTrialDays || 30));
@@ -1867,16 +1892,21 @@ export async function startServer() {
       return;
     }
 
-    if (body.planTier && getPlanCatalog(db)[body.planTier]) {
+    if (body.planTier) {
+      const selectedPlan = getPlanCatalog(db)[body.planTier];
+      if (!selectedPlan) { res.status(400).json({ error: 'Selected subscription plan does not exist.' }); return; }
+      if (body.planTier !== tenant.planTier && !isPlanActive(selectedPlan)) {
+        res.status(400).json({ error: 'A deactivated plan cannot be newly assigned to a tenant.' }); return;
+      }
       tenant.planTier = body.planTier;
       if (typeof body.monthlyFeeMmk !== 'number') {
-        tenant.monthlyFeeMmk = getPlanCatalog(db)[body.planTier].monthlyFeeMmk;
+        tenant.monthlyFeeMmk = selectedPlan.monthlyFeeMmk;
       }
       recordAudit(db, req, {
         tenantId: tenant.id,
         tenantName: tenant.name,
         action: 'Plan Updated',
-        detail: `Switched subscription plan to ${getPlanCatalog(db)[body.planTier].name}.`,
+        detail: `Switched subscription plan to ${selectedPlan.name}.`,
       });
     }
     if (typeof body.monthlyFeeMmk === 'number' && body.monthlyFeeMmk >= 0) {
