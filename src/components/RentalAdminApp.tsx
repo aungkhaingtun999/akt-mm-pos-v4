@@ -727,6 +727,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                       setModuleTenantId(t.id);
                       setCustomProdInput(t.customMaxProducts ? String(t.customMaxProducts) : '');
                       setCustomStaffInput(t.customMaxStaff ? String(t.customMaxStaff) : '');
+                      setModuleFlagDraft({});
                     }}
                     className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left text-xs ${
                       selectedModuleTenant.id === t.id
@@ -766,7 +767,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                     { key: 'staffRbac', label: 'Multi-Staff Accounts & RBAC Controls' },
                   ] as const
                 ).map((item) => {
-                  const flags = selectedModuleTenant.featureFlags || DEFAULT_FLAGS;
+                  const flags = { ...(selectedModuleTenant.featureFlags || DEFAULT_FLAGS), ...moduleFlagDraft };
                   const enabled = flags[item.key];
                   return (
                     <label
@@ -778,9 +779,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                         type="checkbox"
                         checked={enabled}
                         onChange={(e) =>
-                          onUpdateTenant(selectedModuleTenant.id, {
-                            featureFlags: { [item.key]: e.target.checked },
-                          })
+                          setModuleFlagDraft((previous) => ({ ...previous, [item.key]: e.target.checked }))
                         }
                         className="h-4 w-4 rounded border-slate-300 text-blue-700"
                       />
@@ -788,6 +787,19 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                   );
                 })}
               </div>
+              {Object.keys(moduleFlagDraft).length > 0 && (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <span className="mr-auto text-[11px] font-semibold text-amber-800">Unsaved module changes</span>
+                  <button type="button" onClick={() => setModuleFlagDraft({})} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600">Cancel</button>
+                  <button
+                    type="button"
+                    onClick={() => openUpdateConfirmation(selectedModuleTenant, { featureFlags: moduleFlagDraft })}
+                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+                  >
+                    Save Module Changes
+                  </button>
+                </div>
+              )}
 
               <div className="border-t border-slate-200 pt-4 space-y-3">
                 <h4 className="text-xs font-semibold text-slate-900">Custom Quota Overrides (Optional)</h4>
@@ -823,7 +835,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      onUpdateTenant(selectedModuleTenant.id, {
+                      openUpdateConfirmation(selectedModuleTenant, {
                         customMaxProducts: customProdInput ? Number(customProdInput) : null,
                         customMaxStaff: customStaffInput ? Number(customStaffInput) : null,
                       })
