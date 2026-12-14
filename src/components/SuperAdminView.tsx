@@ -44,6 +44,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
 }) => {
   const [showNewModal, setShowNewModal] = useState(false);
   const [showPlanModal, setShowPlanModal] = useState(false);
+  const [editingPlanTier, setEditingPlanTier] = useState<string | null>(null);
   const [planDraft, setPlanDraft] = useState<PlanDefinition>({ tier: '', name: '', targetAudience: '', monthlyFeeMmk: 35000, maxProducts: 50, maxStaff: 2, maxLocations: 1, offlineSync: false });
   const [planReason, setPlanReason] = useState('');
   const [planBusy, setPlanBusy] = useState(false);
@@ -238,8 +239,9 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
           const tier = p.tier;
           return (
             <div key={tier} className="rounded-xl border border-slate-200 bg-white p-4">
-              <div className="flex items-baseline justify-between">
-                <h3 className="text-sm font-semibold text-slate-900">{p.name}</h3>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-baseline gap-2"><h3 className="text-sm font-semibold text-slate-900">{p.name}</h3><span className="text-[10px] text-slate-400">{p.tier}</span></div>
+                <button type="button" onClick={() => { setEditingPlanTier(p.tier); setPlanDraft({ ...p }); setPlanReason(""); setPlanError(null); setShowPlanModal(true); }} className="rounded border px-2 py-1 text-[11px] font-medium text-slate-700">Edit</button>
                 <span className="font-mono text-sm font-bold tabular-nums text-slate-900">
                   {formatMmk(p.monthlyFeeMmk)}/mo
                 </span>
@@ -375,7 +377,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                               businessMode: pendingPayload.businessMode ?? t.businessMode,
                               planTier: pendingPayload.planTier ?? t.planTier,
                               status: pendingPayload.status ?? t.status,
-                              monthlyFeeMmk: pendingPayload.monthlyFeeMmk ?? (pendingPayload.planTier ? PLAN_CATALOG[pendingPayload.planTier].monthlyFeeMmk : t.monthlyFeeMmk),
+                              monthlyFeeMmk: pendingPayload.monthlyFeeMmk ?? (pendingPayload.planTier ? (plans.find((p) => p.tier === pendingPayload.planTier)?.monthlyFeeMmk ?? t.monthlyFeeMmk) : t.monthlyFeeMmk),
                               expiresAt: pendingPayload.expiresAt ?? t.expiresAt,
                               customMaxProducts: pendingPayload.customMaxProducts === null ? undefined : pendingPayload.customMaxProducts ?? t.customMaxProducts,
                               customMaxStaff: pendingPayload.customMaxStaff === null ? undefined : pendingPayload.customMaxStaff ?? t.customMaxStaff,
@@ -525,14 +527,15 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
             event.preventDefault(); setPlanBusy(true); setPlanError(null);
             const reason = planReason.trim();
             try {
-              await onCreatePlan(planDraft, reason, `CREATE PLAN ${planDraft.tier.toUpperCase()}`);
+              if (editingPlanTier) await onUpdatePlan(editingPlanTier, planDraft, reason, `SAVE PLAN ${editingPlanTier.toUpperCase()}`);
+              else await onCreatePlan(planDraft, reason, `CREATE PLAN ${planDraft.tier.toUpperCase()}`);
               setShowPlanModal(false);
             } catch (error) { setPlanError(error instanceof Error ? error.message : 'Unable to create plan.'); }
             finally { setPlanBusy(false); }
           }}>
-            <div className="flex items-center justify-between"><h3 className="font-semibold">Create Subscription Plan</h3><button type="button" onClick={() => setShowPlanModal(false)}><X className="h-4 w-4"/></button></div>
+            <div className="flex items-center justify-between"><h3 className="font-semibold">{editingPlanTier ? 'Edit Subscription Plan' : 'Create Subscription Plan'}</h3><button type="button" onClick={() => setShowPlanModal(false)}><X className="h-4 w-4"/></button></div>
             <div className="grid grid-cols-2 gap-3">
-              <label>Plan Code<input required pattern="[a-z0-9][a-z0-9_-]{1,39}" value={planDraft.tier} onChange={e=>setPlanDraft({...planDraft,tier:e.target.value.toLowerCase()})} placeholder="business_plus" className="mt-1 w-full rounded border p-2"/></label>
+              <label>Plan Code<input required pattern="[a-z0-9][a-z0-9_-]{1,39}" value={planDraft.tier} disabled={Boolean(editingPlanTier)} onChange={e=>setPlanDraft({...planDraft,tier:e.target.value.toLowerCase()})} placeholder="business_plus" className="mt-1 w-full rounded border p-2"/></label>
               <label>Plan Name<input required maxLength={60} value={planDraft.name} onChange={e=>setPlanDraft({...planDraft,name:e.target.value})} className="mt-1 w-full rounded border p-2"/></label>
               <label>Monthly Fee (MMK)<input required type="number" min="1" step="1" value={planDraft.monthlyFeeMmk} onChange={e=>setPlanDraft({...planDraft,monthlyFeeMmk:Number(e.target.value)})} className="mt-1 w-full rounded border p-2"/></label>
               <label>Max Products<input required type="number" min="1" step="1" value={planDraft.maxProducts} onChange={e=>setPlanDraft({...planDraft,maxProducts:Number(e.target.value)})} className="mt-1 w-full rounded border p-2"/></label>
@@ -542,9 +545,9 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
             <label className="block">Target Audience<input value={planDraft.targetAudience} onChange={e=>setPlanDraft({...planDraft,targetAudience:e.target.value})} className="mt-1 w-full rounded border p-2"/></label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={planDraft.offlineSync} onChange={e=>setPlanDraft({...planDraft,offlineSync:e.target.checked})}/> Offline Sync included</label>
             <label className="block">Reason (10–500 characters)<textarea required minLength={10} maxLength={500} value={planReason} onChange={e=>setPlanReason(e.target.value)} className="mt-1 w-full rounded border p-2"/></label>
-            <p className="text-xs text-slate-500">Confirmation: CREATE PLAN {planDraft.tier.toUpperCase()}</p>
+            <p className="text-xs text-slate-500">Confirmation: {editingPlanTier ? `SAVE PLAN ${editingPlanTier.toUpperCase()}` : `CREATE PLAN ${planDraft.tier.toUpperCase()}`}</p>
             {planError && <p className="rounded bg-red-50 p-2 text-sm text-red-700">{planError}</p>}
-            <div className="flex justify-end gap-2"><button type="button" onClick={()=>setShowPlanModal(false)} className="rounded border px-3 py-2">Cancel</button><button disabled={planBusy || !planDraft.tier || planReason.trim().length<10} className="rounded bg-blue-700 px-3 py-2 font-semibold text-white disabled:opacity-50">{planBusy?'Saving…':'Create Plan'}</button></div>
+            <div className="flex justify-end gap-2"><button type="button" onClick={()=>setShowPlanModal(false)} className="rounded border px-3 py-2">Cancel</button><button disabled={planBusy || !planDraft.tier || planReason.trim().length<10} className="rounded bg-blue-700 px-3 py-2 font-semibold text-white disabled:opacity-50">{planBusy?'Saving…':editingPlanTier?'Save Plan':'Create Plan'}</button></div>
           </form>
         </div>
       )}
