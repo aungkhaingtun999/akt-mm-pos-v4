@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { PosDatabase } from '../src/types/pos';
 
 export type LegacyStockIssueCode =
-  | 'DUPLICATE_TENANT_ID'
+  | 'INVALID_PRODUCT_ID'\n  | 'INVALID_VARIANT_ID'\n  | 'DUPLICATE_TENANT_ID'
   | 'DUPLICATE_LOCATION_ID'
   | 'DUPLICATE_PRODUCT_ID'
   | 'MISSING_TENANT'
@@ -11,7 +11,7 @@ export type LegacyStockIssueCode =
   | 'LOCATION_TENANT_MISMATCH'
   | 'LOCATION_INACTIVE'
   | 'DUPLICATE_VARIANT_ID'
-  | 'INVALID_INVENTORY_QUANTITY';
+  | 'INVALID_INVENTORY_QUANTITY'\n  | 'TOTAL_QUANTITY_OVERFLOW';
 
 export interface LegacyStockIssue {
   code: LegacyStockIssueCode;
@@ -159,7 +159,7 @@ export function buildLegacyStockPreflightReport(db: PosDatabase): LegacyStockPre
   let validatedVariantCount = 0;
 
   for (const product of products) {
-    const productId = validId(product?.id) ? product.id : '(invalid-product-id)';
+    const productId = validId(product?.id) ? product.id : '(invalid-product-id)';\n    if (!validId(product?.id)) issues.push({ code: 'INVALID_PRODUCT_ID', severity: 'BLOCKER', productId, message: 'Product ID is missing or invalid.' });
     const tenantId = validId(product?.tenantId) ? product.tenantId : '(invalid-tenant-id)';
     const tenantExists = tenantById.has(tenantId) && tenantCounts.get(tenantId) === 1;
     if (!tenantExists) {
@@ -234,7 +234,7 @@ export function buildLegacyStockPreflightReport(db: PosDatabase): LegacyStockPre
   const groups = [...grouped.values()].sort((a, b) =>
     compareText(a.tenantId, b.tenantId) || compareText(a.locationId, b.locationId),
   );
-  const totalQuantity = groups.reduce((sum, group) => sum + group.totalQuantity, 0);
+  const totalQuantity = groups.reduce((sum, group) => sum + group.totalQuantity, 0);\n  if (!Number.isSafeInteger(totalQuantity)) issues.push({\n    code: 'TOTAL_QUANTITY_OVERFLOW', severity: 'BLOCKER',\n    message: 'Aggregate legacy stock total exceeds the safe integer range.',\n  });
 
   return {
     status: issues.length === 0 ? 'READY_FOR_REVIEW' : 'BLOCKED',
