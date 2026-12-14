@@ -1393,23 +1393,17 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
             </div>
 
             <form
-              onSubmit={async (e) => {
+              onSubmit={(e) => {
                 e.preventDefault();
-                setBusy(true);
-                try {
-                  await onUpdateTenant(editingTenant.id, {
-                    name: editingTenant.name,
-                    city: editingTenant.city,
-                    ownerName: editingTenant.ownerName,
-                    ownerEmail: editingTenant.ownerEmail,
-                    businessMode: editingTenant.businessMode,
-                    monthlyFeeMmk: editingTenant.monthlyFeeMmk,
-                    expiresAt: editingTenant.expiresAt,
-                  });
-                  setEditingTenant(null);
-                } finally {
-                  setBusy(false);
-                }
+                openUpdateConfirmation(editingTenant, {
+                  name: editingTenant.name.trim(),
+                  city: editingTenant.city.trim(),
+                  ownerName: editingTenant.ownerName.trim(),
+                  ownerEmail: editingTenant.ownerEmail.trim(),
+                  businessMode: editingTenant.businessMode,
+                  monthlyFeeMmk: editingTenant.monthlyFeeMmk,
+                  expiresAt: editingTenant.expiresAt,
+                });
               }}
               className="mt-4 space-y-3 text-xs"
             >
@@ -1500,15 +1494,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        await onDeleteTenant(editingTenant.id);
-                        setEditingTenant(null);
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
+                    onClick={() => openDeleteConfirmation(editingTenant)}
                     className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-medium text-red-700 hover:bg-red-100"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -1531,7 +1517,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                     disabled={busy}
                     className="rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white hover:bg-slate-800"
                   >
-                    {busy ? 'Saving...' : 'Save Changes'}
+                    Save Changes
                   </button>
                 </div>
               </div>
@@ -1541,6 +1527,28 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
       )}
 
       {/* Printable Rental Invoice Modal */}
+      {tenantConfirm && (() => {
+        const tenant = tenants.find((item) => item.id === tenantConfirm.tenantId);
+        if (!tenant) return null;
+        const action = tenantConfirm.kind === 'delete' ? 'DELETE' as const : 'SAVE' as const;
+        const summary = tenantConfirm.kind === 'delete'
+          ? ['Permanently remove this shop and all records linked to this tenant.']
+          : describeTenantChanges(tenant, tenantConfirm.payload);
+        return (
+          <TenantChangeConfirmDialog
+            key={`${tenant.id}-${tenantConfirm.kind}`}
+            open
+            tenantName={tenant.name}
+            action={action}
+            summary={summary}
+            busy={tenantConfirmBusy}
+            error={tenantConfirmError}
+            onCancel={() => { if (!tenantConfirmBusy) setTenantConfirm(null); }}
+            onConfirm={confirmTenantChange}
+          />
+        );
+      })()}
+
       {viewingInvoice && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
