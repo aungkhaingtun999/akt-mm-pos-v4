@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, Eye, EyeOff, Plus, RefreshCw, ShieldAlert, Sparkles, Store, X } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, Plus, RefreshCw, ShieldAlert, Sparkles, Store, X, Pencil, Trash2, Save } from 'lucide-react';
 import type { BusinessMode, PlanTier, Tenant, TenantStatus } from '../types/pos';
 import { PLAN_CATALOG } from '../types/pos';
 import { daysUntil, formatMmk, formatShortDate } from '../lib/format';
+import { describeTenantChanges, type TenantAdminUpdatePayload } from '../lib/tenant-confirmation';
+import { TenantChangeConfirmDialog } from './TenantChangeConfirmDialog';
 
 interface SuperAdminViewProps {
   tenants: Tenant[];
@@ -19,8 +21,10 @@ interface SuperAdminViewProps {
   }) => Promise<void>;
   onUpdateTenantPlan: (
     tenantId: string,
-    payload: { planTier?: PlanTier; status?: TenantStatus; renewDays?: number }
+    payload: TenantAdminUpdatePayload,
+    confirmationText: string,
   ) => Promise<void>;
+  onDeleteTenant: (tenantId: string, confirmationText: string) => Promise<void>;
 }
 
 export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
@@ -29,8 +33,14 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   onSelectTenant,
   onCreateTenant,
   onUpdateTenantPlan,
+  onDeleteTenant,
 }) => {
   const [showNewModal, setShowNewModal] = useState(false);
+  const [pendingTenantChanges, setPendingTenantChanges] = useState<Record<string, { kind: 'update'; payload: TenantAdminUpdatePayload } | { kind: 'delete' }>>({});
+  const [editingTenant, setEditingTenant] = useState<Tenant | null>(null);
+  const [confirmingTenant, setConfirmingTenant] = useState<{ tenantId: string; kind: 'update' | 'delete' } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [city, setCity] = useState('Yangon');
   const [ownerName, setOwnerName] = useState('');
@@ -50,6 +60,85 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     const mrr = active.reduce((sum, t) => sum + t.monthlyFeeMmk, 0);
     return { active: active.length, trial: trial.length, suspended: suspended.length, mrr };
   }, [tenants]);
+
+  const stageTenantUpdate = (tenant: Tenant, changes: TenantAdminUpdatePayload) => {
+    setPendingTenantChanges((previous) => {
+      const existing = previous[tenant.id];
+      if (existing?.kind === 'delete') return previous;
+      const next: TenantAdminUpdatePayload = {
+        ...(existing?.kind === 'update' ? existing.payload : {}),
+        ...changes,
+      };
+      if (changes.status !== undefined) delete next.renewDays;
+      if (changes.renewDays !== undefined) delete next.status;
+      if (next.name === tenant.name) delete next.name;
+      if (next.city === tenant.city) delete next.city;
+      if (next.ownerName === tenant.ownerName) delete next.ownerName;
+      if (next.ownerEmail === tenant.ownerEmail) delete next.ownerEmail;
+      if (next.businessMode === tenant.businessMode) delete next.businessMode;
+      if (next.planTier === tenant.planTier) delete next.planTier;
+      if (next.status === tenant.status) delete next.status;
+      if (next.monthlyFeeMmk === tenant.monthlyFeeMmk) delete next.monthlyFeeMmk;
+      if (next.featureFlags) {
+        const current = tenant.featureFlags || {
+          retailMode: true, restaurantMode: true, fashionMode: true,
+          receiptPrinting: true, staffRbac: true,
+        };
+        const flags = { ...next.featureFlags };
+        for (const key of Object.keys(flags) as Array<keyof typeof flags>) {
+          if (flags[key] === current[key]) delete flags[key];
+        }
+        if (Object.keys(flags).length) next.featureFlags = flags;
+        else delete next.featureFlags;
+      }
+      if (Object.keys(next).length === 0) {
+        const copy = { ...previous };
+        delete copy[tenant.id];
+        return copy;
+      }
+      return { ...previous, [tenant.id]: { kind: 'update', payload: next } };
+    });
+  };
+
+  const stageTenantDelete = (tenantId: string) => {
+    setPendingTenantChanges((previous) => ({ ...previous, [tenantId]: { kind: 'delete' } }));
+  };
+
+  const openTenantConfirmation = (tenantId: string, kind: 'update' | 'delete') => {
+    setConfirmError(null);
+    setConfirmingTenant({ tenantId, kind });
+  };
+
+  const handleConfirmTenantChange = async (confirmationText: string) => {
+    if (!confirmingTenant) return;
+    const tenant = tenants.find((item) => item.id === confirmingTenant.tenantId);
+    if (!tenant) {
+      setConfirmError('Tenant is no longer available. Refresh the page and review again.');
+      return;
+    }
+    setConfirmBusy(true);
+    setConfirmError(null);
+    try {
+      if (confirmingTenant.kind === 'delete') {
+        await onDeleteTenant(tenant.id, confirmationText);
+      } else {
+        const pending = pendingTenantChanges[tenant.id];
+        if (!pending || pending.kind !== 'update') throw new Error('No pending tenant changes were found.');
+        await onUpdateTenantPlan(tenant.id, pending.payload, confirmationText);
+      }
+      setPendingTenantChanges((previous) => {
+        const copy = { ...previous };
+        delete copy[tenant.id];
+        return copy;
+      });
+      setConfirmingTenant(null);
+      setEditingTenant(null);
+    } catch (error) {
+      setConfirmError(error instanceof Error ? error.message : 'Unable to save tenant changes.');
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -187,8 +276,10 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
               {tenants.map((t) => {
                 const daysLeft = daysUntil(t.expiresAt);
                 const isCurrent = t.id === activeTenantId;
+                const pending = pendingTenantChanges[t.id];
+                const pendingPayload = pending?.kind === 'update' ? pending.payload : null;
                 return (
-                  <tr key={t.id} className="hover:bg-slate-50/70">
+                  <tr key={t.id} className={pending ? 'bg-amber-50/70' : 'hover:bg-slate-50/70'}>
                     <td className="px-4 py-3">
                       <div className="font-semibold text-slate-900">
                         {t.name}
@@ -201,11 +292,10 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                     <td className="px-4 py-3 capitalize text-slate-700">{t.businessMode}</td>
                     <td className="px-4 py-3">
                       <select
-                        value={t.planTier}
-                        onChange={(e) =>
-                          onUpdateTenantPlan(t.id, { planTier: e.target.value as PlanTier })
-                        }
-                        className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none"
+                        value={pendingPayload?.planTier || t.planTier}
+                        disabled={pending?.kind === 'delete'}
+                        onChange={(e) => stageTenantUpdate(t, { planTier: e.target.value as PlanTier })}
+                        className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none disabled:opacity-50"
                       >
                         <option value="starter">Starter</option>
                         <option value="pro">Pro</option>
@@ -223,7 +313,9 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                         }`}
                       >
                         {t.status}
+                        {pendingPayload?.status && pendingPayload.status !== t.status ? ` → ${pendingPayload.status}` : ''}
                       </div>
+                      {pending && <div className="mt-1 text-[10px] font-semibold text-amber-800">Unsaved changes</div>}
                       <div className="font-mono text-[11px] tabular-nums text-slate-500">
                         {formatShortDate(t.expiresAt)} ({daysLeft >= 0 ? `${daysLeft}d left` : `${Math.abs(daysLeft)}d overdue`})
                       </div>
@@ -232,7 +324,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                       {formatMmk(t.monthlyFeeMmk)}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <div className="inline-flex items-center gap-1.5">
+                      <div className="flex min-w-[210px] flex-wrap items-center justify-end gap-1.5">
                         <button
                           type="button"
                           onClick={() => onSelectTenant(t.id)}
@@ -243,24 +335,87 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onUpdateTenantPlan(t.id, { renewDays: 30 })}
-                          className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                          disabled={pending?.kind === 'delete'}
+                          onClick={() => stageTenantUpdate(t, { renewDays: 30 })}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap disabled:opacity-50"
                         >
                           <RefreshCw className="h-3 w-3" />
                           <span>+30d</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            onUpdateTenantPlan(t.id, {
-                              status: t.status === 'suspended' ? 'active' : 'suspended',
-                            })
-                          }
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                          disabled={pending?.kind === 'delete'}
+                          onClick={() => stageTenantUpdate(t, { status: t.status === 'suspended' ? 'active' : 'suspended' })}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap disabled:opacity-50"
                         >
                           <ShieldAlert className="h-3 w-3" />
                           <span>{t.status === 'suspended' ? 'Activate' : 'Suspend'}</span>
                         </button>
+                        <button
+                          type="button"
+                          disabled={pending?.kind === 'delete'}
+                          onClick={() => setEditingTenant({
+                            ...t,
+                            ...(pendingPayload ? {
+                              name: pendingPayload.name ?? t.name,
+                              city: pendingPayload.city ?? t.city,
+                              ownerName: pendingPayload.ownerName ?? t.ownerName,
+                              ownerEmail: pendingPayload.ownerEmail ?? t.ownerEmail,
+                              businessMode: pendingPayload.businessMode ?? t.businessMode,
+                              planTier: pendingPayload.planTier ?? t.planTier,
+                              status: pendingPayload.status ?? t.status,
+                              monthlyFeeMmk: pendingPayload.monthlyFeeMmk ?? (pendingPayload.planTier ? PLAN_CATALOG[pendingPayload.planTier].monthlyFeeMmk : t.monthlyFeeMmk),
+                              expiresAt: pendingPayload.expiresAt ?? t.expiresAt,
+                              customMaxProducts: pendingPayload.customMaxProducts === null ? undefined : pendingPayload.customMaxProducts ?? t.customMaxProducts,
+                              customMaxStaff: pendingPayload.customMaxStaff === null ? undefined : pendingPayload.customMaxStaff ?? t.customMaxStaff,
+                              featureFlags: pendingPayload.featureFlags ? {
+                                ...(t.featureFlags || {
+                                  retailMode: true, restaurantMode: true, fashionMode: true,
+                                  receiptPrinting: true, staffRbac: true,
+                                }),
+                                ...pendingPayload.featureFlags,
+                              } : t.featureFlags,
+                            } : {}),
+                          })}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap disabled:opacity-50"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          <span>Edit</span>
+                        </button>
+                        {pending && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openTenantConfirmation(t.id, pending.kind)}
+                              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold text-white whitespace-nowrap ${pending.kind === 'delete' ? 'bg-red-700 hover:bg-red-800' : 'bg-blue-700 hover:bg-blue-800'}`}
+                            >
+                              <Save className="h-3 w-3" />
+                              <span>{pending.kind === 'delete' ? 'Review Delete' : 'Save Changes'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingTenantChanges((previous) => {
+                                const copy = { ...previous };
+                                delete copy[t.id];
+                                return copy;
+                              })}
+                              className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        )}
+                        {!pending && (
+                          <button
+                            type="button"
+                            onClick={() => stageTenantDelete(t.id)}
+                            disabled={tenants.length <= 1}
+                            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 whitespace-nowrap disabled:opacity-40"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Delete</span>
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -270,6 +425,87 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
           </table>
         </div>
       </div>
+
+      {editingTenant && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Edit Tenant · {editingTenant.name}</h3>
+                <p className="text-xs text-slate-500">Changes are staged first and are not saved yet.</p>
+              </div>
+              <button type="button" onClick={() => setEditingTenant(null)} className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"><X className="h-4 w-4" /></button>
+            </div>
+            <form className="mt-4 space-y-3 text-xs" onSubmit={(event) => {
+              event.preventDefault();
+              const original = tenants.find((item) => item.id === editingTenant.id);
+              if (!original) return;
+              stageTenantUpdate(original, {
+                name: editingTenant.name.trim(),
+                city: editingTenant.city.trim(),
+                ownerName: editingTenant.ownerName.trim(),
+                ownerEmail: editingTenant.ownerEmail.trim(),
+                businessMode: editingTenant.businessMode,
+              });
+              setEditingTenant(null);
+            }}>
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Shop Name</label>
+                <input required value={editingTenant.name} onChange={(event) => setEditingTenant({ ...editingTenant, name: event.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">Owner Name</label>
+                  <input required value={editingTenant.ownerName} onChange={(event) => setEditingTenant({ ...editingTenant, ownerName: event.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2" />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-slate-700">City / Branch</label>
+                  <input required value={editingTenant.city} onChange={(event) => setEditingTenant({ ...editingTenant, city: event.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2" />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Owner Email</label>
+                <input required type="email" value={editingTenant.ownerEmail} onChange={(event) => setEditingTenant({ ...editingTenant, ownerEmail: event.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2" />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Industry Mode</label>
+                <select value={editingTenant.businessMode} onChange={(event) => setEditingTenant({ ...editingTenant, businessMode: event.target.value as BusinessMode })} className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2">
+                  <option value="retail">Retail / Mini-Mart</option>
+                  <option value="restaurant">Restaurant / Cafe</option>
+                  <option value="fashion">Fashion / Boutique</option>
+                </select>
+              </div>
+              <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+                <button type="button" onClick={() => setEditingTenant(null)} className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700">Cancel</button>
+                <button type="submit" className="rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white">Stage Changes</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {confirmingTenant && (() => {
+        const tenant = tenants.find((item) => item.id === confirmingTenant.tenantId);
+        if (!tenant) return null;
+        const pending = pendingTenantChanges[tenant.id];
+        const action = confirmingTenant.kind === 'delete' ? 'DELETE' as const : 'SAVE' as const;
+        const summary = confirmingTenant.kind === 'delete'
+          ? ['Permanently remove this shop and its tenant-linked records.']
+          : pending?.kind === 'update' ? describeTenantChanges(tenant, pending.payload) : [];
+        return (
+          <TenantChangeConfirmDialog
+            key={`${tenant.id}-${confirmingTenant.kind}`}
+            open
+            tenantName={tenant.name}
+            action={action}
+            summary={summary}
+            busy={confirmBusy}
+            error={confirmError}
+            onCancel={() => { if (!confirmBusy) setConfirmingTenant(null); }}
+            onConfirm={handleConfirmTenantChange}
+          />
+        );
+      })()}
 
       {/* Create New Tenant Modal */}
       {showNewModal && (

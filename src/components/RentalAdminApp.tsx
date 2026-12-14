@@ -21,6 +21,7 @@ import {
   Store,
   Trash2,
   X,
+  Save,
 } from 'lucide-react';
 import type {
   AdminAuditLog,
@@ -37,6 +38,8 @@ import type {
 } from '../types/pos';
 import { PLAN_CATALOG } from '../types/pos';
 import { daysUntil, formatMmk, formatShortDate, formatTimeShort } from '../lib/format';
+import { describeTenantChanges, type TenantAdminUpdatePayload } from '../lib/tenant-confirmation';
+import { TenantChangeConfirmDialog } from './TenantChangeConfirmDialog';
 
 interface RentalAdminAppProps {
   tenants: Tenant[];
@@ -58,23 +61,10 @@ interface RentalAdminAppProps {
   }) => Promise<void>;
   onUpdateTenant: (
     tenantId: string,
-    payload: {
-      name?: string;
-      city?: string;
-      ownerName?: string;
-      ownerEmail?: string;
-      businessMode?: BusinessMode;
-      planTier?: PlanTier;
-      status?: TenantStatus;
-      renewDays?: number;
-      monthlyFeeMmk?: number;
-      expiresAt?: string;
-      customMaxProducts?: number | null;
-      customMaxStaff?: number | null;
-      featureFlags?: Partial<TenantFeatureFlags>;
-    }
+    payload: TenantAdminUpdatePayload,
+    confirmationText: string,
   ) => Promise<void>;
-  onDeleteTenant: (tenantId: string) => Promise<void>;
+  onDeleteTenant: (tenantId: string, confirmationText: string) => Promise<void>;
   onRecordInvoice: (payload: {
     tenantId: string;
     billingCycle: 'monthly' | 'yearly';
@@ -161,6 +151,17 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
   const [policyError, setPolicyError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Tenant draft changes and typed confirmation
+  const [pendingTenantChanges, setPendingTenantChanges] = useState<Record<string, TenantAdminUpdatePayload>>({});
+  const [tenantConfirm, setTenantConfirm] = useState<
+    | { kind: 'update'; tenantId: string; payload: TenantAdminUpdatePayload }
+    | { kind: 'delete'; tenantId: string }
+    | null
+  >(null);
+  const [tenantConfirmBusy, setTenantConfirmBusy] = useState(false);
+  const [tenantConfirmError, setTenantConfirmError] = useState<string | null>(null);
+  const [moduleFlagDraft, setModuleFlagDraft] = useState<Partial<TenantFeatureFlags>>({});
+
   // Edit Tenant & Print Invoice Modals
   const [editingTenant, setEditingTenant] = useState<Tenant | null>(null);
   const [viewingInvoice, setViewingInvoice] = useState<RentalInvoice | null>(null);
@@ -209,6 +210,63 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
     setPayAmount(String(tenant.monthlyFeeMmk));
     setPayRef('');
     setShowPayModal(true);
+  };
+
+  const stageTenantUpdate = (tenant: Tenant, changes: TenantAdminUpdatePayload) => {
+    setPendingTenantChanges((previous) => {
+      const next: TenantAdminUpdatePayload = { ...(previous[tenant.id] || {}), ...changes };
+      if (changes.status !== undefined) delete next.renewDays;
+      if (changes.renewDays !== undefined) delete next.status;
+      if (next.planTier === tenant.planTier) delete next.planTier;
+      if (next.status === tenant.status) delete next.status;
+      if (next.monthlyFeeMmk === tenant.monthlyFeeMmk) delete next.monthlyFeeMmk;
+      if (Object.keys(next).length === 0) {
+        const copy = { ...previous };
+        delete copy[tenant.id];
+        return copy;
+      }
+      return { ...previous, [tenant.id]: next };
+    });
+  };
+
+  const confirmTenantChange = async (confirmationText: string) => {
+    if (!tenantConfirm) return;
+    const tenant = tenants.find((item) => item.id === tenantConfirm.tenantId);
+    if (!tenant) {
+      setTenantConfirmError('Tenant is no longer available. Refresh the page and review again.');
+      return;
+    }
+    setTenantConfirmBusy(true);
+    setTenantConfirmError(null);
+    try {
+      if (tenantConfirm.kind === 'delete') {
+        await onDeleteTenant(tenant.id, confirmationText);
+      } else {
+        await onUpdateTenant(tenant.id, tenantConfirm.payload, confirmationText);
+        setPendingTenantChanges((previous) => {
+          const copy = { ...previous };
+          delete copy[tenant.id];
+          return copy;
+        });
+      }
+      setTenantConfirm(null);
+      setEditingTenant(null);
+      setModuleFlagDraft({});
+    } catch (error) {
+      setTenantConfirmError(error instanceof Error ? error.message : 'Unable to save tenant changes.');
+    } finally {
+      setTenantConfirmBusy(false);
+    }
+  };
+
+  const openUpdateConfirmation = (tenant: Tenant, payload: TenantAdminUpdatePayload) => {
+    setTenantConfirmError(null);
+    setTenantConfirm({ kind: 'update', tenantId: tenant.id, payload });
+  };
+
+  const openDeleteConfirmation = (tenant: Tenant) => {
+    setTenantConfirmError(null);
+    setTenantConfirm({ kind: 'delete', tenantId: tenant.id });
   };
 
   return (
@@ -372,20 +430,19 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                     const maxStaff = t.customMaxStaff || plan.maxStaff;
 
                     return (
-                      <tr key={t.id} className="hover:bg-slate-50/70">
+                      <tr key={t.id} className={pendingTenantChanges[t.id] ? 'bg-amber-50/70' : 'hover:bg-slate-50/70'}>
                         <td className="px-4 py-3">
                           <div className="font-semibold text-slate-900">{t.name}</div>
                           <div className="text-[11px] text-slate-500">
                             {t.ownerName} · {t.city}
                           </div>
+                          {pendingTenantChanges[t.id] && <div className="mt-1 text-[10px] font-semibold text-amber-800">Unsaved changes</div>}
                         </td>
                         <td className="px-4 py-3">
                           <div className="capitalize font-medium text-slate-800">{t.businessMode}</div>
                           <select
-                            value={t.planTier}
-                            onChange={(e) =>
-                              onUpdateTenant(t.id, { planTier: e.target.value as PlanTier })
-                            }
+                            value={pendingTenantChanges[t.id]?.planTier || t.planTier}
+                            onChange={(e) => stageTenantUpdate(t, { planTier: e.target.value as PlanTier })}
                             className="mt-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700"
                           >
                             <option value="starter">Starter</option>
@@ -410,6 +467,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                             }`}
                           >
                             {t.status}
+                            {pendingTenantChanges[t.id]?.status && pendingTenantChanges[t.id]?.status !== t.status ? ` → ${pendingTenantChanges[t.id]?.status}` : ''}
                           </div>
                           <div className="font-mono text-[11px] tabular-nums text-slate-500">
                             {formatShortDate(t.expiresAt)} ·{' '}
@@ -431,7 +489,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onUpdateTenant(t.id, { renewDays: 7 })}
+                              onClick={() => stageTenantUpdate(t, { renewDays: 7 })}
                               className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
                             >
                               <RefreshCw className="h-3 w-3" />
@@ -440,7 +498,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                             <button
                               type="button"
                               onClick={() =>
-                                onUpdateTenant(t.id, {
+                                stageTenantUpdate(t, {
                                   status: t.status === 'suspended' ? 'active' : 'suspended',
                                 })
                               }
@@ -482,6 +540,29 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                               <Edit3 className="h-3 w-3" />
                               <span>Edit</span>
                             </button>
+                            {pendingTenantChanges[t.id] && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openUpdateConfirmation(t, pendingTenantChanges[t.id])}
+                                  className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
+                                >
+                                  <Save className="h-3 w-3" />
+                                  <span>Save Changes</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingTenantChanges((previous) => {
+                                    const copy = { ...previous };
+                                    delete copy[t.id];
+                                    return copy;
+                                  })}
+                                  className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -646,6 +727,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                       setModuleTenantId(t.id);
                       setCustomProdInput(t.customMaxProducts ? String(t.customMaxProducts) : '');
                       setCustomStaffInput(t.customMaxStaff ? String(t.customMaxStaff) : '');
+                      setModuleFlagDraft({});
                     }}
                     className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left text-xs ${
                       selectedModuleTenant.id === t.id
@@ -685,7 +767,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                     { key: 'staffRbac', label: 'Multi-Staff Accounts & RBAC Controls' },
                   ] as const
                 ).map((item) => {
-                  const flags = selectedModuleTenant.featureFlags || DEFAULT_FLAGS;
+                  const flags = { ...(selectedModuleTenant.featureFlags || DEFAULT_FLAGS), ...moduleFlagDraft };
                   const enabled = flags[item.key];
                   return (
                     <label
@@ -697,9 +779,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                         type="checkbox"
                         checked={enabled}
                         onChange={(e) =>
-                          onUpdateTenant(selectedModuleTenant.id, {
-                            featureFlags: { [item.key]: e.target.checked },
-                          })
+                          setModuleFlagDraft((previous) => ({ ...previous, [item.key]: e.target.checked }))
                         }
                         className="h-4 w-4 rounded border-slate-300 text-blue-700"
                       />
@@ -707,6 +787,19 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                   );
                 })}
               </div>
+              {Object.keys(moduleFlagDraft).length > 0 && (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <span className="mr-auto text-[11px] font-semibold text-amber-800">Unsaved module changes</span>
+                  <button type="button" onClick={() => setModuleFlagDraft({})} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600">Cancel</button>
+                  <button
+                    type="button"
+                    onClick={() => openUpdateConfirmation(selectedModuleTenant, { featureFlags: moduleFlagDraft })}
+                    className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+                  >
+                    Save Module Changes
+                  </button>
+                </div>
+              )}
 
               <div className="border-t border-slate-200 pt-4 space-y-3">
                 <h4 className="text-xs font-semibold text-slate-900">Custom Quota Overrides (Optional)</h4>
@@ -742,7 +835,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      onUpdateTenant(selectedModuleTenant.id, {
+                      openUpdateConfirmation(selectedModuleTenant, {
                         customMaxProducts: customProdInput ? Number(customProdInput) : null,
                         customMaxStaff: customStaffInput ? Number(customStaffInput) : null,
                       })
@@ -1300,23 +1393,17 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
             </div>
 
             <form
-              onSubmit={async (e) => {
+              onSubmit={(e) => {
                 e.preventDefault();
-                setBusy(true);
-                try {
-                  await onUpdateTenant(editingTenant.id, {
-                    name: editingTenant.name,
-                    city: editingTenant.city,
-                    ownerName: editingTenant.ownerName,
-                    ownerEmail: editingTenant.ownerEmail,
-                    businessMode: editingTenant.businessMode,
-                    monthlyFeeMmk: editingTenant.monthlyFeeMmk,
-                    expiresAt: editingTenant.expiresAt,
-                  });
-                  setEditingTenant(null);
-                } finally {
-                  setBusy(false);
-                }
+                openUpdateConfirmation(editingTenant, {
+                  name: editingTenant.name.trim(),
+                  city: editingTenant.city.trim(),
+                  ownerName: editingTenant.ownerName.trim(),
+                  ownerEmail: editingTenant.ownerEmail.trim(),
+                  businessMode: editingTenant.businessMode,
+                  monthlyFeeMmk: editingTenant.monthlyFeeMmk,
+                  expiresAt: editingTenant.expiresAt,
+                });
               }}
               className="mt-4 space-y-3 text-xs"
             >
@@ -1407,15 +1494,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        await onDeleteTenant(editingTenant.id);
-                        setEditingTenant(null);
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
+                    onClick={() => openDeleteConfirmation(editingTenant)}
                     className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 font-medium text-red-700 hover:bg-red-100"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -1438,7 +1517,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                     disabled={busy}
                     className="rounded-lg bg-slate-900 px-4 py-2 font-semibold text-white hover:bg-slate-800"
                   >
-                    {busy ? 'Saving...' : 'Save Changes'}
+                    Save Changes
                   </button>
                 </div>
               </div>
@@ -1448,6 +1527,28 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
       )}
 
       {/* Printable Rental Invoice Modal */}
+      {tenantConfirm && (() => {
+        const tenant = tenants.find((item) => item.id === tenantConfirm.tenantId);
+        if (!tenant) return null;
+        const action = tenantConfirm.kind === 'delete' ? 'DELETE' as const : 'SAVE' as const;
+        const summary = tenantConfirm.kind === 'delete'
+          ? ['Permanently remove this shop and all records linked to this tenant.']
+          : describeTenantChanges(tenant, tenantConfirm.payload);
+        return (
+          <TenantChangeConfirmDialog
+            key={`${tenant.id}-${tenantConfirm.kind}`}
+            open
+            tenantName={tenant.name}
+            action={action}
+            summary={summary}
+            busy={tenantConfirmBusy}
+            error={tenantConfirmError}
+            onCancel={() => { if (!tenantConfirmBusy) setTenantConfirm(null); }}
+            onConfirm={confirmTenantChange}
+          />
+        );
+      })()}
+
       {viewingInvoice && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
