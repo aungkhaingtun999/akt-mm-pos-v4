@@ -782,7 +782,9 @@ export default function App() {
     await fetchBootstrap();
   };
 
-  const handleDeleteTenant = async (tenantId: string, confirmationText: string, reason: string) => {
+  const handleDeleteTenant = async (tenantId: string, confirmationText: string, suppliedReason?: string) => {
+    const reason = suppliedReason?.trim() || window.prompt('Mandatory reason for deleting this tenant (at least 10 characters):')?.trim() || '';
+    if (reason.length < 10) throw new Error('Deletion cancelled. A reason of at least 10 characters is required.');
     const res = await fetch(`/api/tenants/${tenantId}`, {
       method: 'DELETE',
       headers: authHeaders(),
