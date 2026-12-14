@@ -93,6 +93,7 @@ export function applySqliteStockBatch(
     tenantId: input.tenantId,
     movementType: input.movementType,
     lines: normalized,
+    createdAt: input.createdAt,
     referenceId: input.referenceId ?? null,
     note: input.note ?? null,
     actorId: input.actorId ?? null,
