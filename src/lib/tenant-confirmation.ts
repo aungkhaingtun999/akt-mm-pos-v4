@@ -1,4 +1,4 @@
-import type { BusinessMode, PlanTier, Tenant, TenantFeatureFlags, TenantStatus } from '../types/pos.ts';
+import type { BusinessMode, PlanDefinition, PlanTier, Tenant, TenantFeatureFlags, TenantStatus } from '../types/pos.ts';
 import { PLAN_CATALOG } from '../types/pos.ts';
 
 export interface TenantAdminUpdatePayload {
@@ -61,6 +61,7 @@ const FLAG_LABELS: Record<keyof TenantFeatureFlags, string> = {
 export function describeTenantChanges(
   tenant: Tenant,
   payload: TenantAdminUpdatePayload,
+  plans: PlanDefinition[] = [],
 ): string[] {
   const changes: string[] = [];
   const add = (label: string, before: string, after: string) => {
@@ -73,10 +74,12 @@ export function describeTenantChanges(
   if (payload.city !== undefined) add('City', tenant.city, payload.city);
   if (payload.businessMode !== undefined) add('Industry Mode', MODE_LABELS[tenant.businessMode], MODE_LABELS[payload.businessMode]);
   if (payload.planTier !== undefined) {
-    add('Subscription Plan', PLAN_LABELS[tenant.planTier], PLAN_LABELS[payload.planTier]);
-    if (payload.monthlyFeeMmk === undefined) {
-      const nextFee = PLAN_CATALOG[payload.planTier].monthlyFeeMmk;
-      add('Monthly Fee', `${tenant.monthlyFeeMmk.toLocaleString()} Ks`, `${nextFee.toLocaleString()} Ks`);
+    const currentPlanName = tenant.assignedPlan?.name || PLAN_LABELS[tenant.planTier] || tenant.planTier;
+    const nextPlan = plans.find((plan) => plan.tier === payload.planTier) || PLAN_CATALOG[payload.planTier];
+    const nextPlanName = nextPlan?.name || payload.planTier;
+    add('Subscription Plan', currentPlanName, nextPlanName);
+    if (payload.monthlyFeeMmk === undefined && nextPlan) {
+      add('Monthly Fee', `${tenant.monthlyFeeMmk.toLocaleString()} Ks`, `${nextPlan.monthlyFeeMmk.toLocaleString()} Ks`);
     }
   }
   if (payload.status !== undefined) add('Status', STATUS_LABELS[tenant.status], STATUS_LABELS[payload.status]);
