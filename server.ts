@@ -2722,6 +2722,16 @@ export async function startServer() {
       res.status(400).json({ error: 'A valid checkoutRequestId is required.' });
       return;
     }
+
+    // Authorize the requested tenant before looking up any idempotent order replay.
+    // A request ID is not an authorization credential.
+    const tenant = db.tenants.find((t) => t.id === body.tenantId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Tenant not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, tenant.id, res)) return;
+
     const requestFingerprint = JSON.stringify({
       tenantId: body.tenantId, customerId: body.customerId, customerName: body.customerName,
       customerPhone: body.customerPhone, tableId: body.tableId, serviceType: body.serviceType,
@@ -2729,7 +2739,7 @@ export async function startServer() {
       splitCashMmk: body.splitCashMmk, splitDigitalMmk: body.splitDigitalMmk,
       upfrontPaidMmk: body.upfrontPaidMmk, discountMmk: body.discountMmk, items: body.items,
     });
-    const replay = resolveCheckoutReplay(db.orders, body.tenantId || '', requestId, requestFingerprint);
+    const replay = resolveCheckoutReplay(db.orders, tenant.id, requestId, requestFingerprint);
     if (replay.kind === 'conflict') {
       res.status(409).json({ error: 'Checkout request ID was already used with different order details. Start a new checkout attempt.' });
       return;
@@ -2738,14 +2748,6 @@ export async function startServer() {
       res.status(200).json({ order: replay.order, idempotentReplay: true });
       return;
     }
-
-
-    const tenant = db.tenants.find((t) => t.id === body.tenantId);
-    if (!tenant) {
-      res.status(404).json({ error: 'Tenant not found.' });
-      return;
-    }
-    if (!assertTenantAccess(auth, tenant.id, res)) return;
     if ((body.discountMmk || 0) > 0 && !hasPermission(auth, 'applyDiscount')) {
       res.status(403).json({ error: 'Your role does not have permission to apply discounts.' });
       return;
