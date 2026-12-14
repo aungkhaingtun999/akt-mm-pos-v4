@@ -170,13 +170,12 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
     setStaffDrafts((previous) => {
       const existing = previous[member.id] || {};
       const nextRole = change.role ?? existing.role ?? member.role;
-      const roleChanged = change.role !== undefined && change.role !== member.role;
-      const basePermissions = roleChanged
-        ? defaultPermissionsForRole(nextRole)
+      const basePermissions = change.role !== undefined
+        ? (change.role === member.role ? member.permissions : defaultPermissionsForRole(nextRole))
         : { ...member.permissions, ...(existing.permissions || {}) };
       const permissions = change.permissions
         ? { ...basePermissions, ...change.permissions }
-        : (roleChanged ? basePermissions : existing.permissions);
+        : (change.role !== undefined ? basePermissions : existing.permissions);
       const next = { ...existing, ...change, ...(permissions ? { permissions } : {}) };
       if (next.role === member.role) delete next.role;
       if (next.active === member.active) delete next.active;
