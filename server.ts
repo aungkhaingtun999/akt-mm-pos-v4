@@ -45,6 +45,7 @@ import type {
   OrderStatus,
   PaymentMethod,
   PlanTier,
+  PlanDefinition,
   PlatformConfig,
   PosDatabase,
   Product,
@@ -97,6 +98,11 @@ const APP_SETTINGS_FILE = path.join(DATA_DIR, 'app-settings.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const AUTO_BACKUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const AUTO_BACKUP_RETENTION = 30;
+
+function getPlanCatalog(db: PosDatabase): Record<string, PlanDefinition> {
+  const definitions = Array.isArray(db.planDefinitions) && db.planDefinitions.length ? db.planDefinitions : Object.values(PLAN_CATALOG);
+  return Object.fromEntries(definitions.map((plan) => [plan.tier, plan]));
+}
 const SUPABASE_URL = process.env.SUPABASE_URL?.trim() || '';
 const SUPABASE_SERVER_KEY =
   process.env.SUPABASE_SECRET_KEY?.trim() ||
@@ -668,7 +674,7 @@ function applyInventoryApproval(
       const title = String(body.title || '').trim();
       const basePrice = Number(body.variants?.[0]?.priceMmk ?? body.priceMmk ?? 0);
       if (!title || !Number.isFinite(basePrice) || basePrice <= 0) throw new Error('Product title and valid price are required.');
-      const plan = PLAN_CATALOG[tenant.planTier];
+      const plan = getPlanCatalog(db)[tenant.planTier];
       const maxProducts = tenant.customMaxProducts || plan.maxProducts;
       if (db.platformConfig?.enforcePlanLimits !== false && db.products.filter((p) => p.tenantId === tenant.id).length >= maxProducts) {
         throw new Error(`Plan product limit reached (${maxProducts}).`);
@@ -1648,6 +1654,41 @@ export async function startServer() {
     res.json({ ...cleanDb, currentUser: auth });
   });
 
+
+  app.get('/api/plans', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb(); const auth = requireAuth(req, res, db); if (!auth) return;
+    if (auth.role !== 'super_admin') { res.status(403).json({ error: 'Super Admin role required.' }); return; }
+    res.json({ plans: Object.values(getPlanCatalog(db)) });
+  });
+  app.post('/api/plans', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb(); const auth = requireAuth(req, res, db); if (!auth) return;
+    if (auth.role !== 'super_admin') { res.status(403).json({ error: 'Super Admin role required.' }); return; }
+    const body = req.body as Partial<PlanDefinition> & { reason?: string; confirmationText?: string };
+    const tier = String(body.tier || '').trim().toLowerCase(), name = String(body.name || '').trim(), reason = String(body.reason || '').trim();
+    if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(tier) || getPlanCatalog(db)[tier]) { res.status(400).json({ error: 'Plan code must be unique (2–40 lowercase letters, numbers, _ or -).' }); return; }
+    if (!name || name.length > 60 || reason.length < 10 || reason.length > 500 || body.confirmationText !== `CREATE PLAN ${tier.toUpperCase()}`) { res.status(400).json({ error: 'Plan name, reason (10–500 chars), and exact confirmation are required.' }); return; }
+    const nums = [body.monthlyFeeMmk, body.maxProducts, body.maxStaff, body.maxLocations];
+    if (nums.some(v => typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) || typeof body.offlineSync !== 'boolean') { res.status(400).json({ error: 'Price and limits must be positive whole numbers.' }); return; }
+    const plan: PlanDefinition = { tier, name, targetAudience: String(body.targetAudience || '').trim().slice(0,120), monthlyFeeMmk: body.monthlyFeeMmk!, maxProducts: body.maxProducts!, maxStaff: body.maxStaff!, maxLocations: body.maxLocations!, offlineSync: body.offlineSync! };
+    db.planDefinitions = [...Object.values(getPlanCatalog(db)), plan];
+    recordAudit(db, req, { tenantName: 'Platform Global', action: 'Subscription Plan Created', detail: `Created ${name} (${tier}). Reason: ${reason}` });
+    saveDb(db); res.status(201).json({ plan });
+  });
+  app.patch('/api/plans/:tier', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb(); const auth = requireAuth(req, res, db); if (!auth) return;
+    if (auth.role !== 'super_admin') { res.status(403).json({ error: 'Super Admin role required.' }); return; }
+    const body = req.body as Partial<PlanDefinition> & { reason?: string; confirmationText?: string };
+    const tier = String(req.params.tier || '').toLowerCase(), catalog = getPlanCatalog(db), current = catalog[tier];
+    if (!current) { res.status(404).json({ error: 'Plan not found.' }); return; }
+    const reason = String(body.reason || '').trim();
+    if (reason.length < 10 || reason.length > 500 || body.confirmationText !== `SAVE PLAN ${tier.toUpperCase()}`) { res.status(400).json({ error: 'Reason and exact confirmation are required.' }); return; }
+    const next = { ...current, ...Object.fromEntries(['name','targetAudience','monthlyFeeMmk','maxProducts','maxStaff','maxLocations','offlineSync'].filter(k => body[k as keyof PlanDefinition] !== undefined).map(k => [k, body[k as keyof PlanDefinition]])) } as PlanDefinition;
+    if (!next.name.trim() || ![next.monthlyFeeMmk,next.maxProducts,next.maxStaff,next.maxLocations].every(v => Number.isSafeInteger(v) && v >= 1)) { res.status(400).json({ error: 'Plan name and positive whole-number limits are required.' }); return; }
+    db.planDefinitions = Object.values({ ...catalog, [tier]: next });
+    recordAudit(db, req, { tenantName: 'Platform Global', action: 'Subscription Plan Updated', detail: `Updated ${next.name} (${tier}). Reason: ${reason}` });
+    saveDb(db); res.json({ plan: next });
+  });
+
   app.post('/api/tenants', (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
@@ -1679,10 +1720,10 @@ export async function startServer() {
       }
     }
 
-    const planTier: PlanTier = body.planTier && PLAN_CATALOG[body.planTier] ? body.planTier : 'starter';
+    const planTier: PlanTier = body.planTier && getPlanCatalog(db)[body.planTier] ? body.planTier : 'starter';
     const businessMode: BusinessMode =
       body.businessMode === 'restaurant' || body.businessMode === 'fashion' ? body.businessMode : 'retail';
-    const plan = PLAN_CATALOG[planTier];
+    const plan = getPlanCatalog(db)[planTier];
     const id = `ten_${Date.now()}`;
     const expires = new Date();
     expires.setDate(expires.getDate() + (db.platformConfig?.defaultTrialDays || 30));
