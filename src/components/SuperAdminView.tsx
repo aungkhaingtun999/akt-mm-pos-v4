@@ -233,7 +233,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
       </div>
 
       {/* Plan Comparison Matrix */}
-      <div className="flex items-center justify-between"><h3 className="text-sm font-semibold text-slate-900">Subscription Plans ({plans.length})</h3><button type="button" onClick={() => { setPlanDraft({ tier: '', name: '', targetAudience: '', monthlyFeeMmk: 35000, maxProducts: 50, maxStaff: 2, maxLocations: 1, offlineSync: false }); setPlanReason(''); setPlanError(null); setShowPlanModal(true); }} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white">+ Create Plan</button></div>
+      <div className="flex items-center justify-between"><h3 className="text-sm font-semibold text-slate-900">Subscription Plans ({plans.length})</h3><button type="button" onClick={() => { setEditingPlanTier(null); setPlanDraft({ tier: '', name: '', targetAudience: '', monthlyFeeMmk: 35000, maxProducts: 50, maxStaff: 2, maxLocations: 1, offlineSync: false }); setPlanReason(''); setPlanError(null); setShowPlanModal(true); }} className="rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white">+ Create Plan</button></div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         {plans.map((p) => {
           const tier = p.tier;
