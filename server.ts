@@ -1852,6 +1852,13 @@ export async function startServer() {
       const activeCount = (db.locations || []).filter((item) => item.tenantId === tenant.id && item.isActive).length;
       if (activeCount <= 1) { res.status(409).json({ error: 'The final active branch cannot be deactivated.' }); return; }
     }
+    if (body.isActive && !location.isActive) {
+      const plan = getPlanCatalog(db)[tenant.planTier];
+      const activeCount = (db.locations || []).filter((item) => item.tenantId === tenant.id && item.isActive).length;
+      if (!plan || activeCount >= plan.maxLocations) {
+        res.status(409).json({ error: `Branch limit reached. Your assigned plan allows ${plan?.maxLocations ?? 0} active branch(es).`, code: 'LOCATION_LIMIT_REACHED' }); return;
+      }
+    }
     location.isActive = body.isActive;
     recordAudit(db, req, { tenantId: tenant.id, tenantName: tenant.name, action: body.isActive ? 'Branch Activated' : 'Branch Deactivated', detail: `${body.isActive ? 'Activated' : 'Deactivated'} branch ${location.name} (${location.code}).` });
     saveDb(db);
