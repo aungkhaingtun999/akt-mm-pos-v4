@@ -14,7 +14,7 @@ interface TenantChangeConfirmDialogProps {
   busy?: boolean;
   error?: string | null;
   onCancel: () => void;
-  onConfirm: (confirmationText: string) => Promise<void> | void;
+  onConfirm: (confirmationText: string, reason: string) => Promise<void> | void;
 }
 
 export const TenantChangeConfirmDialog: React.FC<TenantChangeConfirmDialogProps> = ({
@@ -28,6 +28,7 @@ export const TenantChangeConfirmDialog: React.FC<TenantChangeConfirmDialogProps>
   onConfirm,
 }) => {
   const [typedText, setTypedText] = useState('');
+  const [reason, setReason] = useState('');
   const phrase = getTenantConfirmationPhrase(action, tenantName);
   const valid = isTenantConfirmationValid(phrase, typedText);
   if (!open) return null;
@@ -67,6 +68,22 @@ export const TenantChangeConfirmDialog: React.FC<TenantChangeConfirmDialogProps>
 
         <div className="mt-4 space-y-2">
           <label className="block text-xs font-semibold text-slate-800">
+            Mandatory reason for this cross-tenant action (10–500 characters)
+          </label>
+          <textarea
+            required
+            minLength={10}
+            maxLength={500}
+            rows={3}
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder="Explain why you need to change this tenant's account..."
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+          />
+        </div>
+
+        <div className="mt-4 space-y-2">
+          <label className="block text-xs font-semibold text-slate-800">
             To {action === 'DELETE' ? 'delete this tenant' : 'save these changes'}, type the exact confirmation text:
           </label>
           <div className="rounded-md border border-slate-200 bg-white px-3 py-2 font-mono text-sm font-semibold text-slate-900 select-all">
@@ -80,7 +97,7 @@ export const TenantChangeConfirmDialog: React.FC<TenantChangeConfirmDialogProps>
             value={typedText}
             onChange={(event) => setTypedText(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && valid && !busy) void onConfirm(phrase);
+              if (event.key === 'Enter' && valid && !busy) void onConfirm(phrase, reason.trim());
             }}
             placeholder={phrase}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-blue-600 focus:outline-none"
@@ -94,8 +111,8 @@ export const TenantChangeConfirmDialog: React.FC<TenantChangeConfirmDialogProps>
           </button>
           <button
             type="button"
-            onClick={() => void onConfirm(phrase)}
-            disabled={!valid || busy}
+            onClick={() => void onConfirm(phrase, reason.trim())}
+            disabled={!valid || reason.trim().length < 10 || busy}
             className={`rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-300 ${action === 'DELETE' ? 'bg-red-700 hover:bg-red-800' : 'bg-slate-900 hover:bg-slate-800'}`}
           >
             {busy ? 'Processing...' : action === 'DELETE' ? 'Confirm Delete Tenant' : 'Confirm & Save Changes'}

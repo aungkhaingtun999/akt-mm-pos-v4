@@ -23,8 +23,9 @@ interface SuperAdminViewProps {
     tenantId: string,
     payload: TenantAdminUpdatePayload,
     confirmationText: string,
+    reason: string,
   ) => Promise<void>;
-  onDeleteTenant: (tenantId: string, confirmationText: string) => Promise<void>;
+  onDeleteTenant: (tenantId: string, confirmationText: string, reason: string) => Promise<void>;
 }
 
 export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
@@ -109,7 +110,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     setConfirmingTenant({ tenantId, kind });
   };
 
-  const handleConfirmTenantChange = async (confirmationText: string) => {
+  const handleConfirmTenantChange = async (confirmationText: string, reason: string) => {
     if (!confirmingTenant) return;
     const tenant = tenants.find((item) => item.id === confirmingTenant.tenantId);
     if (!tenant) {
@@ -120,11 +121,11 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
     setConfirmError(null);
     try {
       if (confirmingTenant.kind === 'delete') {
-        await onDeleteTenant(tenant.id, confirmationText);
+        await onDeleteTenant(tenant.id, confirmationText, reason);
       } else {
         const pending = pendingTenantChanges[tenant.id];
         if (!pending || pending.kind !== 'update') throw new Error('No pending tenant changes were found.');
-        await onUpdateTenantPlan(tenant.id, pending.payload, confirmationText);
+        await onUpdateTenantPlan(tenant.id, pending.payload, confirmationText, reason);
       }
       setPendingTenantChanges((previous) => {
         const copy = { ...previous };

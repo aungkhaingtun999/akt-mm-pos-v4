@@ -65,7 +65,7 @@ test('SaaS Tenants view stages changes and only commits after typed confirmation
   assert.match(superAdminView, /handleConfirmTenantChange/u);
   assert.match(superAdminView, /<TenantChangeConfirmDialog/u);
   assert.doesNotMatch(superAdminView, /onChange=\{\(e\) =>\s*onUpdateTenantPlan\(/u);
-  assert.match(superAdminView, /onDeleteTenant\(tenant\.id, confirmationText\)/u);
+  assert.match(superAdminView, /onDeleteTenant\(tenant\.id, confirmationText, reason\)/u);
 });
 
 test('Rental Control edits, deletes, plan, renew, status, modules and quotas require confirmation', () => {
@@ -89,18 +89,22 @@ test('Store Settings asks only the App Owner for typed tenant confirmation', () 
   assert.match(server, /body\.receiptFooter !== undefined/u);
 });
 
-test('server rejects tenant admin edits and deletions without exact confirmation', () => {
+test('server requires exact confirmation and reason while retaining tenant history', () => {
   assert.match(server, /body\.confirmationText !== `SAVE \$\{tenant\.name\}`/u);
   assert.match(server, /body\.status !== undefined && body\.renewDays !== undefined/u);
   assert.match(server, /confirmationText !== `DELETE \$\{tenantToDelete\.name\}`/u);
-  assert.match(server, /db\.rentalInvoices = \(db\.rentalInvoices \|\| \[\]\)\.filter/u);
-  assert.match(app, /body: JSON\.stringify\(\{ \.\.\.payload, confirmationText \}\)/u);
-  assert.match(app, /body: JSON\.stringify\(\{ confirmationText \}\)/u);
+  const deleteRoute = server.slice(server.indexOf("app.delete('/api/tenants/:id'"), server.indexOf('// Maker–Checker request lifecycle'));
+  assert.match(deleteRoute, /archived\.status = 'suspended'/u);
+  assert.match(deleteRoute, /Tenant Archived/u);
+  assert.match(deleteRoute, /history retained/u);
+  assert.doesNotMatch(deleteRoute, /db\.tenants\.splice|db\.orders\s*=|db\.rentalInvoices\s*=/u);
+  assert.match(app, /body: JSON\.stringify\(\{ \.\.\.payload, confirmationText, reason \}\)/u);
+  assert.match(app, /body: JSON\.stringify\(\{ confirmationText, reason \}\)/u);
 });
 
 test('confirmation dialog visibly requires the exact phrase before enabling save/delete', () => {
   assert.match(confirmDialog, /type the exact confirmation text/u);
-  assert.match(confirmDialog, /disabled=\{!valid \|\| busy\}/u);
+  assert.match(confirmDialog, /disabled=\{!valid \|\| reason\.trim\(\)\.length < 10 \|\| busy\}/u);
   assert.match(confirmDialog, /Confirm &amp; Save Changes|Confirm & Save Changes/u);
   assert.match(confirmDialog, /Confirm Delete Tenant/u);
 });
