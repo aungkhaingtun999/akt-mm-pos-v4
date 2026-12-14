@@ -1608,12 +1608,6 @@ export async function startServer() {
       res.status(400).json({ error: 'Backup validation failed: required business data collections are missing.' });
       return;
     }
-    const restoredDatabase = backup.database as PosDatabase;
-    recordAudit(restoredDatabase, req, {
-      tenantName: 'Platform Global',
-      action: 'Full Application Backup Restored',
-      detail: `Full application backup restored. Reason: ${backup.reason.trim()}.`,
-    });
     const canonical = JSON.stringify(backup.database, null, 2);
     const digest = crypto.createHash('sha256').update(canonical, 'utf-8').digest('hex');
     // Validate the digest against the exact canonical database object before restore.
@@ -1621,6 +1615,12 @@ export async function startServer() {
       res.status(400).json({ error: 'Backup checksum mismatch. The file may be damaged or modified.' });
       return;
     }
+    const restoredDatabase = backup.database as PosDatabase;
+    recordAudit(restoredDatabase, req, {
+      tenantName: 'Platform Global',
+      action: 'Full Application Backup Restored',
+      detail: `Full application backup restored. Reason: ${backup.reason.trim()}.`,
+    });
     try {
       fs.mkdirSync(DATA_DIR, { recursive: true });
       const safetyName = `pre-restore-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
