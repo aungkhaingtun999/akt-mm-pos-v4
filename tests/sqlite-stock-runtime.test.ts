@@ -19,6 +19,7 @@ test('SQLite stock runtime creates its dedicated database under the supplied dat
     ).all() as Array<{ name: string }>;
     assert.deepEqual(tables.map((row) => row.name), [
       'branch_stock_balances',
+      'stock_batch_idempotency',
       'stock_idempotency',
       'stock_movements',
     ]);
