@@ -148,28 +148,34 @@ export function applySqliteStockDelta(
       throw new Error('Insufficient branch stock or invalid resulting balance.');
     }
 
-    const balance = db.prepare(`
-      INSERT INTO branch_stock_balances
-        (tenant_id, location_id, product_id, variant_id, quantity, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT (tenant_id, location_id, product_id, variant_id)
-      DO UPDATE SET
-        quantity = branch_stock_balances.quantity + excluded.quantity,
-        updated_at = excluded.updated_at
-      WHERE branch_stock_balances.quantity + excluded.quantity >= 0
-      RETURNING quantity
-    `).get(
-      input.tenantId,
-      input.locationId,
-      input.productId,
-      input.variantId,
-      input.delta,
-      input.createdAt,
-    ) as QuantityRow | undefined;
-
-    if (!balance || !Number.isSafeInteger(balance.quantity) || balance.quantity < 0) {
-      throw new Error('Insufficient branch stock or invalid resulting balance.');
+    if (existing) {
+      db.prepare(`
+        UPDATE branch_stock_balances
+        SET quantity = ?, updated_at = ?
+        WHERE tenant_id = ? AND location_id = ? AND product_id = ? AND variant_id = ?
+      `).run(
+        expectedQuantity,
+        input.createdAt,
+        input.tenantId,
+        input.locationId,
+        input.productId,
+        input.variantId,
+      );
+    } else {
+      db.prepare(`
+        INSERT INTO branch_stock_balances
+          (tenant_id, location_id, product_id, variant_id, quantity, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(
+        input.tenantId,
+        input.locationId,
+        input.productId,
+        input.variantId,
+        expectedQuantity,
+        input.createdAt,
+      );
     }
+    const balance: QuantityRow = { quantity: expectedQuantity };
 
     const movementId = randomUUID();
     db.prepare(`
