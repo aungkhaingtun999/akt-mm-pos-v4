@@ -176,11 +176,18 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
       lastBranchId = payload.location?.id || '';
       assert.ok(lastBranchId);
     }
+    const beforeOverLimit = await request(`/api/tenants/${tenantA.id}/locations`, 'GET', undefined, checkerHeaders);
+    assert.equal(beforeOverLimit.status, 200);
+    const beforeOverLimitPayload = await beforeOverLimit.json() as { locations?: Array<{ isActive: boolean }> };
+    assert.equal(beforeOverLimitPayload.locations?.filter((item) => item.isActive).length, 8,
+      'exactly eight active branches must exist before testing the ninth');
     const overBranchLimit = await request(`/api/tenants/${tenantA.id}/locations`, 'POST', {
       name: 'Branch Nine', code: 'BRANCH_9', confirmationText: 'CREATE BRANCH Branch Nine',
     }, checkerHeaders);
-    assert.equal(overBranchLimit.status, 409, 'branch creation must stop at assigned plan maxLocations');
-    const branchLimitPayload = await overBranchLimit.json() as { code?: string };
+    const overBranchLimitBody = await overBranchLimit.text();
+    assert.equal(overBranchLimit.status, 409,
+      `branch creation must stop at assigned plan maxLocations; response=${overBranchLimitBody}`);
+    const branchLimitPayload = JSON.parse(overBranchLimitBody) as { code?: string };
     assert.equal(branchLimitPayload.code, 'LOCATION_LIMIT_REACHED');
     const finalBranchDeactivate = await request(`/api/tenants/${tenantA.id}/locations/${branchListPayload.locations![0].id}`, 'PATCH', {
       isActive: false, confirmationText: 'DEACTIVATE BRANCH MAIN',
