@@ -804,10 +804,12 @@ export default function App() {
     periodLabel: string;
     markPaidAndRenew: boolean;
   }) => {
+    const reason = window.prompt('Reason for recording this rental invoice (at least 10 characters):')?.trim() || '';
+    if (reason.length < 10) throw new Error('Invoice recording cancelled. A reason of at least 10 characters is required.');
     const res = await fetch('/api/rental-invoices', {
       method: 'POST',
       headers: authHeaders(),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, reason }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to record rental invoice.');
@@ -815,9 +817,12 @@ export default function App() {
   };
 
   const handleVerifyInvoice = async (invoiceId: string) => {
+    const reason = window.prompt('Reason for verifying this rental invoice (at least 10 characters):')?.trim() || '';
+    if (reason.length < 10) throw new Error('Invoice verification cancelled. A reason of at least 10 characters is required.');
     const res = await fetch(`/api/rental-invoices/${invoiceId}/verify`, {
       method: 'PATCH',
       headers: authHeaders(),
+      body: JSON.stringify({ reason }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to verify invoice.');
@@ -884,9 +889,14 @@ export default function App() {
   };
 
   const handleResetDemo = async () => {
+    const confirmationText = window.prompt('This permanently resets demo data. Type exactly: RESET DEMO DATABASE') || '';
+    if (confirmationText !== 'RESET DEMO DATABASE') throw new Error('Demo reset cancelled. Confirmation phrase did not match.');
+    const reason = window.prompt('Reason for resetting demo data (at least 10 characters):')?.trim() || '';
+    if (reason.length < 10) throw new Error('Demo reset cancelled. A reason of at least 10 characters is required.');
     const res = await fetch('/api/platform/reset-demo', {
       method: 'POST',
       headers: authHeaders(),
+      body: JSON.stringify({ confirmationText, reason }),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || 'Failed to reset demo database.');
