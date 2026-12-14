@@ -193,6 +193,16 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
       isActive: false, confirmationText: 'DEACTIVATE BRANCH MAIN',
     }, checkerHeaders);
     assert.equal(finalBranchDeactivate.status, 200, 'main branch can be deactivated when other active branches exist');
+    const replacementBranch = await request(`/api/tenants/${tenantA.id}/locations`, 'POST', {
+      name: 'Branch Nine', code: 'BRANCH_9', confirmationText: 'CREATE BRANCH Branch Nine',
+    }, checkerHeaders);
+    assert.equal(replacementBranch.status, 201, 'a new branch can use the freed active slot');
+    const overReactivate = await request(`/api/tenants/${tenantA.id}/locations/${branchListPayload.locations![0].id}`, 'PATCH', {
+      isActive: true, confirmationText: 'ACTIVATE BRANCH MAIN',
+    }, checkerHeaders);
+    assert.equal(overReactivate.status, 409, 'reactivating a branch must also respect maxLocations');
+    const overReactivatePayload = await overReactivate.json() as { code?: string };
+    assert.equal(overReactivatePayload.code, 'LOCATION_LIMIT_REACHED');
     const branchPersisted = JSON.parse(await readFile(databasePath, 'utf8')) as {
       locations: Array<{ id: string; tenantId: string; isActive: boolean }>;
       adminAuditLogs: Array<{ action: string }>;
