@@ -480,7 +480,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
                 <label className="mb-1 block font-medium text-slate-700">Shop Name</label>
                 <input required value={editingTenant.name} onChange={(event) => setEditingTenant({ ...editingTenant, name: event.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2" />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block font-medium text-slate-700">Owner Name</label>
                   <input required value={editingTenant.ownerName} onChange={(event) => setEditingTenant({ ...editingTenant, ownerName: event.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2" />
@@ -537,7 +537,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
 
       {showPlanModal && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true">
-          <form className="w-full max-w-xl space-y-3 rounded-xl bg-white p-5 shadow-xl" onSubmit={async (event) => {
+          <form className="max-h-[calc(100dvh-1.5rem)] w-[calc(100vw-1.5rem)] max-w-xl space-y-3 overflow-y-auto rounded-xl bg-white p-4 shadow-xl sm:p-5" onSubmit={async (event) => {
             event.preventDefault(); setPlanBusy(true); setPlanError(null);
             const reason = planReason.trim();
             try {
