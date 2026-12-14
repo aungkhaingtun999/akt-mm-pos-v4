@@ -30,11 +30,11 @@ jobs:
           test -n "$SUPABASE_DB_URL" || { echo "::error::Missing SUPABASE_DB_URL repository secret"; exit 1; }
           test -n "$BACKUP_ENCRYPTION_PASSPHRASE" || { echo "::error::Missing BACKUP_ENCRYPTION_PASSPHRASE repository secret"; exit 1; }
 
-      - name: Install PostgreSQL 17 client and GnuPG
+      - name: Install GnuPG
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y postgresql-client-17 gnupg
+          sudo apt-get install -y gnupg
 
       - name: Create PostgreSQL custom-format dump
         id: dump
@@ -44,14 +44,19 @@ jobs:
           mkdir -p backup
           stamp="$(date -u +'%Y%m%dT%H%M%SZ')"
           dump="backup/akt-mm-supabase-${stamp}.dump"
-          pg_dump "$SUPABASE_DB_URL" \
-            --format=custom \
-            --no-owner \
-            --no-acl \
-            --verbose \
-            --file="$dump"
+          docker run --rm \
+            -e SUPABASE_DB_URL \
+            -v "$PWD/backup:/backup" \
+            postgres:17-alpine \
+            pg_dump "$SUPABASE_DB_URL" \
+              --format=custom \
+              --no-owner \
+              --no-acl \
+              --verbose \
+              --file="/backup/${dump#backup/}"
           test -s "$dump"
-          pg_restore --list "$dump" > "${dump}.toc.txt"
+          docker run --rm -v "$PWD/backup:/backup" postgres:17-alpine \
+            pg_restore --list "/backup/${dump#backup/}" > "${dump}.toc.txt"
           echo "dump_file=$dump" >> "$GITHUB_OUTPUT"
           echo "backup_stamp=$stamp" >> "$GITHUB_OUTPUT"
 
