@@ -1704,11 +1704,13 @@ export async function startServer() {
     if (reason.length < 10 || reason.length > 500 || body.confirmationText !== `DEACTIVATE PLAN ${tier.toUpperCase()}`) {
       res.status(400).json({ error: 'A reason (10–500 characters) and exact deactivation confirmation are required.' }); return;
     }
-    const activeTenantCount = db.tenants.filter((tenant) => tenant.planTier === tier && tenant.status !== 'suspended').length;
+    const activePlanCount = Object.values(catalog).filter((plan) => isPlanActive(plan)).length;
+    if (activePlanCount <= 1) { res.status(409).json({ error: 'At least one active subscription plan must remain available.' }); return; }
+    const assignedTenantCount = db.tenants.filter((tenant) => tenant.planTier === tier).length;
     const next = { ...current, isActive: false };
     db.planDefinitions = Object.values({ ...catalog, [tier]: next });
-    recordAudit(db, req, { tenantName: 'Platform Global', action: 'Subscription Plan Deactivated', detail: `Deactivated ${current.name} (${tier}); ${activeTenantCount} existing tenant(s) retain their assignment. Reason: ${reason}` });
-    saveDb(db); res.json({ plan: next, activeTenantCount });
+    recordAudit(db, req, { tenantName: 'Platform Global', action: 'Subscription Plan Deactivated', detail: `Deactivated ${current.name} (${tier}); ${assignedTenantCount} existing tenant(s) retain their assignment. Reason: ${reason}` });
+    saveDb(db); res.json({ plan: next, assignedTenantCount });
   });
 
   app.post('/api/tenants', (req: AuthenticatedRequest, res) => {
