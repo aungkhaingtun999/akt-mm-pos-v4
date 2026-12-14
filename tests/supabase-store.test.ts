@@ -124,3 +124,80 @@ test('invalid app names and non-HTTPS production URLs are rejected', async () =>
   await assert.rejects(store.save(makeState(), 'bad<name'), /invalid application name/u);
   assert.throws(() => new SupabaseStateStore({ url: 'http://project.supabase.co', apiKey: 'sb_secret_test_secret_key' }), /HTTPS/u);
 });
+
+
+test('two independently loaded instances cannot both commit a stale checkout stock snapshot', async () => {
+  // Simulate the database row lock + expected-revision check in akt_mm_save_state.
+  // Both application instances load revision 0 and each tries to sell the last unit.
+  let committedRevision = 0;
+  let committedStock = 1;
+  let committedWrites = 0;
+
+  const makeInstance = () => new SupabaseStateStore({
+    url: 'https://project.supabase.co',
+    apiKey: 'sb_secret_test_secret_key',
+    fetcher: async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/akt_mm_load_state')) {
+        const state = makeState();
+        state.products = [{
+          id: 'prod_1',
+          tenantId: 'tenant_1',
+          title: 'Last unit',
+          variants: [{
+            id: 'var_1',
+            title: 'Default',
+            sku: 'LAST-1',
+            inventoryQty: committedStock,
+            costMmk: 100,
+            priceMmk: 200,
+            lowStockThreshold: 0,
+          }],
+        }] as unknown as PosDatabase['products'];
+        return jsonResponse({ state, revision: committedRevision, appSettings: { appName: 'Akt_MM' } });
+      }
+
+      const args = JSON.parse(String(init?.body)) as {
+        p_state: PosDatabase;
+        p_expected_revision: number;
+      };
+      if (args.p_expected_revision !== committedRevision) {
+        return jsonResponse({
+          code: 'P0001',
+          message: `AKT_MM_STATE_REVISION_CONFLICT: expected ${args.p_expected_revision}, current ${committedRevision}`,
+        }, 409);
+      }
+
+      committedStock = args.p_state.products[0].variants[0].inventoryQty;
+      committedRevision += 1;
+      committedWrites += 1;
+      return jsonResponse({ revision: committedRevision });
+    },
+  });
+
+  const first = makeInstance();
+  const second = makeInstance();
+  const [firstLoaded, secondLoaded] = await Promise.all([first.load(), second.load()]);
+  assert.equal(firstLoaded.revision, 0);
+  assert.equal(secondLoaded.revision, 0);
+
+  const firstSnapshot = structuredClone(firstLoaded.state!);
+  const secondSnapshot = structuredClone(secondLoaded.state!);
+  firstSnapshot.products[0].variants[0].inventoryQty -= 1;
+  secondSnapshot.products[0].variants[0].inventoryQty -= 1;
+
+  const outcomes = await Promise.allSettled([
+    first.save(firstSnapshot, 'Akt_MM'),
+    second.save(secondSnapshot, 'Akt_MM'),
+  ]);
+
+  assert.equal(outcomes.filter((result) => result.status === 'fulfilled').length, 1);
+  assert.equal(outcomes.filter((result) => result.status === 'rejected').length, 1);
+  assert.equal(committedWrites, 1);
+  assert.equal(committedRevision, 1);
+  assert.equal(committedStock, 0, 'the last unit must not be sold twice');
+  await assert.rejects(
+    (first.currentRevision === 0 ? first : second).save(makeState(), 'Akt_MM'),
+    /fail-closed/u,
+  );
+});
