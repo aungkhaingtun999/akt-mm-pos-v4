@@ -147,7 +147,7 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
     assert.equal(assigned.status, 200, 'an active custom plan can be assigned to an existing tenant');
 
     // Branch/location APIs enforce the assigned plan limit and tenant boundary.
-    const branchList = await request(`/api/tenants/${tenantA.id}/locations`, 'GET');
+    const branchList = await request(`/api/tenants/${tenantA.id}/locations`, 'GET', undefined, checkerHeaders);
     assert.equal(branchList.status, 200);
     const branchListPayload = await branchList.json() as { locations?: Array<{ id: string; code: string; isActive: boolean }> };
     assert.equal(branchListPayload.locations?.length, 1, 'legacy tenants receive one migrated Main Branch');
@@ -163,7 +163,7 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
       const code = `BRANCH_${index}`;
       const response = await request(`/api/tenants/${tenantA.id}/locations`, 'POST', {
         name: `Branch ${index}`, code, confirmationText: `CREATE BRANCH Branch ${index}`,
-      }, managerHeaders);
+      }, checkerHeaders);
       assert.equal(response.status, 201, `branch ${index} should fit within maxLocations 8`);
       const payload = await response.json() as { location?: { id?: string } };
       lastBranchId = payload.location?.id || '';
@@ -171,13 +171,13 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
     }
     const overBranchLimit = await request(`/api/tenants/${tenantA.id}/locations`, 'POST', {
       name: 'Branch Nine', code: 'BRANCH_9', confirmationText: 'CREATE BRANCH Branch Nine',
-    }, managerHeaders);
+    }, checkerHeaders);
     assert.equal(overBranchLimit.status, 409, 'branch creation must stop at assigned plan maxLocations');
     const branchLimitPayload = await overBranchLimit.json() as { code?: string };
     assert.equal(branchLimitPayload.code, 'LOCATION_LIMIT_REACHED');
     const finalBranchDeactivate = await request(`/api/tenants/${tenantA.id}/locations/${branchListPayload.locations![0].id}`, 'PATCH', {
       isActive: false, confirmationText: 'DEACTIVATE BRANCH MAIN',
-    }, managerHeaders);
+    }, checkerHeaders);
     assert.equal(finalBranchDeactivate.status, 200, 'main branch can be deactivated when other active branches exist');
     const branchPersisted = JSON.parse(await readFile(databasePath, 'utf8')) as {
       locations: Array<{ id: string; tenantId: string; isActive: boolean }>;
