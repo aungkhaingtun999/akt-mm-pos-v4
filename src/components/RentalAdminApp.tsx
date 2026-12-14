@@ -430,20 +430,19 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                     const maxStaff = t.customMaxStaff || plan.maxStaff;
 
                     return (
-                      <tr key={t.id} className="hover:bg-slate-50/70">
+                      <tr key={t.id} className={pendingTenantChanges[t.id] ? 'bg-amber-50/70' : 'hover:bg-slate-50/70'}>
                         <td className="px-4 py-3">
                           <div className="font-semibold text-slate-900">{t.name}</div>
                           <div className="text-[11px] text-slate-500">
                             {t.ownerName} · {t.city}
                           </div>
+                          {pendingTenantChanges[t.id] && <div className="mt-1 text-[10px] font-semibold text-amber-800">Unsaved changes</div>}
                         </td>
                         <td className="px-4 py-3">
                           <div className="capitalize font-medium text-slate-800">{t.businessMode}</div>
                           <select
-                            value={t.planTier}
-                            onChange={(e) =>
-                              onUpdateTenant(t.id, { planTier: e.target.value as PlanTier })
-                            }
+                            value={pendingTenantChanges[t.id]?.planTier || t.planTier}
+                            onChange={(e) => stageTenantUpdate(t, { planTier: e.target.value as PlanTier })}
                             className="mt-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700"
                           >
                             <option value="starter">Starter</option>
@@ -468,6 +467,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                             }`}
                           >
                             {t.status}
+                            {pendingTenantChanges[t.id]?.status && pendingTenantChanges[t.id]?.status !== t.status ? ` → ${pendingTenantChanges[t.id]?.status}` : ''}
                           </div>
                           <div className="font-mono text-[11px] tabular-nums text-slate-500">
                             {formatShortDate(t.expiresAt)} ·{' '}
@@ -489,7 +489,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onUpdateTenant(t.id, { renewDays: 7 })}
+                              onClick={() => stageTenantUpdate(t, { renewDays: 7 })}
                               className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
                             >
                               <RefreshCw className="h-3 w-3" />
@@ -498,7 +498,7 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                             <button
                               type="button"
                               onClick={() =>
-                                onUpdateTenant(t.id, {
+                                stageTenantUpdate(t, {
                                   status: t.status === 'suspended' ? 'active' : 'suspended',
                                 })
                               }
@@ -540,6 +540,29 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
                               <Edit3 className="h-3 w-3" />
                               <span>Edit</span>
                             </button>
+                            {pendingTenantChanges[t.id] && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openUpdateConfirmation(t, pendingTenantChanges[t.id])}
+                                  className="inline-flex items-center gap-1 rounded-md bg-blue-700 px-2 py-1 text-[11px] font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
+                                >
+                                  <Save className="h-3 w-3" />
+                                  <span>Save Changes</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPendingTenantChanges((previous) => {
+                                    const copy = { ...previous };
+                                    delete copy[t.id];
+                                    return copy;
+                                  })}
+                                  className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            )}
                           </div>
                         </td>
                       </tr>
