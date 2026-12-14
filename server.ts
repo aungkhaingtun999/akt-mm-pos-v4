@@ -1870,13 +1870,13 @@ export async function startServer() {
     if (body.planTier && getPlanCatalog(db)[body.planTier]) {
       tenant.planTier = body.planTier;
       if (typeof body.monthlyFeeMmk !== 'number') {
-        tenant.monthlyFeeMmk = PLAN_CATALOG[body.planTier].monthlyFeeMmk;
+        tenant.monthlyFeeMmk = getPlanCatalog(db)[body.planTier].monthlyFeeMmk;
       }
       recordAudit(db, req, {
         tenantId: tenant.id,
         tenantName: tenant.name,
         action: 'Plan Updated',
-        detail: `Switched subscription plan to ${PLAN_CATALOG[body.planTier].name}.`,
+        detail: `Switched subscription plan to ${getPlanCatalog(db)[body.planTier].name}.`,
       });
     }
     if (typeof body.monthlyFeeMmk === 'number' && body.monthlyFeeMmk >= 0) {
@@ -2199,7 +2199,7 @@ export async function startServer() {
       return;
     }
 
-    const plan = PLAN_CATALOG[tenant.planTier];
+    const plan = getPlanCatalog(db)[tenant.planTier];
     const maxProducts = tenant.customMaxProducts || plan.maxProducts;
     const currentCount = db.products.filter((p) => p.tenantId === tenant.id).length;
     if (db.platformConfig?.enforcePlanLimits !== false && currentCount >= maxProducts) {
