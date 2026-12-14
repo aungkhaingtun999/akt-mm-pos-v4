@@ -19,7 +19,8 @@ test('plan catalog endpoints are restricted to Super Admin and require reason pl
   assert.match(routes, /app\.post\('\/api\/plans\/:tier\/deactivate'/);
   assert.match(routes, /DEACTIVATE PLAN/);
   assert.match(routes, /Subscription Plan Deactivated/);
-  assert.match(routes, /activeTenantCount/);
+  assert.match(routes, /assignedTenantCount/);
+  assert.match(routes, /At least one active subscription plan must remain available/);
 });
 
 test('plan catalog is persisted and backward compatible with built-in plans', () => {
