@@ -3851,7 +3851,12 @@ export async function startServer() {
       email?: string;
       role?: Exclude<OperatorRole, 'super_admin'>;
       password?: string;
+      reason?: string;
     };
+    if (auth.role === 'super_admin' && (typeof body.reason !== 'string' || body.reason.trim().length < 10 || body.reason.trim().length > 500)) {
+      res.status(400).json({ error: 'A reason of 10–500 characters is required for Platform Owner staff changes.' });
+      return;
+    }
     const tenant = db.tenants.find((t) => t.id === body.tenantId);
     if (!tenant) {
       res.status(404).json({ error: 'Store tenant not found.' });
@@ -3905,8 +3910,8 @@ export async function startServer() {
     recordAudit(db, req, {
       tenantId: tenant.id,
       tenantName: tenant.name,
-      action: 'Staff Added',
-      detail: `${newStaff.name} added as ${newStaff.role} with password auth.`,
+      action: auth.role === 'super_admin' ? 'Platform Owner Staff Added' : 'Staff Added',
+      detail: `${newStaff.name} added as ${newStaff.role} with password auth.${auth.role === 'super_admin' ? ' Reason: ' + body.reason!.trim() + '.' : ''}`,
     });
 
     saveDb(db);
@@ -3932,7 +3937,12 @@ export async function startServer() {
       active?: boolean;
       password?: string;
       permissions?: Partial<StaffPermissions>;
+      reason?: string;
     };
+    if (auth.role === 'super_admin' && (typeof body.reason !== 'string' || body.reason.trim().length < 10 || body.reason.trim().length > 500)) {
+      res.status(400).json({ error: 'A reason of 10–500 characters is required for Platform Owner staff changes.' });
+      return;
+    }
     if (body.role && ['store_owner', 'manager', 'cashier'].includes(body.role)) {
       member.role = body.role;
       if (!body.permissions) {
@@ -3983,8 +3993,8 @@ export async function startServer() {
     recordAudit(db, req, {
       tenantId: member.tenantId,
       tenantName: tenant?.name || member.tenantId,
-      action: 'Staff Updated',
-      detail: `Updated access control for ${member.name} (${member.role}, ${member.active ? 'active' : 'disabled'}).`,
+      action: auth.role === 'super_admin' ? 'Platform Owner Staff Updated' : 'Staff Updated',
+      detail: `Updated access control for ${member.name} (${member.role}, ${member.active ? 'active' : 'disabled'}).${auth.role === 'super_admin' ? ' Reason: ' + body.reason!.trim() + '.' : ''}`,
     });
 
     saveDb(db);
@@ -4005,6 +4015,11 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, member.tenantId, res)) return;
+    const body = req.body as { reason?: string };
+    if (auth.role === 'super_admin' && (typeof body.reason !== 'string' || body.reason.trim().length < 10 || body.reason.trim().length > 500)) {
+      res.status(400).json({ error: 'A reason of 10–500 characters is required for Platform Owner staff changes.' });
+      return;
+    }
     if (member.id === auth.id) {
       res.status(409).json({ error: 'You cannot deactivate your own account.' });
       return;
@@ -4028,8 +4043,8 @@ export async function startServer() {
       recordAudit(db, req, {
         tenantId: member.tenantId,
         tenantName: tenant?.name || member.tenantId,
-        action: 'Staff Deactivated',
-        detail: `Deactivated ${member.name} (${member.role}); staff history and linked records were retained.`,
+        action: auth.role === 'super_admin' ? 'Platform Owner Staff Deactivated' : 'Staff Deactivated',
+        detail: `Deactivated ${member.name} (${member.role}); staff history and linked records were retained.${auth.role === 'super_admin' ? ' Reason: ' + body.reason!.trim() + '.' : ''}`,
       });
       saveDb(db);
     }
