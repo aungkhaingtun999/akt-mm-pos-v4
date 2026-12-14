@@ -75,12 +75,15 @@ test('one insufficient line rolls back every balance, movement, and receipt', ()
   } finally { db.close(); }
 });
 
-test('same batch request and payload replays original movements without applying twice', () => {
+test('same batch request replays when equivalent lines arrive in a different order', () => {
   const db = createDb();
   try {
     const input = batch();
     const first = applySqliteStockBatch(db, input);
-    const replay = applySqliteStockBatch(db, input);
+    const replay = applySqliteStockBatch(db, {
+      ...input,
+      lines: [...input.lines].reverse(),
+    });
     assert.equal(replay.replayed, true);
     assert.deepEqual(replay.lines.map((line) => line.movementId), first.lines.map((line) => line.movementId));
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM stock_movements').get()?.count, 2);
