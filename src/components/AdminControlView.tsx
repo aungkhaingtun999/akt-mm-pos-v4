@@ -350,6 +350,12 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
             )}
           </div>
 
+          {staffError && !showAddStaff && (
+            <div className="mx-4 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {staffError}
+            </div>
+          )}
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-500">
