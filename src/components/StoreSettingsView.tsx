@@ -75,7 +75,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
   const [newTableLabel, setNewTableLabel] = useState('');
   const [newTableSeats, setNewTableSeats] = useState('4');
 
-  const plan = PLAN_CATALOG[tenant.planTier];
+  const plan = tenant.assignedPlan || PLAN_CATALOG[tenant.planTier];
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
