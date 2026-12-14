@@ -34,6 +34,7 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
     const { createInitialDatabase } = await import('../server/seed.ts');
     const { signSessionToken } = await import('../server/auth.ts');
     const initial = createInitialDatabase();
+    initial.platformConfig.superAdminTotpEnabled = true;
     const tenantA = initial.tenants.find((tenant) => tenant.id === 'ten_mingalar_mart');
     const tenantB = initial.tenants.find((tenant) => tenant.id === 'ten_shwe_bistro');
     const manager = initial.staff.find((member) => member.id === 'stf_mm_mgr');
