@@ -1727,6 +1727,10 @@ export async function startServer() {
         body.ownerName !== undefined ||
         body.ownerEmail !== undefined
       );
+    if (body.status !== undefined && body.renewDays !== undefined) {
+      res.status(400).json({ error: 'Choose either a status change or a renewal action, not both in one request.' });
+      return;
+    }
     if (requiresTenantConfirmation && body.confirmationText !== `SAVE ${tenant.name}`) {
       res.status(400).json({ error: `Type exactly "SAVE ${tenant.name}" to confirm this tenant change.` });
       return;
