@@ -650,10 +650,11 @@ export default function App() {
     await fetchBootstrap();
   };
 
-  const handleDeleteExpense = async (expenseId: string) => {
+  const handleDeleteExpense = async (expenseId: string, reason: string) => {
     const res = await fetch(`/api/expenses/${expenseId}`, {
       method: 'DELETE',
       headers: authHeaders(),
+      body: JSON.stringify({ reason }),
     });
     if (!res.ok) {
       const json = await res.json().catch(() => ({}));
