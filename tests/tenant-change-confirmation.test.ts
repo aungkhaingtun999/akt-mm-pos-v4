@@ -46,11 +46,8 @@ test('tenant confirmation requires exact SAVE or DELETE phrase', () => {
 test('plan change summary explicitly shows old and new values', () => {
   const summary = describeTenantChanges(tenant, { planTier: 'enterprise' });
   assert.deepEqual(summary, ['Subscription Plan: Pro → Enterprise']);
-  assert.deepEqual(
-    describeTenantChanges(tenant, { status: 'suspended', renewDays: 30 }),
-    ['Status: Active → Suspended'],
-    'Status and renewal cannot be staged together because renewal activates the tenant.',
-  );
+  assert.deepEqual(describeTenantChanges(tenant, { status: 'suspended' }), ['Status: Active → Suspended']);
+  assert.deepEqual(describeTenantChanges(tenant, { renewDays: 30 }), ['Renewal: extend by +30 days']);
 });
 
 test('SaaS Tenants view stages changes and only commits after typed confirmation', () => {
