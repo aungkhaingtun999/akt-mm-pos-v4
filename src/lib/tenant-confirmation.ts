@@ -1,4 +1,5 @@
 import type { BusinessMode, PlanTier, Tenant, TenantFeatureFlags, TenantStatus } from '../types/pos';
+import { PLAN_CATALOG } from '../types/pos';
 
 export interface TenantAdminUpdatePayload {
   name?: string;
@@ -69,9 +70,18 @@ export function describeTenantChanges(
   if (payload.ownerEmail !== undefined) add('Owner Email', tenant.ownerEmail, payload.ownerEmail);
   if (payload.city !== undefined) add('City', tenant.city, payload.city);
   if (payload.businessMode !== undefined) add('Industry Mode', MODE_LABELS[tenant.businessMode], MODE_LABELS[payload.businessMode]);
-  if (payload.planTier !== undefined) add('Subscription Plan', PLAN_LABELS[tenant.planTier], PLAN_LABELS[payload.planTier]);
+  if (payload.planTier !== undefined) {
+    add('Subscription Plan', PLAN_LABELS[tenant.planTier], PLAN_LABELS[payload.planTier]);
+    if (payload.monthlyFeeMmk === undefined) {
+      const nextFee = PLAN_CATALOG[payload.planTier].monthlyFeeMmk;
+      add('Monthly Fee', `${tenant.monthlyFeeMmk.toLocaleString()} Ks`, `${nextFee.toLocaleString()} Ks`);
+    }
+  }
   if (payload.status !== undefined) add('Status', STATUS_LABELS[tenant.status], STATUS_LABELS[payload.status]);
-  if (payload.renewDays !== undefined) changes.push(`Renewal: extend by +${payload.renewDays} days`);
+  if (payload.renewDays !== undefined) {
+    changes.push(`Renewal: extend by +${payload.renewDays} days`);
+    if (tenant.status !== 'active') changes.push(`Status: ${STATUS_LABELS[tenant.status]} → Active (renewal automatically reactivates the shop)`);
+  }
   if (payload.monthlyFeeMmk !== undefined) add('Monthly Fee', `${tenant.monthlyFeeMmk.toLocaleString()} Ks`, `${payload.monthlyFeeMmk.toLocaleString()} Ks`);
   if (payload.expiresAt !== undefined) add('Expiry Date', tenant.expiresAt.slice(0, 10), payload.expiresAt.slice(0, 10));
   if (payload.customMaxProducts !== undefined) {
