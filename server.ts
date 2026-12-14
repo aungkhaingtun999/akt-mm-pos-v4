@@ -9,6 +9,7 @@ import { SupabaseStateStore } from './server/supabase-store.ts';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
+import { resolveCheckoutReplay } from './server/checkout-idempotency.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import {
   checkLoginLockout,
@@ -2077,13 +2078,13 @@ export async function startServer() {
       splitCashMmk: body.splitCashMmk, splitDigitalMmk: body.splitDigitalMmk,
       upfrontPaidMmk: body.upfrontPaidMmk, discountMmk: body.discountMmk, items: body.items,
     });
-    const previousOrder = db.orders.find((order) => order.tenantId === body.tenantId && order.checkoutRequestId === requestId);
-    if (previousOrder) {
-      if (previousOrder.checkoutRequestFingerprint !== requestFingerprint) {
-        res.status(409).json({ error: 'Checkout request ID was already used with different order details. Start a new checkout attempt.' });
-        return;
-      }
-      res.status(200).json({ order: previousOrder, idempotentReplay: true });
+    const replay = resolveCheckoutReplay(db.orders, body.tenantId || '', requestId, requestFingerprint);
+    if (replay.kind === 'conflict') {
+      res.status(409).json({ error: 'Checkout request ID was already used with different order details. Start a new checkout attempt.' });
+      return;
+    }
+    if (replay.kind === 'replay') {
+      res.status(200).json({ order: replay.order, idempotentReplay: true });
       return;
     }
 
