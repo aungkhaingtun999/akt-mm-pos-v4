@@ -25,6 +25,7 @@ import type {
 } from '../types/pos';
 import type { CopyDict } from '../lib/i18n';
 import { daysUntil, formatMmk, formatShortDate, formatTimeShort } from '../lib/format';
+import { getHistoricalUnitCostMmk } from '../lib/report-cogs';
 
 interface ShiftsReportsViewProps {
   tenant: Tenant;
@@ -197,7 +198,15 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       }
 
       for (const item of ord.items) {
-        const unitCost = variantCostMap.get(item.variantId) ?? Math.round(item.unitPriceMmk * 0.6);
+        const historicalUnitCost = getHistoricalUnitCostMmk(
+          ord.displayId,
+          item.productId,
+          item.variantId,
+          scopedLedger,
+        );
+        // Prefer immutable checkout-time ledger cost; retain the existing fallback
+        // for legacy orders whose sale ledger snapshot is unavailable.
+        const unitCost = historicalUnitCost ?? variantCostMap.get(item.variantId) ?? Math.round(item.unitPriceMmk * 0.6);
         const retInfo = returnedQtyByVar.get(`${item.productId}::${item.variantId}`);
         const restockedQty = retInfo?.restockedQty || 0;
         const netCogsQty = Math.max(0, item.quantity - restockedQty);
@@ -275,7 +284,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       topProducts: productPerformance.slice(0, 5),
       categorySummary,
     };
-  }, [scopedOrders, scopedExpenses, variantCostMap, productCategoryMap]);
+  }, [scopedOrders, scopedExpenses, scopedLedger, variantCostMap, productCategoryMap]);
 
   const refundStats = useMemo(() => {
     const refundedOrders = scopedOrders.filter(
