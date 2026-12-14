@@ -21,6 +21,7 @@ import {
   Store,
   Trash2,
   X,
+  Save,
 } from 'lucide-react';
 import type {
   AdminAuditLog,
@@ -37,6 +38,8 @@ import type {
 } from '../types/pos';
 import { PLAN_CATALOG } from '../types/pos';
 import { daysUntil, formatMmk, formatShortDate, formatTimeShort } from '../lib/format';
+import { describeTenantChanges, type TenantAdminUpdatePayload } from '../lib/tenant-confirmation';
+import { TenantChangeConfirmDialog } from './TenantChangeConfirmDialog';
 
 interface RentalAdminAppProps {
   tenants: Tenant[];
@@ -58,23 +61,10 @@ interface RentalAdminAppProps {
   }) => Promise<void>;
   onUpdateTenant: (
     tenantId: string,
-    payload: {
-      name?: string;
-      city?: string;
-      ownerName?: string;
-      ownerEmail?: string;
-      businessMode?: BusinessMode;
-      planTier?: PlanTier;
-      status?: TenantStatus;
-      renewDays?: number;
-      monthlyFeeMmk?: number;
-      expiresAt?: string;
-      customMaxProducts?: number | null;
-      customMaxStaff?: number | null;
-      featureFlags?: Partial<TenantFeatureFlags>;
-    }
+    payload: TenantAdminUpdatePayload,
+    confirmationText: string,
   ) => Promise<void>;
-  onDeleteTenant: (tenantId: string) => Promise<void>;
+  onDeleteTenant: (tenantId: string, confirmationText: string) => Promise<void>;
   onRecordInvoice: (payload: {
     tenantId: string;
     billingCycle: 'monthly' | 'yearly';
@@ -161,6 +151,17 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
   const [policyError, setPolicyError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Tenant draft changes and typed confirmation
+  const [pendingTenantChanges, setPendingTenantChanges] = useState<Record<string, TenantAdminUpdatePayload>>({});
+  const [tenantConfirm, setTenantConfirm] = useState<
+    | { kind: 'update'; tenantId: string; payload: TenantAdminUpdatePayload }
+    | { kind: 'delete'; tenantId: string }
+    | null
+  >(null);
+  const [tenantConfirmBusy, setTenantConfirmBusy] = useState(false);
+  const [tenantConfirmError, setTenantConfirmError] = useState<string | null>(null);
+  const [moduleFlagDraft, setModuleFlagDraft] = useState<Partial<TenantFeatureFlags>>({});
+
   // Edit Tenant & Print Invoice Modals
   const [editingTenant, setEditingTenant] = useState<Tenant | null>(null);
   const [viewingInvoice, setViewingInvoice] = useState<RentalInvoice | null>(null);
@@ -209,6 +210,63 @@ export const RentalAdminApp: React.FC<RentalAdminAppProps> = ({
     setPayAmount(String(tenant.monthlyFeeMmk));
     setPayRef('');
     setShowPayModal(true);
+  };
+
+  const stageTenantUpdate = (tenant: Tenant, changes: TenantAdminUpdatePayload) => {
+    setPendingTenantChanges((previous) => {
+      const next: TenantAdminUpdatePayload = { ...(previous[tenant.id] || {}), ...changes };
+      if (changes.status !== undefined) delete next.renewDays;
+      if (changes.renewDays !== undefined) delete next.status;
+      if (next.planTier === tenant.planTier) delete next.planTier;
+      if (next.status === tenant.status) delete next.status;
+      if (next.monthlyFeeMmk === tenant.monthlyFeeMmk) delete next.monthlyFeeMmk;
+      if (Object.keys(next).length === 0) {
+        const copy = { ...previous };
+        delete copy[tenant.id];
+        return copy;
+      }
+      return { ...previous, [tenant.id]: next };
+    });
+  };
+
+  const confirmTenantChange = async (confirmationText: string) => {
+    if (!tenantConfirm) return;
+    const tenant = tenants.find((item) => item.id === tenantConfirm.tenantId);
+    if (!tenant) {
+      setTenantConfirmError('Tenant is no longer available. Refresh the page and review again.');
+      return;
+    }
+    setTenantConfirmBusy(true);
+    setTenantConfirmError(null);
+    try {
+      if (tenantConfirm.kind === 'delete') {
+        await onDeleteTenant(tenant.id, confirmationText);
+      } else {
+        await onUpdateTenant(tenant.id, tenantConfirm.payload, confirmationText);
+        setPendingTenantChanges((previous) => {
+          const copy = { ...previous };
+          delete copy[tenant.id];
+          return copy;
+        });
+      }
+      setTenantConfirm(null);
+      setEditingTenant(null);
+      setModuleFlagDraft({});
+    } catch (error) {
+      setTenantConfirmError(error instanceof Error ? error.message : 'Unable to save tenant changes.');
+    } finally {
+      setTenantConfirmBusy(false);
+    }
+  };
+
+  const openUpdateConfirmation = (tenant: Tenant, payload: TenantAdminUpdatePayload) => {
+    setTenantConfirmError(null);
+    setTenantConfirm({ kind: 'update', tenantId: tenant.id, payload });
+  };
+
+  const openDeleteConfirmation = (tenant: Tenant) => {
+    setTenantConfirmError(null);
+    setTenantConfirm({ kind: 'delete', tenantId: tenant.id });
   };
 
   return (
