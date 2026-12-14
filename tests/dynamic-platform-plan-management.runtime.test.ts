@@ -145,6 +145,13 @@ test('dynamic plans support create, edit, assignment, audited deactivation, and 
       confirmationText: `SAVE ${tenantA.name}`,
     });
     assert.equal(assigned.status, 200, 'an active custom plan can be assigned to an existing tenant');
+    const assignedPayload = await assigned.json() as { tenant?: { planTier?: string } };
+    assert.equal(assignedPayload.tenant?.planTier, 'custom_gold', 'tenant must retain the selected custom plan');
+    const planCatalogResponse = await request('/api/plans', 'GET');
+    assert.equal(planCatalogResponse.status, 200);
+    const planCatalogPayload = await planCatalogResponse.json() as { plans?: Array<{ tier: string; maxLocations: number }> };
+    assert.equal(planCatalogPayload.plans?.find((plan) => plan.tier === 'custom_gold')?.maxLocations, 8,
+      'custom plan catalog must retain maxLocations 8 after assignment');
 
     // Branch/location APIs enforce the assigned plan limit and tenant boundary.
     const branchList = await request(`/api/tenants/${tenantA.id}/locations`, 'GET', undefined, checkerHeaders);
