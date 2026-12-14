@@ -15,6 +15,8 @@ export interface TenantAdminUpdatePayload {
   customMaxProducts?: number | null;
   customMaxStaff?: number | null;
   featureFlags?: Partial<TenantFeatureFlags>;
+  taxRatePercent?: number;
+  receiptFooter?: string;
 }
 
 export type TenantConfirmationAction = 'SAVE' | 'DELETE';
@@ -83,6 +85,8 @@ export function describeTenantChanges(
     if (tenant.status !== 'active') changes.push(`Status: ${STATUS_LABELS[tenant.status]} → Active (renewal automatically reactivates the shop)`);
   }
   if (payload.monthlyFeeMmk !== undefined) add('Monthly Fee', `${tenant.monthlyFeeMmk.toLocaleString()} Ks`, `${payload.monthlyFeeMmk.toLocaleString()} Ks`);
+  if (payload.taxRatePercent !== undefined) add('Commercial Tax', `${tenant.taxRatePercent}%`, `${payload.taxRatePercent}%`);
+  if (payload.receiptFooter !== undefined) add('Receipt Footer', tenant.receiptFooter || '(empty)', payload.receiptFooter || '(empty)');
   if (payload.expiresAt !== undefined) add('Expiry Date', tenant.expiresAt.slice(0, 10), payload.expiresAt.slice(0, 10));
   if (payload.customMaxProducts !== undefined) {
     const before = tenant.customMaxProducts ? String(tenant.customMaxProducts) : 'Plan default';
