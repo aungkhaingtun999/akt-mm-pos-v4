@@ -768,12 +768,14 @@ export default function App() {
     tenantId: string,
     payload: TenantAdminUpdatePayload,
     confirmationText: string,
-    reason: string,
   ) => {
+    window.alert('WARNING: You are changing a tenant account. This action will be recorded in the platform audit log.');
+    const entered = window.prompt('Mandatory reason for this cross-tenant change (at least 10 characters):');
+    if (!entered || entered.trim().length < 10) throw new Error('Change cancelled. A reason of at least 10 characters is required.');
     const res = await fetch(`/api/tenants/${tenantId}`, {
       method: 'PATCH',
       headers: authHeaders(),
-      body: JSON.stringify({ ...payload, confirmationText, reason }),
+      body: JSON.stringify({ ...payload, confirmationText, reason: entered.trim() }),
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to update tenant settings.');
