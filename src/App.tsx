@@ -357,6 +357,7 @@ export default function App() {
 
   // Mutations
   const handleCompleteOrder = async (payload: {
+    checkoutRequestId: string;
     tenantId: string;
     customerId?: string;
     customerName: string;

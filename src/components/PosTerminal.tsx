@@ -42,6 +42,7 @@ interface PosTerminalProps {
   canApplyDiscount: boolean;
   maintenanceReadOnly: boolean;
   onCompleteOrder: (payload: {
+    checkoutRequestId: string;
     tenantId: string;
     customerId?: string;
     customerName: string;
@@ -120,6 +121,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [selectedModifiers, setSelectedModifiers] = useState<Record<string, SelectedModifier[]>>({});
 
+  const [checkoutRequestId, setCheckoutRequestId] = useState(() => crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
 
@@ -323,6 +325,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     setFeedback(null);
     try {
       const order = await onCompleteOrder({
+        checkoutRequestId,
         tenantId: tenant.id,
         customerId: selectedCustomerId || undefined,
         customerName: customerName.trim(),
@@ -348,6 +351,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       });
 
       setCart([]);
+      setCheckoutRequestId(crypto.randomUUID());
       setDiscountInput('0');
       setCashTenderedInput('');
       setSplitCashInput('');
@@ -358,10 +362,11 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       setFeedback({ type: 'success', message: `Order ${order.displayId} completed.` });
       onShowReceipt(order);
     } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Unable to complete order.',
-      });
+      const message = err instanceof Error ? err.message : 'Unable to complete order.';
+      if (message.includes('already used with different order details')) {
+        setCheckoutRequestId(crypto.randomUUID());
+      }
+      setFeedback({ type: 'error', message });
     } finally {
       setSubmitting(false);
     }

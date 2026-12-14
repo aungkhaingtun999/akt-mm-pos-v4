@@ -141,6 +141,8 @@ export interface RefundedItemRecord {
 
 export interface Order {
   id: string;
+  checkoutRequestId?: string;
+  checkoutRequestFingerprint?: string;
   displayId: string;
   tenantId: string;
   salesChannelId: string;
