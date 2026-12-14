@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { once } from 'node:events';
+import { createServer as createNetServer } from 'node:net';
+import test from 'node:test';
+
+test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreign replay', async () => {
+  const originalEnv = {
+    testMode: process.env.AKT_MM_POS_TEST_MODE,
+    dataDir: process.env.AKT_MM_POS_DATA_DIR,
+    port: process.env.AKT_MM_POS_PORT,
+    sessionSecret: process.env.SESSION_SECRET,
+    nodeEnv: process.env.NODE_ENV,
+  };
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'akt-mm-checkout-http-'));
+  const portProbe = createNetServer();
+  portProbe.listen(0, '127.0.0.1');
+  await once(portProbe, 'listening');
+  const probeAddress = portProbe.address();
+  assert.ok(probeAddress && typeof probeAddress !== 'string');
+  const testPort = probeAddress.port;
+  await new Promise<void>((resolve, reject) => portProbe.close((error) => error ? reject(error) : resolve()));
+  let server: Awaited<ReturnType<typeof import('../server.ts').startServer>> | undefined;
+
+  try {
+    process.env.AKT_MM_POS_TEST_MODE = '1';
+    process.env.AKT_MM_POS_DATA_DIR = dataDir;
+    process.env.AKT_MM_POS_PORT = String(testPort);
+    process.env.SESSION_SECRET = 'isolated-http-test-session-secret-not-for-production';
+    process.env.NODE_ENV = 'production';
+
+    const { createInitialDatabase } = await import('../server/seed.ts');
+    const { signSessionToken } = await import('../server/auth.ts');
+    const initial = createInitialDatabase();
+    const tenantA = initial.tenants.find((tenant) => tenant.id === 'ten_mingalar_mart');
+    const tenantB = initial.tenants.find((tenant) => tenant.id === 'ten_shwe_bistro');
+    const maker = initial.staff.find((member) => member.id === 'stf_mm_mgr');
+    assert.ok(tenantA && tenantB && maker, 'seed tenants and Tenant A staff must exist');
+
+    const makeBody = (tenantId: string, checkoutRequestId: string) => ({
+      tenantId,
+      checkoutRequestId,
+      items: [],
+    });
+    const fingerprint = (body: ReturnType<typeof makeBody>) => JSON.stringify({
+      tenantId: body.tenantId,
+      customerId: undefined,
+      customerName: undefined,
+      customerPhone: undefined,
+      tableId: undefined,
+      serviceType: undefined,
+      paymentMethod: undefined,
+      cashTenderedMmk: undefined,
+      splitCashMmk: undefined,
+      splitDigitalMmk: undefined,
+      upfrontPaidMmk: undefined,
+      discountMmk: undefined,
+      items: body.items,
+    });
+    const foreignRequestId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const ownRequestId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const foreignBody = makeBody(tenantB.id, foreignRequestId);
+    const ownBody = makeBody(tenantA.id, ownRequestId);
+
+    const foreignExistingOrder = {
+      ...initial.orders.find((order) => order.tenantId === tenantB.id)!,
+      id: 'ord_http_foreign_replay_fixture',
+      checkoutRequestId: foreignRequestId,
+      checkoutRequestFingerprint: fingerprint(foreignBody),
+    };
+    const ownExistingOrder = {
+      ...initial.orders.find((order) => order.tenantId === tenantA.id)!,
+      id: 'ord_http_own_replay_fixture',
+      checkoutRequestId: ownRequestId,
+      checkoutRequestFingerprint: fingerprint(ownBody),
+    };
+    initial.orders.push(foreignExistingOrder as typeof initial.orders[number], ownExistingOrder as typeof initial.orders[number]);
+    await writeFile(path.join(dataDir, 'kala-pos-db.json'), JSON.stringify(initial, null, 2), 'utf8');
+
+    const { startServer } = await import('../server.ts');
+    server = await startServer();
+    if (!server.listening) await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string', 'test server must bind to a TCP port');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const token = signSessionToken({
+      id: maker.id,
+      role: maker.role,
+      tenantId: maker.tenantId,
+      name: maker.name,
+      email: maker.email,
+    });
+
+    const databasePath = path.join(dataDir, 'kala-pos-db.json');
+    const beforeForeignAttempt = await readFile(databasePath, 'utf8');
+    const foreignResponse = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(foreignBody),
+    });
+    const foreignResult = await foreignResponse.json() as { error?: string; order?: { id?: string } };
+    const afterForeignAttempt = await readFile(databasePath, 'utf8');
+
+    assert.equal(foreignResponse.status, 403, 'Tenant A must be forbidden from replaying Tenant B checkout');
+    assert.match(foreignResult.error || '', /Access denied/i);
+    assert.equal(afterForeignAttempt, beforeForeignAttempt, 'foreign replay attempt must not mutate orders, stock, payments, or other local state');
+
+    const ownResponse = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(ownBody),
+    });
+    const ownResult = await ownResponse.json() as { idempotentReplay?: boolean; order?: { id?: string } };
+
+    assert.equal(ownResponse.status, 200, 'same-tenant retry must remain successful');
+    assert.equal(ownResult.idempotentReplay, true);
+    assert.equal(ownResult.order?.id, ownExistingOrder.id, 'same-tenant retry must return the original order');
+  } finally {
+    if (server?.listening) {
+      await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
+    }
+    await rm(dataDir, { recursive: true, force: true });
+    if (originalEnv.testMode === undefined) delete process.env.AKT_MM_POS_TEST_MODE; else process.env.AKT_MM_POS_TEST_MODE = originalEnv.testMode;
+    if (originalEnv.dataDir === undefined) delete process.env.AKT_MM_POS_DATA_DIR; else process.env.AKT_MM_POS_DATA_DIR = originalEnv.dataDir;
+    if (originalEnv.port === undefined) delete process.env.AKT_MM_POS_PORT; else process.env.AKT_MM_POS_PORT = originalEnv.port;
+    if (originalEnv.sessionSecret === undefined) delete process.env.SESSION_SECRET; else process.env.SESSION_SECRET = originalEnv.sessionSecret;
+    if (originalEnv.nodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = originalEnv.nodeEnv;
+  }
+});
