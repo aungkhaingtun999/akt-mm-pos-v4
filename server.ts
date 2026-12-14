@@ -3780,7 +3780,7 @@ export async function startServer() {
     if (!assertTenantAccess(auth, tenant.id, res)) return;
     const plan = PLAN_CATALOG[tenant.planTier];
     const maxStaff = tenant.customMaxStaff || plan.maxStaff;
-    const currentStaffCount = db.staff.filter((s) => s.tenantId === tenant.id).length;
+    const currentStaffCount = db.staff.filter((s) => s.tenantId === tenant.id && s.active).length;
     if (db.platformConfig?.enforcePlanLimits !== false && currentStaffCount >= maxStaff) {
       res.status(403).json({
         error: `${plan.name} plan allows up to ${maxStaff} staff accounts. Upgrade plan or adjust tenant quota.`,
@@ -3860,6 +3860,19 @@ export async function startServer() {
       }
     }
     if (typeof body.active === 'boolean') {
+      if (!body.active && member.id === auth.id) {
+        res.status(409).json({ error: 'You cannot deactivate your own account.' });
+        return;
+      }
+      if (!body.active && member.active && member.role === 'store_owner') {
+        const activeOwners = db.staff.filter((s) =>
+          s.tenantId === member.tenantId && s.role === 'store_owner' && s.active
+        ).length;
+        if (activeOwners <= 1) {
+          res.status(409).json({ error: 'The last active Store Owner cannot be deactivated.' });
+          return;
+        }
+      }
       member.active = body.active;
       if (!body.active) {
         invalidateSubjectSessions(member.id);
@@ -3884,6 +3897,9 @@ export async function startServer() {
     }
 
     const tenant = db.tenants.find((t) => t.id === member.tenantId);
+    if (tenant) {
+      tenant.staffCount = db.staff.filter((s) => s.tenantId === tenant.id && s.active).length;
+    }
     recordAudit(db, req, {
       tenantId: member.tenantId,
       tenantName: tenant?.name || member.tenantId,
@@ -3903,26 +3919,41 @@ export async function startServer() {
       res.status(403).json({ error: 'Only Store Owner or Super Admin can remove staff.' });
       return;
     }
-    const idx = db.staff.findIndex((s) => s.id === req.params.id);
-    if (idx === -1) {
+    const member = db.staff.find((s) => s.id === req.params.id);
+    if (!member) {
       res.status(404).json({ error: 'Staff member not found.' });
       return;
     }
-    if (!assertTenantAccess(auth, db.staff[idx].tenantId, res)) return;
-    const [removed] = db.staff.splice(idx, 1);
-    invalidateSubjectSessions(removed.id);
-    const tenant = db.tenants.find((t) => t.id === removed.tenantId);
-    if (tenant) {
-      tenant.staffCount = db.staff.filter((s) => s.tenantId === tenant.id).length;
+    if (!assertTenantAccess(auth, member.tenantId, res)) return;
+    if (member.id === auth.id) {
+      res.status(409).json({ error: 'You cannot deactivate your own account.' });
+      return;
     }
-    recordAudit(db, req, {
-      tenantId: removed.tenantId,
-      tenantName: tenant?.name || removed.tenantId,
-      action: 'Staff Removed',
-      detail: `Removed ${removed.name} (${removed.role}).`,
-    });
-    saveDb(db);
-    res.json({ ok: true });
+    if (member.active && member.role === 'store_owner') {
+      const activeOwners = db.staff.filter((s) =>
+        s.tenantId === member.tenantId && s.role === 'store_owner' && s.active
+      ).length;
+      if (activeOwners <= 1) {
+        res.status(409).json({ error: 'The last active Store Owner cannot be deactivated.' });
+        return;
+      }
+    }
+    if (member.active) {
+      member.active = false;
+      invalidateSubjectSessions(member.id);
+      const tenant = db.tenants.find((t) => t.id === member.tenantId);
+      if (tenant) {
+        tenant.staffCount = db.staff.filter((s) => s.tenantId === tenant.id && s.active).length;
+      }
+      recordAudit(db, req, {
+        tenantId: member.tenantId,
+        tenantName: tenant?.name || member.tenantId,
+        action: 'Staff Deactivated',
+        detail: `Deactivated ${member.name} (${member.role}); staff history and linked records were retained.`,
+      });
+      saveDb(db);
+    }
+    res.json({ ok: true, deactivated: true, staff: sanitizeStaff(member) });
   });
 
   app.patch('/api/platform', (req: AuthenticatedRequest, res) => {

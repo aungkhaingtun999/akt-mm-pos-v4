@@ -640,16 +640,29 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       {/* TAB 1: P&L, Payment Channels, Shifts & Expenses */}
       {reportTab === 'overview' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-6">
             <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <div className="text-xs text-slate-500">{copy.grossRevenue}</div>
+              <div className="text-xs text-slate-500">Net Sales (After Refunds, Excl. Tax)</div>
+              <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900">
+                {formatMmk(metrics.netSalesExclTax)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">
+                {metrics.orderCount} orders · Refunds {formatMmk(metrics.totalRefunds)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="text-xs text-slate-500">Tax Collected (After Refunds)</div>
+              <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900">
+                {formatMmk(metrics.netTax)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">Shown separately; excluded from profit</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="text-xs text-slate-500">Gross Receipts (After Refunds, Incl. Tax)</div>
               <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900">
                 {formatMmk(metrics.netRevenue)}
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">
-                {metrics.orderCount} orders · Refunds {formatMmk(metrics.totalRefunds)} · Avg{' '}
-                {formatMmk(metrics.avgOrder)}
-              </div>
+              <div className="mt-1 text-[11px] text-slate-500">Net sales + tax collected</div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <div className="text-xs text-slate-500">{copy.cogsLabel}</div>
