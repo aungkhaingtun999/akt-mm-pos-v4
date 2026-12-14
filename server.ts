@@ -3780,7 +3780,7 @@ export async function startServer() {
     if (!assertTenantAccess(auth, tenant.id, res)) return;
     const plan = PLAN_CATALOG[tenant.planTier];
     const maxStaff = tenant.customMaxStaff || plan.maxStaff;
-    const currentStaffCount = db.staff.filter((s) => s.tenantId === tenant.id).length;
+    const currentStaffCount = db.staff.filter((s) => s.tenantId === tenant.id && s.active).length;
     if (db.platformConfig?.enforcePlanLimits !== false && currentStaffCount >= maxStaff) {
       res.status(403).json({
         error: `${plan.name} plan allows up to ${maxStaff} staff accounts. Upgrade plan or adjust tenant quota.`,
