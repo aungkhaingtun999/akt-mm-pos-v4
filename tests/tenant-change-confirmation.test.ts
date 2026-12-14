@@ -45,9 +45,16 @@ test('tenant confirmation requires exact SAVE or DELETE phrase', () => {
 
 test('plan change summary explicitly shows old and new values', () => {
   const summary = describeTenantChanges(tenant, { planTier: 'enterprise' });
-  assert.deepEqual(summary, ['Subscription Plan: Pro → Enterprise']);
+  assert.deepEqual(summary, [
+    'Subscription Plan: Pro → Enterprise',
+    'Monthly Fee: 75,000 Ks → 150,000 Ks',
+  ]);
   assert.deepEqual(describeTenantChanges(tenant, { status: 'suspended' }), ['Status: Active → Suspended']);
-  assert.deepEqual(describeTenantChanges(tenant, { renewDays: 30 }), ['Renewal: extend by +30 days']);
+  const renewal = describeTenantChanges({ ...tenant, status: 'suspended' }, { renewDays: 30 });
+  assert.deepEqual(renewal, [
+    'Renewal: extend by +30 days',
+    'Status: Suspended → Active (renewal automatically reactivates the shop)',
+  ]);
 });
 
 test('SaaS Tenants view stages changes and only commits after typed confirmation', () => {
@@ -74,6 +81,7 @@ test('Rental Control edits, deletes, plan, renew, status, modules and quotas req
 
 test('server rejects tenant admin edits and deletions without exact confirmation', () => {
   assert.match(server, /body\.confirmationText !== `SAVE \$\{tenant\.name\}`/u);
+  assert.match(server, /body\.status !== undefined && body\.renewDays !== undefined/u);
   assert.match(server, /confirmationText !== `DELETE \$\{tenantToDelete\.name\}`/u);
   assert.match(server, /db\.rentalInvoices = \(db\.rentalInvoices \|\| \[\]\)\.filter/u);
   assert.match(app, /body: JSON\.stringify\(\{ \.\.\.payload, confirmationText \}\)/u);
