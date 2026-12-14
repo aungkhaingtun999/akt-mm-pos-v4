@@ -48,7 +48,7 @@ test('only Super Admin bootstrap receives the full plan catalog', () => {
 });
 
 test('Super Admin can edit plans with exact confirmation and tenant custom plan fee lookup is safe', () => {
-  assert.match(ui, /onUpdatePlan\(editingPlanTier, planDraft, reason, `SAVE PLAN/);
+  assert.match(ui, /onUpdatePlan\(editingPlanTier, planDraft, reason, planConfirmation\.trim\(\)\)/);
   assert.match(ui, /plans\.find\(\(p\) => p\.tier === pendingPayload\.planTier\)/);
   assert.match(ui, /setEditingPlanTier\(null\)/);
   assert.match(ui, /DEACTIVATE PLAN/);
