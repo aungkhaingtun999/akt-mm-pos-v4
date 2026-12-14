@@ -304,6 +304,7 @@ function ensureDb(): PosDatabase {
 
     const db: PosDatabase = {
       tenants: parsed.tenants || seed.tenants,
+      planDefinitions: Array.isArray(parsed.planDefinitions) ? parsed.planDefinitions : Object.values(PLAN_CATALOG),
       products,
       orders: parsed.orders || seed.orders,
       tables: parsed.tables || seed.tables,
