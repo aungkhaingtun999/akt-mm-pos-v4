@@ -30,6 +30,7 @@ const tenant: Tenant = {
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const superAdminView = read('../src/components/SuperAdminView.tsx');
 const rentalAdminView = read('../src/components/RentalAdminApp.tsx');
+const storeSettings = read('../src/components/StoreSettingsView.tsx');
 const confirmDialog = read('../src/components/TenantChangeConfirmDialog.tsx');
 const server = read('../server.ts');
 const app = read('../src/App.tsx');
@@ -77,6 +78,15 @@ test('Rental Control edits, deletes, plan, renew, status, modules and quotas req
   assert.match(rentalAdminView, /<TenantChangeConfirmDialog/u);
   assert.equal((rentalAdminView.match(/await onUpdateTenant\(/gu) || []).length, 1);
   assert.equal((rentalAdminView.match(/await onDeleteTenant\(/gu) || []).length, 1);
+});
+
+test('Store Settings asks only the App Owner for typed tenant confirmation', () => {
+  assert.match(storeSettings, /if \(isApplicationOwner\)/u);
+  assert.match(storeSettings, /<TenantChangeConfirmDialog/u);
+  assert.match(storeSettings, /handleConfirmSettings/u);
+  assert.match(app, /confirmationText\?: string/u);
+  assert.match(server, /body\.taxRatePercent !== undefined/u);
+  assert.match(server, /body\.receiptFooter !== undefined/u);
 });
 
 test('server rejects tenant admin edits and deletions without exact confirmation', () => {
