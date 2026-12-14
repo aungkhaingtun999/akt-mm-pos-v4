@@ -1281,6 +1281,46 @@ export async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/auth/update-super-admin-profile', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Super Admin role required.' });
+      return;
+    }
+    const body = req.body as { name?: string; currentPassword?: string };
+    const name = validateSuperAdminName(body.name);
+    if (!name) {
+      res.status(400).json({ error: 'Name must be 3–48 characters.' });
+      return;
+    }
+    const envPass = getEnvSuperAdminPassword();
+    const passwordValid = envPass
+      ? verifySecretConstantTime(body.currentPassword || '', envPass)
+      : verifyPassword(body.currentPassword || '', db.platformConfig?.superAdminPasswordHash);
+    if (!passwordValid) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    const previousName = db.platformConfig.superAdminName || auth.name;
+    if (name === previousName) {
+      res.status(400).json({ error: 'The new name is the same as the current name.' });
+      return;
+    }
+    db.platformConfig.superAdminName = name;
+    invalidateSubjectSessions('super_admin');
+    const user = { ...auth, name };
+    const token = signSessionToken(user, true);
+    recordAudit(db, req, {
+      tenantName: 'Platform Global',
+      action: 'Super Admin Profile Renamed',
+      detail: `Super Admin display/login name changed from "${previousName}" to "${name}".`,
+    });
+    saveDb(db);
+    res.json({ ok: true, token, user });
+  });
+
   app.post('/api/auth/change-password', (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
@@ -1694,6 +1734,7 @@ export async function startServer() {
     if (!assertTenantAccess(auth, tenant.id, res)) return;
 
     const body = req.body as {
+      reason?: string;
       planTier?: PlanTier;
       status?: TenantStatus;
       renewDays?: number;
@@ -1732,6 +1773,10 @@ export async function startServer() {
       );
     if (body.status !== undefined && body.renewDays !== undefined) {
       res.status(400).json({ error: 'Choose either a status change or a renewal action, not both in one request.' });
+      return;
+    }
+    if (auth.role === 'super_admin' && tenant.id !== auth.tenantId && (typeof body.reason !== 'string' || body.reason.trim().length < 10 || body.reason.trim().length > 500)) {
+      res.status(400).json({ error: 'A reason of 10–500 characters is required for every change to another tenant.' });
       return;
     }
     if (requiresTenantConfirmation && body.confirmationText !== `SAVE ${tenant.name}`) {
@@ -1864,6 +1909,14 @@ export async function startServer() {
       tenant.name = body.name.trim();
     }
 
+    if (auth.role === 'super_admin' && tenant.id !== auth.tenantId) {
+      recordAudit(db, req, {
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        action: 'Cross-Tenant Administration',
+        detail: `Reason: ${body.reason!.trim()}. Updated tenant settings.`,
+      });
+    }
     saveDb(db);
     res.json({ tenant });
   });
@@ -1882,6 +1935,11 @@ export async function startServer() {
       return;
     }
     const tenantToDelete = db.tenants[idx];
+    const deleteBody = req.body as { confirmationText?: unknown; reason?: unknown };
+    if (typeof deleteBody.reason !== 'string' || deleteBody.reason.trim().length < 10 || deleteBody.reason.trim().length > 500) {
+      res.status(400).json({ error: 'A reason of 10–500 characters is required before deleting a tenant.' });
+      return;
+    }
     const confirmationText = (req.body as { confirmationText?: unknown } | undefined)?.confirmationText;
     if (confirmationText !== `DELETE ${tenantToDelete.name}`) {
       res.status(400).json({ error: `Type exactly "DELETE ${tenantToDelete.name}" to confirm tenant deletion.` });
@@ -1908,7 +1966,7 @@ export async function startServer() {
     recordAudit(db, req, {
       tenantName: removed.name,
       action: 'Tenant Removed',
-      detail: `Removed rented shop ${removed.name} (${removed.city}).`,
+      detail: `Removed rented shop ${removed.name} (${removed.city}). Reason: ${deleteBody.reason.trim()}.`,
     });
     saveDb(db);
     res.json({ ok: true });
