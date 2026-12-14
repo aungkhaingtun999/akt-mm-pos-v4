@@ -1,6 +1,6 @@
 export type BusinessMode = 'retail' | 'restaurant' | 'fashion';
 
-export type PlanTier = 'starter' | 'pro' | 'enterprise';
+export type PlanTier = string;
 
 export type TenantStatus = 'active' | 'trial' | 'suspended';
 
@@ -421,6 +421,7 @@ export interface InventoryApprovalRequest {
 
 export interface PosDatabase {
   tenants: Tenant[];
+  planDefinitions?: PlanDefinition[];
   products: Product[];
   orders: Order[];
   tables: RestaurantTable[];
