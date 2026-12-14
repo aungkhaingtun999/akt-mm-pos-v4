@@ -1725,7 +1725,9 @@ export async function startServer() {
         body.name !== undefined ||
         body.city !== undefined ||
         body.ownerName !== undefined ||
-        body.ownerEmail !== undefined
+        body.ownerEmail !== undefined ||
+        body.taxRatePercent !== undefined ||
+        body.receiptFooter !== undefined
       );
     if (body.status !== undefined && body.renewDays !== undefined) {
       res.status(400).json({ error: 'Choose either a status change or a renewal action, not both in one request.' });
