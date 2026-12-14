@@ -11,6 +11,7 @@ interface SuperAdminViewProps {
   plans: PlanDefinition[];
   onCreatePlan: (payload: PlanDefinition, reason: string, confirmationText: string) => Promise<void>;
   onUpdatePlan: (tier: string, payload: Partial<PlanDefinition>, reason: string, confirmationText: string) => Promise<void>;
+  onDeactivatePlan: (tier: string, reason: string, confirmationText: string) => Promise<void>;
   activeTenantId: string;
   onSelectTenant: (tenantId: string) => void;
   onCreateTenant: (payload: {
@@ -36,6 +37,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   plans,
   onCreatePlan,
   onUpdatePlan,
+  onDeactivatePlan,
   activeTenantId,
   onSelectTenant,
   onCreateTenant,
@@ -573,10 +575,8 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
             <form className="w-full max-w-lg space-y-3 rounded-xl bg-white p-5 shadow-xl" onSubmit={async (event) => {
               event.preventDefault(); setDeactivationBusy(true); setDeactivationError(null);
               try {
-                const response = await fetch(`/api/plans/${encodeURIComponent(deactivatingPlanTier)}/deactivate`, { method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: deactivationReason.trim(), confirmationText: deactivationConfirmation.trim() }) });
-                const payload = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(payload.error || 'Unable to deactivate plan.');
-                await fetchBootstrap(); setDeactivatingPlanTier(null);
+                await onDeactivatePlan(deactivatingPlanTier, deactivationReason.trim(), deactivationConfirmation.trim());
+                setDeactivatingPlanTier(null);
               } catch (error) { setDeactivationError(error instanceof Error ? error.message : 'Unable to deactivate plan.'); }
               finally { setDeactivationBusy(false); }
             }}>
