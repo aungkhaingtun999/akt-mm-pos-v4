@@ -1975,6 +1975,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!canSubmitInventoryApproval(auth)) {
       res.status(403).json({ error: 'Maker permission required to submit catalog or inventory changes.' });
       return;
@@ -2050,6 +2051,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!canReviewInventoryApproval(auth)) {
       res.status(403).json({ error: 'Checker permission required to review inventory changes.' });
       return;
@@ -2095,6 +2097,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required.' });
       return;
@@ -2231,6 +2234,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required for bulk import.' });
       return;
@@ -2471,6 +2475,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required.' });
       return;
@@ -2567,6 +2572,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required to delete items.' });
       return;
@@ -2587,6 +2593,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required to update stock.' });
       return;
@@ -2641,6 +2648,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'manageCatalog')) {
       res.status(403).json({ error: 'Catalog management permission required to post item ledger entries.' });
       return;
@@ -3289,6 +3297,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const order = db.orders.find((o) => o.id === req.params.id);
     if (!order) {
       res.status(404).json({ error: 'Order not found.' });
@@ -3334,6 +3343,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const table = db.tables.find((t) => t.id === req.params.id);
     if (!table) {
       res.status(404).json({ error: 'Table not found.' });
@@ -3357,6 +3367,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'editSettings')) {
       res.status(403).json({ error: 'Store settings permission required to add tables.' });
       return;
@@ -3388,6 +3399,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (!hasPermission(auth, 'editSettings')) {
       res.status(403).json({ error: 'Store settings permission required to remove tables.' });
       return;
@@ -3408,6 +3420,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const body = req.body as {
       tenantId?: string;
       label?: string;
@@ -3444,6 +3457,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const idx = db.heldTickets.findIndex((h) => h.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'Held ticket not found.' });
@@ -3460,6 +3474,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const body = req.body as {
       tenantId?: string;
       name?: string;
@@ -3515,6 +3530,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const customer = db.customers.find((c) => c.id === req.params.id);
     if (!customer) {
       res.status(404).json({ error: 'Customer not found.' });
@@ -3544,6 +3560,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     const customer = db.customers.find((c) => c.id === req.params.id);
     if (!customer) {
       res.status(404).json({ error: 'Customer not found.' });
@@ -3659,6 +3676,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (auth.role === 'cashier') {
       res.status(403).json({ error: 'Cashier role cannot delete customer records.' });
       return;
@@ -3681,6 +3699,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (auth.role === 'cashier') {
       res.status(403).json({ error: 'Cashier role cannot record operating expenses.' });
       return;
@@ -3732,6 +3751,7 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
     if (auth.role === 'cashier') {
       res.status(403).json({ error: 'Cashier role cannot delete expense records.' });
       return;
