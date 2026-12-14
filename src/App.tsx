@@ -708,10 +708,17 @@ export default function App() {
     },
     confirmationText?: string,
   ) => {
+    let reason: string | undefined;
+    if (authUser?.role === 'super_admin') {
+      window.alert('WARNING: You are changing a tenant that is not your own. This action will be recorded in the platform audit log.');
+      const entered = window.prompt('Mandatory reason for this cross-tenant change (at least 10 characters):');
+      if (!entered || entered.trim().length < 10) throw new Error('Change cancelled. A reason of at least 10 characters is required.');
+      reason = entered.trim();
+    }
     const res = await fetch(`/api/tenants/${tenantId}`, {
       method: 'PATCH',
       headers: authHeaders(),
-      body: JSON.stringify({ ...payload, ...(confirmationText ? { confirmationText } : {}) }),
+      body: JSON.stringify({ ...payload, ...(confirmationText ? { confirmationText } : {}), ...(reason ? { reason } : {}) }),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || 'Unable to save store settings.');
