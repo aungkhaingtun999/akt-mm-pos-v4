@@ -9,6 +9,7 @@ import { SupabaseStateStore } from './server/supabase-store.ts';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
+import { voidExpense } from './server/expense-void.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import {
   checkLoginLockout,
@@ -3610,53 +3611,72 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, tenant.id, res)) return;
-    if (!body.title?.trim() || typeof body.amountMmk !== 'number' || body.amountMmk <= 0) {
+    if (!body.title?.trim() || typeof body.amountMmk !== 'number' || !Number.isFinite(body.amountMmk) || body.amountMmk <= 0) {
       res.status(400).json({ error: 'Expense description and valid amount are required.' });
       return;
     }
     const amt = Math.round(body.amountMmk);
     const paidFromDrawer = Boolean(body.paidFromCashDrawer);
+    const openShift = paidFromDrawer
+      ? db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open')
+      : undefined;
 
     const expense: ExpenseRecord = {
-      id: `exp_${Date.now()}`,
+      id: `exp_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       tenantId: tenant.id,
       category: body.category || 'other',
       title: body.title.trim(),
       amountMmk: amt,
       paidFromCashDrawer: paidFromDrawer,
+      shiftId: openShift?.id,
       recordedBy: auth.name,
       createdAt: new Date().toISOString(),
     };
     db.expenses.unshift(expense);
 
-    if (paidFromDrawer) {
-      const openShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open');
-      if (openShift) {
-        openShift.expectedCashMmk = Math.max(0, openShift.expectedCashMmk - amt);
-      }
+    if (openShift) {
+      openShift.expectedCashMmk = Math.max(0, openShift.expectedCashMmk - amt);
     }
 
     saveDb(db);
     res.status(201).json({ expense });
   });
 
+  // Backward-compatible route name; DELETE now performs an audited soft-void.
   app.delete('/api/expenses/:id', (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
     if (auth.role === 'cashier') {
-      res.status(403).json({ error: 'Cashier role cannot delete expense records.' });
+      res.status(403).json({ error: 'Cashier role cannot void expense records.' });
       return;
     }
-    const idx = db.expenses.findIndex((e) => e.id === req.params.id);
-    if (idx === -1) {
+    const expense = db.expenses.find((e) => e.id === req.params.id);
+    if (!expense) {
       res.status(404).json({ error: 'Expense not found.' });
       return;
     }
-    if (!assertTenantAccess(auth, db.expenses[idx].tenantId, res)) return;
-    db.expenses.splice(idx, 1);
+    if (!assertTenantAccess(auth, expense.tenantId, res)) return;
+
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (reason.length < 5 || reason.length > 500) {
+      res.status(400).json({ error: 'A void reason of 5 to 500 characters is required.' });
+      return;
+    }
+    if (expense.voidedAt) {
+      res.status(409).json({ error: 'Expense has already been voided.' });
+      return;
+    }
+
+    const result = voidExpense(expense, db.shifts, auth.name, reason, new Date().toISOString());
+    recordAudit(db, req, {
+      tenantId: expense.tenantId,
+      tenantName: db.tenants.find((t) => t.id === expense.tenantId)?.name || expense.tenantId,
+      action: 'Expense Voided',
+      detail: `${expense.title} (${expense.amountMmk} MMK). Reason: ${reason}. ${result.cashReversed ? 'Cash restored to originating open shift.' : 'No closed or unrelated shift balance was changed.'}`,
+    });
     saveDb(db);
-    res.json({ ok: true });
+    res.json({ ok: true, expense, cashReversed: result.cashReversed, shiftId: result.shiftId });
   });
 
   app.post('/api/shifts/open', (req: AuthenticatedRequest, res) => {
