@@ -1589,7 +1589,15 @@ export async function startServer() {
       res.status(403).json({ error: 'Only the Application Owner can restore a full application backup.' });
       return;
     }
-    const backup = req.body as { format?: string; version?: number; sha256?: string; database?: unknown; appName?: string };
+    const backup = req.body as { format?: string; version?: number; sha256?: string; database?: unknown; appName?: string; reason?: string; confirmationText?: string };
+    if (backup.confirmationText !== 'RESTORE FULL APPLICATION BACKUP') {
+      res.status(400).json({ error: 'Type exactly RESTORE FULL APPLICATION BACKUP to confirm this destructive action.' });
+      return;
+    }
+    if (typeof backup.reason !== 'string' || backup.reason.trim().length < 10 || backup.reason.trim().length > 500) {
+      res.status(400).json({ error: 'A reason of 10–500 characters is required for full application restore.' });
+      return;
+    }
     if (backup?.format !== 'KALA_POS_BACKUP' || backup.version !== 1 || !backup.database || typeof backup.database !== 'object') {
       res.status(400).json({ error: 'Unsupported or invalid backup file.' });
       return;
@@ -1600,6 +1608,12 @@ export async function startServer() {
       res.status(400).json({ error: 'Backup validation failed: required business data collections are missing.' });
       return;
     }
+    const restoredDatabase = backup.database as PosDatabase;
+    recordAudit(restoredDatabase, req, {
+      tenantName: 'Platform Global',
+      action: 'Full Application Backup Restored',
+      detail: `Full application backup restored. Reason: ${backup.reason.trim()}.`,
+    });
     const canonical = JSON.stringify(backup.database, null, 2);
     const digest = crypto.createHash('sha256').update(canonical, 'utf-8').digest('hex');
     // Validate the digest against the exact canonical database object before restore.
