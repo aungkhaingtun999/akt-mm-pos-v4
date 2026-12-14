@@ -23,6 +23,8 @@ export interface PlanDefinition {
   maxStaff: number;
   maxLocations: number;
   offlineSync: boolean;
+  /** Missing means active for backward compatibility with existing plans. */
+  isActive?: boolean;
 }
 
 export interface TenantFeatureFlags {
