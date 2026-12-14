@@ -518,7 +518,7 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
         const action = confirmingTenant.kind === 'delete' ? 'DELETE' as const : 'SAVE' as const;
         const summary = confirmingTenant.kind === 'delete'
           ? ['Permanently remove this shop and its tenant-linked records.']
-          : pending?.kind === 'update' ? describeTenantChanges(tenant, pending.payload) : [];
+          : pending?.kind === 'update' ? describeTenantChanges(tenant, pending.payload, plans) : [];
         return (
           <TenantChangeConfirmDialog
             key={`${tenant.id}-${confirmingTenant.kind}`}
