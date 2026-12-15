@@ -5,7 +5,7 @@ This tool reads an explicitly selected legacy JSON database file and prints a JS
 ## Run
 
 ```powershell
-npm run audit:legacy-stock -- "C:\\path\\to\\kala-pos-db.json"
+npm run audit:legacy-stock -- "C:\path\to\kala-pos-db.json"
 ```
 
 The command:
