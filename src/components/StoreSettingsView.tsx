@@ -129,7 +129,10 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
             <p className="mt-1 text-xs text-slate-500">Platform-wide controls. Only the Application Owner can rename the application or export/restore the complete multi-tenant database.</p>
           </div>
           <form className="flex flex-wrap items-end gap-2" onSubmit={async (e) => {
-            e.preventDefault(); setAppNameBusy(true); setBackupMessage(null);
+            e.preventDefault();
+            const nextName = appNameDraft.trim();
+            if (nextName !== appName && !window.confirm(`Change the application-wide name from "${appName}" to "${nextName}"? This affects the branding shown across the app.`)) return;
+            setAppNameBusy(true); setBackupMessage(null);
             try { await onSaveAppName(appNameDraft.trim()); setBackupMessage('Application name saved.'); }
             catch (err) { setBackupMessage(err instanceof Error ? err.message : 'Unable to save application name.'); }
             finally { setAppNameBusy(false); }
