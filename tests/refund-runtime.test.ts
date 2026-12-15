@@ -534,3 +534,53 @@ test('refund rejects empty, mismatched, fractional, and excessive sale-line requ
   assert.equal(storedOrder.refundedItems?.length || 0, 0);
   assert.equal(storedOrder.refundedAmountMmk || 0, 0);
 });
+
+
+test('line-identified partial refunds can complete the same sale line without exceeding its quantity', async () => {
+  await resetDb();
+  const order = await createSale(2);
+  const line = order.items[0];
+  const first = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    action: 'refund',
+    idempotencyKey: 'f8000000-0000-4000-8000-000000000001',
+    reason: 'First unit return',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ orderLineId: line.id, productId, variantId, quantity: 1 }],
+  });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.order.status, 'partial_refund');
+  assert.equal(first.body.order.refundedItems.length, 1);
+  assert.equal(first.body.order.refundedItems[0].orderLineId, line.id);
+
+  const second = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    action: 'refund',
+    idempotencyKey: 'f8000000-0000-4000-8000-000000000002',
+    reason: 'Second unit return',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ orderLineId: line.id, productId, variantId, quantity: 1 }],
+  });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal(second.body.order.status, 'refunded');
+  assert.equal(second.body.order.refundedItems.length, 2);
+  assert.ok(second.body.order.refundedItems.every((item: any) => item.orderLineId === line.id));
+
+  const beforeExcess = await readDb();
+  const stockBeforeExcess = beforeExcess.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  const excess = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    action: 'refund',
+    idempotencyKey: 'f8000000-0000-4000-8000-000000000003',
+    reason: 'Must not return a third unit',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ orderLineId: line.id, productId, variantId, quantity: 1 }],
+  });
+  assert.equal(excess.status, 400);
+  const afterExcess = await readDb();
+  const stockAfterExcess = afterExcess.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  assert.equal(stockAfterExcess, stockBeforeExcess);
+  assert.equal(afterExcess.orders.find((item: any) => item.id === order.id).refundedItems.length, 2);
+});
