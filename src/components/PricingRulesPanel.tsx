@@ -35,6 +35,18 @@ export const PricingRulesPanel: React.FC<PricingRulesPanelProps> = ({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // A tenant change must discard every unsent pricing draft, not just entity selections.
+  useEffect(() => {
+    setKind('promotion');
+    setPrice('');
+    setMinimum('');
+    setMinQuantity('6');
+    setFrom(localDateInputValue());
+    setTo('');
+    setMessage(null);
+    setError(null);
+  }, [tenantId]);
+
   // Tenant switches can replace the available products/customers while this panel stays mounted.
   // Never retain a selection that belongs to the previous tenant.
   useEffect(() => {
