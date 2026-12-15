@@ -79,3 +79,19 @@ test('pricing approval queue resolves product, variant and customer names from t
   assert.match(queue, /Unknown variant/u);
   assert.match(queue, /Unknown customer/u);
 });
+
+
+const ordersUi = readFileSync(new URL('../src/components/OrdersKitchenView.tsx', import.meta.url), 'utf8');
+
+test('refund modal identifies each sale line by ID and modifier selection', () => {
+  assert.match(ordersUi, /Sale line \{li\.id\.slice\(0, 8\)\}/u);
+  assert.match(ordersUi, /modifier\.groupName.*modifier\.optionLabel/u);
+  assert.match(ordersUi, /Previous refund records do not identify the original sale line/u);
+  assert.match(ordersUi, /Ask an Owner to reconcile the legacy refund/u);
+});
+
+test('refund modal submits only selected quantities with exact sale line identity', () => {
+  assert.match(ordersUi, /orderLineId: line\.id/u);
+  assert.match(ordersUi, /quantity: returnQtyMap\[lineKey\(line, index\)\] \|\| 0/u);
+  assert.match(ordersUi, /\.filter\(\(item\) => item\.quantity > 0\)/u);
+});
