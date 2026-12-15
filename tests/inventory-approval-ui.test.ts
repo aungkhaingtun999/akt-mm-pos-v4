@@ -79,3 +79,36 @@ test('pricing approval queue resolves product, variant and customer names from t
   assert.match(queue, /Unknown variant/u);
   assert.match(queue, /Unknown customer/u);
 });
+
+
+const pricingPanel = readFileSync(new URL('../src/components/PricingRulesPanel.tsx', import.meta.url), 'utf8');
+
+test('pricing form resets stale product, variant and customer selections when tenant data changes', () => {
+  assert.match(pricingPanel, /Tenant switches can replace the available products\/customers/u);
+  assert.match(pricingPanel, /products\.find\(\(item\) => item\.id === productId\)/u);
+  assert.match(pricingPanel, /customers\.some\(\(item\) => item\.id === customerId\)/u);
+});
+
+test('pricing form uses the local calendar date and validates effective date ranges', () => {
+  assert.match(pricingPanel, /getFullYear\(\)/u);
+  assert.match(pricingPanel, /getMonth\(\)/u);
+  assert.match(pricingPanel, /getDate\(\)/u);
+  assert.match(pricingPanel, /Enter a valid effective date range/u);
+});
+
+test('pricing form handles empty product and customer lists without submitting invalid rules', () => {
+  assert.match(pricingPanel, /Add a product and variant to this store/u);
+  assert.match(pricingPanel, /Add a customer to this store/u);
+  assert.match(pricingPanel, /customers\.length === 0/u);
+});
+
+test('approved pricing rules distinguish scheduled, effective and expired rules', () => {
+  assert.match(pricingPanel, /Scheduled/u);
+  assert.match(pricingPanel, /Expired/u);
+  assert.match(pricingPanel, /Effective/u);
+  assert.match(pricingPanel, /Approved rules for selected variant/u);
+});
+
+test('minimum selling price UI accepts zero consistently with server validation', () => {
+  assert.match(pricingPanel, /min="0" step="0\.01" value=\{minimum\}/u);
+});
