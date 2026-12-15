@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after, before } from 'node:test';
+
+// The child server and this test process must sign/verify the same isolated test sessions.
+const sessionSecret = 'pricing-rule-runtime-test-secret-2026-12-15';
+process.env.SESSION_SECRET = sessionSecret;
+const [{ createInitialDatabase }, { signSessionToken, hashPassword }] = await Promise.all([
+  import('../server/seed.ts'),
+  import('../server/auth.ts'),
+]);
+
+const tenantId = 'ten_mingalar_mart';
+const productId = 'prod_ret_1';
+const variantId = 'var_ret_1a';
+const makerId = 'stf_mm_mgr';
+const checkerId = 'stf_mm_owner';
+let dataDir = '';
+let port = 0;
+let server: ChildProcess | undefined;
+let makerToken = '';
+let checkerToken = '';
+
+async function unusedPort(): Promise<number> {
+  const listener = net.createServer();
+  await new Promise<void>((resolve, reject) => listener.listen(0, '127.0.0.1', resolve).once('error', reject));
+  const address = listener.address();
+  if (!address || typeof address === 'string') throw new Error('Could not allocate test port.');
+  const selected = address.port;
+  await new Promise<void>((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
+  return selected;
+}
+
+async function dbFile(): Promise<string> {
+  return path.join(dataDir, 'kala-pos-db.json');
+}
+
+async function readDb(): Promise<any> {
+  return JSON.parse(await readFile(await dbFile(), 'utf8'));
+}
+
+async function writeDb(db: any): Promise<void> {
+  await writeFile(await dbFile(), JSON.stringify(db, null, 2), 'utf8');
+}
+
+async function api(route: string, token: string, method = 'GET', body?: unknown) {
+  const response = await fetch(`http://127.0.0.1:${port}${route}`, {
+    method,
+    headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return { status: response.status, body: await response.json() as any };
+}
+
+async function waitForServer(child: ChildProcess): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`Test server exited early with code ${child.exitCode}.`);
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/api/auth/status`);
+      if (response.ok) return;
+    } catch { /* server is still starting */ }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error('Test server did not become ready.');
+}
+
+before(async () => {
+  dataDir = await mkdtemp(path.join(os.tmpdir(), 'akt-mm-pricing-approval-'));
+  port = await unusedPort();
+  const db = createInitialDatabase();
+  const maker = db.staff.find((member) => member.id === makerId)!;
+  const checker = db.staff.find((member) => member.id === checkerId)!;
+  maker.passwordHash = hashPassword('Maker-Test-Password-2026!');
+  checker.passwordHash = hashPassword('Checker-Test-Password-2026!');
+  await writeDb(db);
+
+  makerToken = signSessionToken({ id: maker.id, role: maker.role, tenantId, name: maker.name, email: maker.email });
+  checkerToken = signSessionToken({ id: checker.id, role: checker.role, tenantId, name: checker.name, email: checker.email });
+
+  server = spawn(process.execPath, ['--experimental-strip-types', path.resolve('server.ts')], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      NODE_ENV: 'production',
+      AKT_MM_POS_TEST_MODE: '1',
+      AKT_MM_POS_DATA_DIR: dataDir,
+      AKT_MM_POS_PORT: String(port),
+      SESSION_SECRET: sessionSecret,
+      SUPABASE_URL: '',
+      SUPABASE_SECRET_KEY: '',
+      SUPABASE_SERVICE_ROLE_KEY: '',
+    },
+    stdio: 'ignore',
+  });
+  await waitForServer(server);
+});
+
+after(async () => {
+  if (server && server.exitCode === null) {
+    server.kill('SIGTERM');
+    await new Promise<void>((resolve) => {
+      const timeout = setTimeout(() => { server?.kill('SIGKILL'); resolve(); }, 3000);
+      server?.once('exit', () => { clearTimeout(timeout); resolve(); });
+    });
+  }
+  if (dataDir) await rm(dataDir, { recursive: true, force: true });
+});
+
+function rulePayload(ruleId: string, version = 1, unitPriceMmk = 2500) {
+  return {
+    ruleId, version, kind: 'promotion', productId, variantId, unitPriceMmk,
+    effectiveFrom: '2026-12-15T00:00:00.000Z',
+  };
+}
+
+async function submitRule(ruleId: string, version = 1, unitPriceMmk = 2500) {
+  return api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'pricing_rule_upsert', tenantId, productId, summary: `Promotion ${ruleId}`,
+    payload: rulePayload(ruleId, version, unitPriceMmk),
+  });
+}
+
+test('Maker submission remains pending and does not activate a pricing rule', async () => {
+  const submitted = await submitRule('runtime-pending');
+  assert.equal(submitted.status, 201);
+  assert.equal(submitted.body.request.status, 'pending');
+  const db = await readDb();
+  assert.equal((db.pricingRules || []).some((rule: any) => rule.id === 'runtime-pending'), false);
+});
+
+test('Maker cannot approve their own pricing-rule request', async () => {
+  const submitted = await submitRule('runtime-self-approval');
+  const result = await api(`/api/inventory-approvals/${submitted.body.request.id}/review`, makerToken, 'POST', { decision: 'approve' });
+  assert.equal(result.status, 403);
+  assert.match(result.body.error, /Self-approval/);
+  assert.equal((await readDb()).pricingRules.some((rule: any) => rule.id === 'runtime-self-approval'), false);
+});
+
+test('Checker approval activates the rule and records the Checker', async () => {
+  const submitted = await submitRule('runtime-approved', 1, 2400);
+  const result = await api(`/api/inventory-approvals/${submitted.body.request.id}/review`, checkerToken, 'POST', { decision: 'approve', note: 'Runtime test approval' });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.request.status, 'approved');
+  assert.equal(result.body.request.checkerId, checkerId);
+  const active = (await readDb()).pricingRules.find((rule: any) => rule.id === 'runtime-approved');
+  assert.equal(active.version, 1);
+  assert.equal(active.unitPriceMmk, 2400);
+  assert.equal(active.status, 'approved');
+});
+
+test('rejected pricing-rule request never becomes active', async () => {
+  const submitted = await submitRule('runtime-rejected');
+  const result = await api(`/api/inventory-approvals/${submitted.body.request.id}/review`, checkerToken, 'POST', { decision: 'reject', note: 'Not authorized by store policy' });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.request.status, 'rejected');
+  assert.equal((await readDb()).pricingRules.some((rule: any) => rule.id === 'runtime-rejected'), false);
+});
+
+test('stale pricing-rule snapshot is rejected without activating the submitted version', async () => {
+  const submitted = await submitRule('runtime-stale');
+  const db = await readDb();
+  db.pricingRules.push({
+    id: 'runtime-stale', tenantId, productId, variantId, kind: 'promotion', version: 1,
+    unitPriceMmk: 2600, status: 'approved', effectiveFrom: '2026-12-15T00:00:00.000Z',
+    createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+  });
+  await writeDb(db);
+  const result = await api(`/api/inventory-approvals/${submitted.body.request.id}/review`, checkerToken, 'POST', { decision: 'approve' });
+  assert.equal(result.status, 409);
+  assert.match(result.body.error, /changed after the request was submitted/);
+  const unchanged = (await readDb()).pricingRules.find((rule: any) => rule.id === 'runtime-stale');
+  assert.equal(unchanged.version, 1);
+  assert.equal(unchanged.unitPriceMmk, 2600);
+});
