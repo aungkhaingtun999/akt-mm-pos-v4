@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { BrowserMultiFormatReader } from '@zxing/browser';
 
 type DetectedBarcode = { rawValue?: string };
 type BarcodeDetectorLike = {
@@ -9,6 +10,8 @@ type BarcodeDetectorConstructor = {
   getSupportedFormats?: () => Promise<string[]>;
 };
 
+type ZXingScannerControls = { stop: () => void };
+
 type Props = {
   onDetected: (value: string) => void;
   onClose: () => void;
@@ -17,6 +20,7 @@ type Props = {
 export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const zxingControlsRef = useRef<ZXingScannerControls | null>(null);
   const frameRef = useRef<number | null>(null);
   const busyRef = useRef(false);
   const activeRef = useRef(true);
@@ -33,6 +37,8 @@ export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
       activeRef.current = false;
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
+      zxingControlsRef.current?.stop();
+      zxingControlsRef.current = null;
       streamRef.current?.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     };
@@ -43,13 +49,44 @@ export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
         return;
       }
       if (!navigator.mediaDevices?.getUserMedia) {
-        setError('This browser does not provide camera access. Please use a recent Chrome, Edge, or Safari browser, or use a USB/Bluetooth scanner.');
+        setError('This browser does not provide camera access. Please use a recent Chrome or Edge browser, or use a USB/Bluetooth scanner.');
         return;
       }
 
+      const startZXingFallback = async () => {
+        const video = videoRef.current;
+        if (!video) throw new Error('Camera preview is not ready.');
+        const reader = new BrowserMultiFormatReader();
+        const controls = await reader.decodeFromVideoDevice(undefined, video, (result) => {
+          if (!result || !activeRef.current) return;
+          const value = result.getText().trim();
+          if (!value) return;
+          stopCamera();
+          onDetectedRef.current(value);
+        });
+        if (!activeRef.current) {
+          controls.stop();
+          return;
+        }
+        zxingControlsRef.current = controls;
+        setCameraReady(true);
+      };
+
       const Detector = (window as unknown as { BarcodeDetector?: BarcodeDetectorConstructor }).BarcodeDetector;
       if (!Detector) {
-        setError('This browser does not support built-in barcode recognition. Please use an up-to-date Chrome/Edge browser on Android, or use a USB/Bluetooth scanner. iPhone browser support may vary.');
+        try {
+          await startZXingFallback();
+        } catch (cause) {
+          stopCamera();
+          const name = cause instanceof DOMException ? cause.name : '';
+          if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+            setError('Camera permission was denied. Allow camera access in your browser settings, then try again.');
+          } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+            setError('No camera was found on this device.');
+          } else {
+            setError('Camera scanning is not supported by this browser. Allow camera access or use a USB/Bluetooth scanner.');
+          }
+        }
         return;
       }
 
@@ -72,6 +109,7 @@ export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
           // Retry with browser defaults if its advertised format list is incomplete.
           detector = new Detector();
         }
+
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
           video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
@@ -82,7 +120,7 @@ export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
         }
         streamRef.current = stream;
         const video = videoRef.current;
-        if (!video) return;
+        if (!video) throw new Error('Camera preview is not ready.');
         video.srcObject = stream;
         await video.play();
         if (!activeRef.current) return;
@@ -120,7 +158,15 @@ export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
         } else if (name === 'NotReadableError' || name === 'TrackStartError') {
           setError('The camera is already in use by another app. Close that app and try again.');
         } else {
-          setError('Could not start the camera. Check camera permission and try again.');
+          // Native detector startup can fail on partially supported browsers.
+          // Retry through ZXing before reporting a camera error.
+          activeRef.current = true;
+          try {
+            await startZXingFallback();
+          } catch {
+            stopCamera();
+            setError('Could not start camera barcode scanning. Check camera permission and try again, or use a USB/Bluetooth scanner.');
+          }
         }
       }
     };
