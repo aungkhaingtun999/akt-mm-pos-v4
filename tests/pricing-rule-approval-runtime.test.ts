@@ -384,3 +384,52 @@ test('checkout rejects a price below the approved minimum selling price without 
   assert.equal(after.products.find((item: any) => item.id === productId).variants
     .find((item: any) => item.id === variantId).inventoryQty, stock);
 });
+
+
+test('checkout enforces the minimum price floor after order-level discounts', async () => {
+  const db = await readDb();
+  db.pricingRules = db.pricingRules.filter((rule: any) =>
+    !(rule.tenantId === tenantId && rule.productId === productId && rule.variantId === variantId)
+  );
+  db.pricingRules.push(
+    {
+      id: 'checkout-discount-promo', tenantId, productId, variantId, kind: 'promotion', version: 1,
+      unitPriceMmk: 2900, status: 'approved',
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+    },
+    {
+      id: 'checkout-discount-minimum', tenantId, productId, variantId, kind: 'minimum', version: 1,
+      minimumSellingPriceMmk: 2600, status: 'approved',
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+    },
+  );
+  await writeDb(db);
+  const before = await readDb();
+  const orderCount = before.orders.length;
+  const stock = before.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+
+  const rejected = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'a0a9e7c2-3b4d-4e2b-9c1f-000000000001',
+    tenantId, customerName: 'Walk-in Customer', paymentMethod: 'cash', discountMmk: 301,
+    items: [{ productId, variantId, quantity: 1, modifiers: [] }],
+  });
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.body.error, /combined minimum selling price floors/);
+  const afterRejected = await readDb();
+  assert.equal(afterRejected.orders.length, orderCount);
+  assert.equal(afterRejected.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty, stock);
+
+  const accepted = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'a0a9e7c2-3b4d-4e2b-9c1f-000000000002',
+    tenantId, customerName: 'Walk-in Customer', paymentMethod: 'cash', discountMmk: 300,
+    items: [{ productId, variantId, quantity: 1, modifiers: [] }],
+  });
+  assert.equal(accepted.status, 201);
+  assert.equal(accepted.body.order.subtotalMmk, 2900);
+  assert.equal(accepted.body.order.discountMmk, 300);
+  assert.equal(accepted.body.order.totalMmk, 2600);
+});
