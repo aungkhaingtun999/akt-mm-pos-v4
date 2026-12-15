@@ -128,3 +128,22 @@ This is **not yet a full canonical export/import equivalence proof**: canonical 
 ## Decision gate
 
 Do not implement the importer until gaps 1–3 have an explicit schema/mapping decision. The additive schema proposal and synthetic importer contract harness now exist, and canonical reconstruction now covers all persisted collections for the current synthetic fixture. The next safe action is broader malformed-input, money-precision, duplicate-ID, cross-tenant/reference and empty/legacy-collection fixtures, followed by controlled backup/restore rehearsal design. Source-file hash verification remains synthetic-only. Do not wire the importer into runtime or process customer files until those gates and the offline-first recovery/outbox design are approved.
+
+### Multi-tenant and malformed-input test expansion — 2026-12-15
+
+The synthetic-only importer suite has been extended with the following cases:
+
+- A two-tenant fixture with tenant-specific products/variants, customers, staff, shifts, tables, orders and order items; persisted rows are independently queried and asserted to retain their tenant ownership and references.
+- Duplicate product primary IDs; the test asserts the failed import leaves all checked core tables empty.
+- Invalid numeric notation for money and quantity fields, and an MMK value that exceeds JavaScript's safe-integer range after conversion; each rejected import must leave no tenant row behind.
+- Missing optional legacy collections (pricingRules, locations, planDefinitions, refundIdempotencyRecords) and explicit null values for those optional collections; both are treated as empty collections.
+- Missing optional staff password fields; the local credential row is reconstructed with a null hash and false has_password.
+
+Verification:
+- Commit fed82ed9ebf6ade1a86cf1711e88d4770f701436 added the expanded test cases.
+- Commit 1b03a85ef673782144acb519751f33f1f9fc3589 normalized Node SQLite result rows for stable structural assertions.
+- Push Run #121: PASS — https://github.com/aungkhaingtun999/akt-mm-pos-v4/actions/runs/49572546884.
+- Pull request Run #122: PASS — https://github.com/aungkhaingtun999/akt-mm-pos-v4/actions/runs/49572563013.
+- Both runs completed npm install, typecheck, build, all schema/compatibility/value suites and the expanded synthetic importer suite successfully.
+
+These tests remain synthetic-only. No customer JSON, customer SQLite database, runtime route, production Supabase object, or deployment was accessed or changed. The tests do not establish customer-file byte integrity or production backup/restore readiness.
