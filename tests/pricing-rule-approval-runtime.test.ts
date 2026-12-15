@@ -345,6 +345,53 @@ test('checkout applies a matching customer special before promotion and wholesal
   assert.equal(special.body.order.items[0].pricingSource, 'customer_special');
 });
 
+test('checkout rejects stale or cross-tenant customer IDs before pricing or stock mutation', async () => {
+  await resetDb();
+  const db = await readDb();
+  db.customers.push({
+    id: 'cust_foreign_pricing_test',
+    tenantId: 'ten_shwe_bistro',
+    name: 'Foreign Tenant Customer',
+    phone: '09999999999',
+    loyaltyPoints: 0,
+    totalSpentMmk: 0,
+    visitCount: 0,
+    creditBalanceMmk: 0,
+    createdAt: '2026-12-15T00:00:00.000Z',
+  });
+  await writeDb(db);
+
+  for (const [label, customerId] of [
+    ['cross-tenant', 'cust_foreign_pricing_test'],
+    ['stale', 'cust_missing_pricing_test'],
+  ] as const) {
+    const before = await readDb();
+    const orderCount = before.orders.length;
+    const stockBefore = before.products.find((item: any) => item.id === productId).variants
+      .find((item: any) => item.id === variantId).inventoryQty;
+
+    const result = await api('/api/orders', makerToken, 'POST', {
+      checkoutRequestId: label === 'cross-tenant'
+        ? 'd5000000-0000-4000-8000-000000000001'
+        : 'd5000000-0000-4000-8000-000000000002',
+      tenantId,
+      customerId,
+      customerName: 'Customer Selector Validation',
+      paymentMethod: 'cash',
+      discountMmk: 0,
+      items: [{ productId, variantId, quantity: 1, modifiers: [] }],
+    });
+
+    assert.equal(result.status, 400, JSON.stringify(result.body));
+    assert.match(result.body.error, /Selected customer is no longer available in this store/);
+    const after = await readDb();
+    assert.equal(after.orders.length, orderCount);
+    const stockAfter = after.products.find((item: any) => item.id === productId).variants
+      .find((item: any) => item.id === variantId).inventoryQty;
+    assert.equal(stockAfter, stockBefore);
+  }
+});
+
 test('checkout applies the highest eligible wholesale tier for a walk-in customer', async () => {
   const db = await readDb();
   db.pricingRules = db.pricingRules.filter((rule: any) =>
