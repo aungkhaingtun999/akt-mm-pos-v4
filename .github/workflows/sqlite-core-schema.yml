@@ -7,7 +7,9 @@ on:
   pull_request:
     paths:
       - 'server/sqlite/migrations/0001_core_foundation.sql'
+      - 'server/sqlite/migrations/0002_staff_shifts_approvals_pricing.sql'
       - 'tests/sqlite-core-schema.test.ts'
+      - 'tests/sqlite-staff-approval-schema.test.ts'
       - '.github/workflows/sqlite-core-schema.yml'
 
 permissions:
@@ -26,3 +28,4 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: node --experimental-strip-types --test tests/sqlite-core-schema.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-staff-approval-schema.test.ts
