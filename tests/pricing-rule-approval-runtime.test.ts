@@ -345,6 +345,60 @@ test('checkout applies a matching customer special before promotion and wholesal
   assert.equal(special.body.order.items[0].pricingSource, 'customer_special');
 });
 
+test('checkout keeps selected customer identity when phone matches another customer', async () => {
+  await resetDb();
+  const db = await readDb();
+  const selected = db.customers.find((customer: any) => customer.id === 'cust_mm_1');
+  assert.ok(selected);
+  const duplicatePhoneCustomer = {
+    id: 'cust_duplicate_phone_pricing_test',
+    tenantId,
+    name: 'Different Customer With Same Phone',
+    phone: selected.phone,
+    loyaltyPoints: 0,
+    totalSpentMmk: 0,
+    visitCount: 0,
+    creditBalanceMmk: 0,
+    createdAt: '2026-12-15T00:00:00.000Z',
+  };
+  db.customers.unshift(duplicatePhoneCustomer);
+  db.pricingRules.push({
+    id: 'selected-customer-special-identity',
+    tenantId,
+    productId,
+    variantId,
+    kind: 'customer_special',
+    customerId: selected.id,
+    version: 1,
+    unitPriceMmk: 2700,
+    status: 'approved',
+    effectiveFrom: '2026-01-01T00:00:00.000Z',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+  });
+  await writeDb(db);
+
+  const result = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'd6000000-0000-4000-8000-000000000001',
+    tenantId,
+    customerId: selected.id,
+    customerName: selected.name,
+    customerPhone: selected.phone,
+    paymentMethod: 'cash',
+    discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [] }],
+  });
+
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  assert.equal(result.body.order.customerId, selected.id);
+  assert.equal(result.body.order.items[0].unitPriceMmk, 2700);
+  assert.equal(result.body.order.items[0].appliedPricingRuleId, 'selected-customer-special-identity');
+
+  const after = await readDb();
+  assert.equal(after.customers.find((customer: any) => customer.id === selected.id).visitCount, selected.visitCount + 1);
+  assert.equal(after.customers.find((customer: any) => customer.id === duplicatePhoneCustomer.id).visitCount, 0);
+});
+
 test('checkout rejects stale or cross-tenant customer IDs before pricing or stock mutation', async () => {
   await resetDb();
   const db = await readDb();
