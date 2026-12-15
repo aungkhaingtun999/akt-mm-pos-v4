@@ -16,8 +16,20 @@ type Receipt = {
   cloudRevision: number;
 };
 
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, child]) => [key, canonicalize(child)]),
+    );
+  }
+  return value;
+}
+
 function hash(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex');
+  return createHash('sha256').update(JSON.stringify(canonicalize(value)), 'utf8').digest('hex');
 }
 
 /**
@@ -61,12 +73,24 @@ class SyntheticCloudReceiver {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const existing = this.db.prepare(
-        'SELECT payload_sha256, receipt_json FROM cloud_receipts WHERE operation_id = ?',
-      ).get(operation.operationId) as { payload_sha256: string; receipt_json: string } | undefined;
+        'SELECT tenant_id, device_id, local_sequence, payload_sha256, receipt_json FROM cloud_receipts WHERE operation_id = ?',
+      ).get(operation.operationId) as {
+        tenant_id: string; device_id: string; local_sequence: number;
+        payload_sha256: string; receipt_json: string;
+      } | undefined;
+
+      if (hash(operation.payload) !== operation.payloadSha256) {
+        throw new Error('PAYLOAD_HASH_MISMATCH');
+      }
 
       if (existing) {
         if (existing.payload_sha256 !== operation.payloadSha256) {
           throw new Error('IDEMPOTENCY_PAYLOAD_MISMATCH');
+        }
+        if (existing.tenant_id !== operation.tenantId
+          || existing.device_id !== operation.deviceId
+          || existing.local_sequence !== operation.localSequence) {
+          throw new Error('IDEMPOTENCY_METADATA_MISMATCH');
         }
         this.db.exec('COMMIT');
         return JSON.parse(existing.receipt_json) as Receipt;
