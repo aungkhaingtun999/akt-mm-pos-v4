@@ -128,6 +128,10 @@ export interface OrderLineItem {
   sku: string;
   quantity: number;
   unitPriceMmk: number;
+  /** Applied approved pricing rule snapshot; absent on legacy orders. */
+  appliedPricingRuleId?: string;
+  appliedPricingRuleVersion?: number;
+  pricingSource?: 'customer_special' | 'promotion' | 'wholesale' | 'retail';
   /** Sale-time unit cost snapshot; absent on legacy orders. */
   unitCostMmk?: number;
   totalMmk: number;
