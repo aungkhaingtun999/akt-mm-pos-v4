@@ -6,7 +6,6 @@ import { buildLegacyStockPreflightReport } from './legacy-stock-preflight.ts';
 export const LEGACY_STOCK_MIGRATION_VERSION = 'legacy-stock-opening-v1';
 
 export interface LegacyStockMigrationInput {
-  db: PosDatabase;
   sqlite: DatabaseSync;
   sourceJsonBytes: Uint8Array;
   backupSha256: string;
