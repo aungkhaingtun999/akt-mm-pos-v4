@@ -230,8 +230,7 @@ try {
   await makerPage.getByText('Bulk / Global Retail Pricing', { exact: true }).waitFor();
 
   await makerPage.getByLabel('Apply to').selectOption('selected');
-  // The first checkbox is "Select all products"; the next is the first seeded product.
-  const productCheckbox = makerPage.locator('input[type="checkbox"]').nth(1);
+  const productCheckbox = makerPage.locator('label').filter({ hasText: pricingProduct.title }).locator('input[type="checkbox"]').first();
   await productCheckbox.check();
   await makerPage.getByLabel('Pricing formula').selectOption('fixed');
   await makerPage.getByLabel('New retail price (MMK)').fill(String(proposedRetailPrice));
@@ -270,11 +269,12 @@ try {
   await checkerPage.getByRole('button', { name: /Approval Queue/ }).click();
   const requestArticle = checkerPage.locator('article').filter({ hasText: bulkRequest.summary });
   await requestArticle.waitFor({ state: 'visible' });
-  await requestArticle.getByRole('button', { name: 'Approve', exact: true }).click();
-  const reviewResponse = await checkerPage.waitForResponse((response) =>
+  const reviewResponsePromise = checkerPage.waitForResponse((response) =>
     response.url().endsWith(`/api/inventory-approvals/${bulkRequest.id}/review`) &&
     response.request().method() === 'POST'
   );
+  await requestArticle.getByRole('button', { name: 'Approve', exact: true }).click();
+  const reviewResponse = await reviewResponsePromise;
   assert.equal(reviewResponse.status(), 200, 'Independent Checker approval should succeed.');
   const reviewBody = await reviewResponse.json();
   assert.equal(reviewBody.request.status, 'approved');
