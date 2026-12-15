@@ -316,18 +316,31 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
         asOf: new Date().toISOString(),
       });
       const modifierExtra = item.modifiers.reduce((sum, modifier) => sum + modifier.extraMmk, 0);
-      return { ...item, unitPriceMmk: pricing.unitPriceMmk + modifierExtra, pricingSource: pricing.source, previewError: undefined as string | undefined };
+      const unitPriceMmk = pricing.unitPriceMmk + modifierExtra;
+      if (unitPriceMmk < (pricing.minimumSellingPriceMmk ?? 0)) {
+        throw new Error('Selected price including modifiers is below the minimum selling price.');
+      }
+      return {
+        ...item, unitPriceMmk, minimumSellingPriceMmk: pricing.minimumSellingPriceMmk,
+        pricingSource: pricing.source, previewError: undefined as string | undefined,
+      };
     } catch (error) {
       return { ...item, previewError: error instanceof Error ? error.message : 'Unable to calculate price.' };
     }
   }), [cart, products, pricingRules, tenant.id, selectedCustomer?.id]);
-  const pricingError = pricedCart.find((item) => item.previewError)?.previewError;
   const subtotalMmk = useMemo(() => pricedCart.reduce((sum, item) => sum + item.unitPriceMmk * item.quantity, 0), [pricedCart]);
   const exemptSubtotalMmk = useMemo(() => pricedCart.reduce((sum, item) => {
     const prod = products.find((p) => p.id === item.productId);
     return prod?.taxExempt ? sum + item.unitPriceMmk * item.quantity : sum;
   }, 0), [pricedCart, products]);
   const discountMmk = Math.min(subtotalMmk, Math.max(0, Number(discountInput) || 0));
+  const maximumDiscountMinorUnits = useMemo(() => pricedCart.reduce((sum, item) =>
+    sum + Math.max(0, Math.round((item.unitPriceMmk - (item.minimumSellingPriceMmk ?? 0)) * 100)) * item.quantity,
+  0), [pricedCart]);
+  const discountFloorError = Math.round(discountMmk * 100) > maximumDiscountMinorUnits
+    ? 'Order discount would reduce the total below the combined minimum selling price floors.'
+    : undefined;
+  const pricingError = pricedCart.find((item) => item.previewError)?.previewError || discountFloorError;
   const netAfterDiscount = Math.max(0, subtotalMmk - discountMmk);
   const taxable = Math.max(0, netAfterDiscount - exemptSubtotalMmk);
   const taxMmk = Math.round((taxable * tenant.taxRatePercent) / 100);
@@ -953,6 +966,9 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                   className="w-24 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-right font-mono text-xs tabular-nums text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                 />
               </div>
+              {pricingError && (
+                <p role="alert" className="rounded-md bg-red-50 px-2 py-1.5 text-[11px] text-red-700">{pricingError}</p>
+              )}
               <div className="flex justify-between text-slate-600">
                 <span>
                   {copy.tax} ({tenant.taxRatePercent}%)
@@ -1118,7 +1134,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
               <button
                 type="button"
-                disabled={cart.length === 0 || isSuspended || submitting || !creditCustomerValid || creditLimitExceeded}
+                disabled={cart.length === 0 || isSuspended || submitting || Boolean(pricingError) || !creditCustomerValid || creditLimitExceeded}
                 onClick={handleCheckout}
                 className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap"
               >
