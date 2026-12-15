@@ -1368,6 +1368,7 @@ export default function App() {
                 products={tenantProducts}
                 tables={tenantTables}
                 customers={tenantCustomers}
+                pricingRules={(data.pricingRules || []).filter((rule) => rule.tenantId === activeTenant.id && rule.status === 'approved')}
                 heldTickets={tenantHeldTickets}
                 activeShift={activeShift}
                 copy={copy}
