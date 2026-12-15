@@ -1492,6 +1492,8 @@ export default function App() {
                 auditLogs={data.adminAuditLogs}
                 platformConfig={data.platformConfig}
                 approvalRequests={approvalRequests}
+                products={tenantProducts}
+                customers={tenantCustomers}
                 currentUserId={operatorId}
                 canViewApprovals={activePermissions.requestCatalogChanges === true || activePermissions.approveCatalogChanges === true}
                 canReviewApprovals={activePermissions.approveCatalogChanges === true}
