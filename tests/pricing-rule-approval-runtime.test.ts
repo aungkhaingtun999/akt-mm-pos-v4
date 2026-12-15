@@ -286,6 +286,30 @@ test('checkout applies approved promotion and persists the applied rule and cost
 });
 
 
+test('checkout ignores client-supplied unit prices and uses the persisted variant price', async () => {
+  await resetDb();
+  const db = await readDb();
+  const variant = db.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId);
+  const authoritativeRetailPrice = variant.priceMmk;
+  await writeDb(db);
+
+  const result = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'e2000000-0000-4000-8000-000000000001',
+    tenantId, customerName: 'Forged Client Price Test',
+    paymentMethod: 'cash', discountMmk: 0,
+    items: [{
+      productId, variantId, quantity: 1, modifiers: [],
+      unitPriceMmk: 1, priceMmk: 1, totalMmk: 1,
+    }],
+  });
+
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  assert.equal(result.body.order.items[0].unitPriceMmk, authoritativeRetailPrice);
+  assert.notEqual(result.body.order.items[0].unitPriceMmk, 1);
+  assert.equal(result.body.order.subtotalMmk, authoritativeRetailPrice);
+});
+
 test('checkout applies a matching customer special before promotion and wholesale', async () => {
   const db = await readDb();
   db.pricingRules = db.pricingRules.filter((rule: any) =>
