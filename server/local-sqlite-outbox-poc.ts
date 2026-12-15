@@ -82,8 +82,10 @@ export class LocalSqliteOutboxPoc {
       ) STRICT;
 
       CREATE TABLE IF NOT EXISTS device_sequences (
-        device_id TEXT PRIMARY KEY,
-        next_sequence INTEGER NOT NULL CHECK (next_sequence >= 1)
+        tenant_id TEXT NOT NULL CHECK (length(tenant_id) > 0),
+        device_id TEXT NOT NULL CHECK (length(device_id) > 0),
+        next_sequence INTEGER NOT NULL CHECK (next_sequence >= 1),
+        PRIMARY KEY (tenant_id, device_id)
       ) STRICT;
 
       CREATE TABLE IF NOT EXISTS outbox_operations (
@@ -101,11 +103,11 @@ export class LocalSqliteOutboxPoc {
         last_error TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        UNIQUE (device_id, local_sequence)
+        UNIQUE (tenant_id, device_id, local_sequence)
       ) STRICT;
 
       CREATE INDEX IF NOT EXISTS outbox_pending_sequence_idx
-        ON outbox_operations (status, device_id, local_sequence);
+        ON outbox_operations (status, tenant_id, device_id, local_sequence);
 
       PRAGMA user_version = 1;
     `);
@@ -144,17 +146,17 @@ export class LocalSqliteOutboxPoc {
       `).run(stateRevision, stateJson, stateHash, now);
 
       const currentSequence = this.database.prepare(
-        'SELECT next_sequence FROM device_sequences WHERE device_id = ?',
-      ).get(operation.deviceId) as { next_sequence: number } | undefined;
+        'SELECT next_sequence FROM device_sequences WHERE tenant_id = ? AND device_id = ?',
+      ).get(operation.tenantId, operation.deviceId) as { next_sequence: number } | undefined;
       const localSequence = currentSequence?.next_sequence || 1;
       if (currentSequence) {
         this.database.prepare(
-          'UPDATE device_sequences SET next_sequence = ? WHERE device_id = ?',
-        ).run(localSequence + 1, operation.deviceId);
+          'UPDATE device_sequences SET next_sequence = ? WHERE tenant_id = ? AND device_id = ?',
+        ).run(localSequence + 1, operation.tenantId, operation.deviceId);
       } else {
         this.database.prepare(
-          'INSERT INTO device_sequences (device_id, next_sequence) VALUES (?, ?)',
-        ).run(operation.deviceId, localSequence + 1);
+          'INSERT INTO device_sequences (tenant_id, device_id, next_sequence) VALUES (?, ?, ?)',
+        ).run(operation.tenantId, operation.deviceId, localSequence + 1);
       }
 
       this.database.prepare(`
@@ -199,10 +201,10 @@ export class LocalSqliteOutboxPoc {
     const rows = status
       ? this.database.prepare(`
           SELECT * FROM outbox_operations WHERE status = ?
-          ORDER BY device_id, local_sequence
+          ORDER BY tenant_id, device_id, local_sequence
         `).all(status)
       : this.database.prepare(`
-          SELECT * FROM outbox_operations ORDER BY device_id, local_sequence
+          SELECT * FROM outbox_operations ORDER BY tenant_id, device_id, local_sequence
         `).all();
     return (rows as Array<Record<string, unknown>>).map((row) => {
       const payloadJson = String(row.payload_json);

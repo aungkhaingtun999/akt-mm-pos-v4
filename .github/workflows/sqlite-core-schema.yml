@@ -1,0 +1,53 @@
+name: SQLite Core Schema Contract
+
+on:
+  push:
+    branches:
+      - 'feature/sqlite-core-schema-ddl-20261215'
+  pull_request:
+    paths:
+      - 'server/sqlite/migrations/0001_core_foundation.sql'
+      - 'server/sqlite/migrations/0002_staff_shifts_approvals_pricing.sql'
+      - 'server/sqlite/migrations/0003_finance_audit_and_platform.sql'
+      - 'server/sqlite/migrations/0004_locations_and_plan_catalog.sql'
+      - 'server/sqlite/migrations/0005_json_migration_compatibility.sql'
+      - 'server/sqlite/json-migration-values.ts'
+      - 'server/sqlite/synthetic-core-importer.ts'
+      - 'tests/sqlite-core-schema.test.ts'
+      - 'tests/sqlite-staff-approval-schema.test.ts'
+      - 'tests/sqlite-finance-audit-schema.test.ts'
+      - 'tests/sqlite-locations-plan-schema.test.ts'
+      - 'tests/sqlite-json-migration-compatibility.test.ts'
+      - 'tests/sqlite-json-migration-values.test.ts'
+      - 'tests/sqlite-synthetic-core-importer.test.ts'
+      - 'tests/sqlite-wal-backup-rehearsal.test.ts'
+      - 'server/local-sqlite-outbox-poc.ts'
+      - 'tests/sqlite-outbox-poc.test.ts'
+      - 'tests/sqlite-cloud-reconnect-idempotency.test.ts'
+      - '.github/workflows/sqlite-core-schema.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  sqlite-core-schema:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: node --experimental-strip-types --test tests/sqlite-core-schema.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-staff-approval-schema.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-finance-audit-schema.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-locations-plan-schema.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-json-migration-compatibility.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-json-migration-values.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-synthetic-core-importer.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-wal-backup-rehearsal.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-outbox-poc.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-cloud-reconnect-idempotency.test.ts

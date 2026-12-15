@@ -18,10 +18,10 @@ function withStore(run: (store: LocalSqliteOutboxPoc, databasePath: string) => v
   }
 }
 
-function operation(operationId: string, deviceId = 'device-A', payload: unknown = { orderId: 'order-1' }) {
+function operation(operationId: string, deviceId = 'device-A', payload: unknown = { orderId: 'order-1' }, tenantId = 'tenant-A') {
   return {
     operationId,
-    tenantId: 'tenant-A',
+    tenantId,
     deviceId,
     operationType: 'sale.create',
     schemaVersion: 1,
@@ -143,5 +143,24 @@ test('state and outbox checksums detect persisted content tampering', () => {
     } finally {
       tamper.close();
     }
+  });
+});
+
+
+test('local sequence is isolated by tenant and device pair', () => {
+  withStore((store) => {
+    assert.equal(store.commitMutation({ n: 1 }, operation('tenant-A-1', 'shared-device', { n: 1 }, 'tenant-A')).localSequence, 1);
+    assert.equal(store.commitMutation({ n: 2 }, operation('tenant-B-1', 'shared-device', { n: 2 }, 'tenant-B')).localSequence, 1);
+    assert.equal(store.commitMutation({ n: 3 }, operation('tenant-A-2', 'shared-device', { n: 3 }, 'tenant-A')).localSequence, 2);
+    assert.equal(store.commitMutation({ n: 4 }, operation('tenant-B-2', 'shared-device', { n: 4 }, 'tenant-B')).localSequence, 2);
+    assert.deepEqual(
+      store.listOutbox().map((row) => [row.tenantId, row.deviceId, row.localSequence]),
+      [
+        ['tenant-A', 'shared-device', 1],
+        ['tenant-A', 'shared-device', 2],
+        ['tenant-B', 'shared-device', 1],
+        ['tenant-B', 'shared-device', 2],
+      ],
+    );
   });
 });
