@@ -3,32 +3,18 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import path from 'node:path';
 
+const projectRoot = __dirname;
+
 export default defineConfig({
-  plugins: [
-    react(),
-    tailwindcss(),
-    {
-      name: 'camera-preview-root-html',
-      generateBundle(_options, bundle) {
-        const preview = bundle['camera-preview.html'];
-        if (preview) {
-          preview.fileName = 'index.html';
-          bundle['index.html'] = preview;
-          delete bundle['camera-preview.html'];
-        }
-      },
-    },
-  ],
+  root: path.resolve(projectRoot, 'camera-preview-site'),
+  plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, '.'),
+      '@': projectRoot,
     },
   },
   build: {
-    outDir: 'dist-camera-preview',
+    outDir: path.resolve(projectRoot, 'dist-camera-preview'),
     emptyOutDir: true,
-    rollupOptions: {
-      input: path.resolve(__dirname, 'camera-preview.html'),
-    },
   },
 });
