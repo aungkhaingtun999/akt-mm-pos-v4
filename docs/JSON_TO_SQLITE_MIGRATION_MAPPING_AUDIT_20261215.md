@@ -74,6 +74,14 @@ The latest synthetic importer contract test verifies expected row counts for all
 
 This is a meaningful persistence check, not yet a complete canonical export/compare. It does not reconstruct every relational row into a canonical `PosDatabase`, nor hash the original customer JSON file bytes. Those are still required before any real migration.
 
+### Core relational projection comparison
+
+A further synthetic contract test now compares every persisted source field for the core tenant, product, variant, customer, order, order-item and order-item-modifier projections against their SQLite columns. It checks explicit MMK-to-minor-unit conversion, percentage-to-basis-point conversion, canonical quantity text, nullable/defaulted columns, and derived modifier row identity.
+
+The first run exposed a test-harness-only mismatch: Node SQLite returns null-prototype row objects. The assertion was corrected to compare plain projections, without changing importer behavior. Latest verified run on commit `447e0cd855a848021cc36f8d17c69a7d121db742`: core relational projection test PASS; synthetic importer suite 8/8 PASS.
+
+This is still **not** full coverage of every scalar field in every collection. Staff, shifts, credit transactions, item ledger, approvals, pricing, expenses, held tickets, audit logs, invoices, locations, plan catalog, refund receipts and platform config still need the same complete per-field projection comparison before claiming canonical equivalence.
+
 ### Remaining audit blockers
 
 1. **Full canonical round-trip verification remains incomplete.** The expanded synthetic contract test now checks expected row counts for every mapped table and exact JSON round-trip for modifier, variant-options, approval-payload, held-ticket and refund-response snapshots. Existing tests also check selected normalized values and source-object immutability. It does not yet reconstruct every relational row into canonical PosDatabase JSON, hash original source-file bytes, or prove all scalar fields across every collection. Those gates remain mandatory before migration approval.
