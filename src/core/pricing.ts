@@ -48,6 +48,8 @@ export interface PricingInput {
 
 export interface PricingResult {
   unitPriceMmk: number;
+  /** Effective approved floor used to guard cart-level discounts. */
+  minimumSellingPriceMmk?: number;
   source: PricingSource;
   appliedRuleId?: string;
   appliedRuleVersion?: number;
