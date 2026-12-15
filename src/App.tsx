@@ -368,9 +368,11 @@ export default function App() {
     customerId?: string;
     customerName: string;
     customerPhone?: string;
+    customerAddress?: string;
     tableId?: string;
     serviceType?: 'dine_in' | 'takeaway';
     paymentMethod: PaymentMethod;
+    paymentReferenceNo?: string;
     cashTenderedMmk?: number;
     splitCashMmk?: number;
     splitDigitalMmk?: number;
