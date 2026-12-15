@@ -2312,6 +2312,17 @@ export async function startServer() {
       if (!['customer_special', 'promotion', 'wholesale', 'minimum'].includes(String(payload.kind))) { res.status(400).json({ error: 'Unsupported pricing rule kind.' }); return; }
       if (existingRule && (existingRule.productId !== product!.id || existingRule.variantId !== variant.id || existingRule.kind !== payload.kind)) { res.status(409).json({ error: 'Pricing rule identity fields cannot change across versions.' }); return; }
       if (payload.kind === 'customer_special' && !db.customers.some((customer) => customer.id === payload.customerId && customer.tenantId === tenant.id)) { res.status(400).json({ error: 'Customer special price requires a customerId belonging to this tenant.' }); return; }
+      const draftError = validatePricingRuleDraft({
+        ruleId, version, kind: payload.kind as PricingRule['kind'],
+        productId: product!.id, variantId: variant.id,
+        ...(payload.unitPriceMmk !== undefined ? { unitPriceMmk: Number(payload.unitPriceMmk) } : {}),
+        ...(payload.minimumSellingPriceMmk !== undefined ? { minimumSellingPriceMmk: Number(payload.minimumSellingPriceMmk) } : {}),
+        ...(payload.minQuantity !== undefined ? { minQuantity: Number(payload.minQuantity) } : {}),
+        ...(payload.customerId !== undefined ? { customerId: String(payload.customerId) } : {}),
+        ...(payload.effectiveFrom !== undefined ? { effectiveFrom: String(payload.effectiveFrom) } : {}),
+        ...(payload.effectiveTo !== undefined ? { effectiveTo: String(payload.effectiveTo) } : {}),
+      });
+      if (draftError) { res.status(400).json({ error: draftError }); return; }
       request.beforeSnapshot = existingRule ? cloneForApproval(existingRule) as unknown as Record<string, unknown> : undefined;
     }
     if (body.action === 'bulk_import') {
