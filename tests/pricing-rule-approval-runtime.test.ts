@@ -416,6 +416,13 @@ test('checkout rejects a price below the approved minimum selling price without 
 
 test('checkout enforces the minimum price floor after order-level discounts', async () => {
   const db = await readDb();
+  const product = db.products.find((item: any) => item.id === productId);
+  product.modifiers = [{
+    id: 'mod_test',
+    name: 'Test',
+    required: false,
+    options: [{ id: 'negative_adjustment', label: 'Negative adjustment', extraMmk: -301 }],
+  }];
   db.pricingRules = db.pricingRules.filter((rule: any) =>
     !(rule.tenantId === tenantId && rule.productId === productId && rule.variantId === variantId)
   );
