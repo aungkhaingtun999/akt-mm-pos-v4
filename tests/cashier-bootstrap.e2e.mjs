@@ -117,7 +117,7 @@ try {
   assert.ok(saleProduct, 'Expected an in-stock product for the isolated cashier sale.');
   const saleVariant = saleProduct.variants.find((variant) => variant.inventoryQty > 0 && variant.priceMmk > 0);
   const authorization = bootstrapResponse.request().headers()['authorization'];
-  assert.match(authorization || '', /^Bearer\\s+\\S+$/, 'Authenticated bootstrap request must carry a bearer token.');
+  assert.match(authorization || '', /^Bearer\s+\S+$/, 'Authenticated bootstrap request must carry a bearer token.');
   const saleResponse = await page.evaluate(async ({ tenantId, productId, variantId, authorization }) => {
     const response = await fetch('/api/orders', {
       method: 'POST',
@@ -139,11 +139,11 @@ try {
   assert.equal(createdOrder.cashierId, cashierId, 'New order cashierId must equal the authenticated staff ID.');
   assert.equal(createdOrder.cashierName, cashier.name, 'New order cashierName must equal the authenticated staff name.');
 
-  const refreshedBootstrap = await page.evaluate(async () => {
-    const response = await fetch('/api/bootstrap');
+  const refreshedBootstrap = await page.evaluate(async (authorization) => {
+    const response = await fetch('/api/bootstrap', { headers: { Authorization: authorization } });
     if (!response.ok) throw new Error(`Bootstrap refresh failed: ${response.status}`);
     return response.json();
-  });
+  }, authorization);
   const persistedOrder = refreshedBootstrap.orders.find((order) => order.id === createdOrder.id);
   assert.ok(persistedOrder, 'Newly created sale must be present in the authenticated cashier bootstrap.');
   assert.equal(persistedOrder.cashierId, cashierId, 'Persisted bootstrap order must retain authenticated cashierId.');
