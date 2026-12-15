@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { matchesCashierSalesFilter, resolveCashierSalesFilter } from '../src/lib/cashier-sales.ts';
 
 const order = (cashierId?: string, cashierName?: string) => ({ cashierId, cashierName });
@@ -30,4 +31,13 @@ test('manager and owner may select one cashier or all cashiers', () => {
   assert.equal(resolveCashierSalesFilter('store_owner', 'stf_owner', 'all'), 'all');
   assert.equal(matchesCashierSalesFilter(order('stf_kyaw', 'ကျော်ဇင်လတ်'), 'stf_kyaw'), true);
   assert.equal(matchesCashierSalesFilter(order('stf_other', 'Other'), 'stf_kyaw'), false);
+});
+
+test('reports UI receives authenticated role and renders a locked My Sales indicator for cashiers', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const reports = readFileSync(new URL('../src/components/ShiftsReportsView.tsx', import.meta.url), 'utf8');
+  assert.match(app, /currentCashierRole=\{operatorRole\}/u);
+  assert.match(reports, /currentCashierRole === 'cashier'/u);
+  assert.match(reports, /My Sales · \{currentCashierName \|\| 'Signed-in cashier'\}/u);
+  assert.match(reports, /matchesCashierSalesFilter\(order, effectiveCashierFilter\)/u);
 });
