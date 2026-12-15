@@ -63,3 +63,19 @@ test('pricing rule approvals show a before/after comparison for Checker review',
   assert.match(queue, /effectiveFrom/u);
   assert.match(queue, /beforeSnapshot/u);
 });
+
+
+test('pricing approval queue resolves product, variant and customer names from tenant-scoped data', () => {
+  assert.match(app, /products=\{tenantProducts\}/u);
+  assert.match(app, /customers=\{tenantCustomers\}/u);
+  assert.match(admin, /products: Product\[\]/u);
+  assert.match(admin, /customers: Customer\[\]/u);
+  assert.match(admin, /products=\{products\}/u);
+  assert.match(admin, /customers=\{customers\}/u);
+  assert.match(queue, /Product: <strong/u);
+  assert.match(queue, /Variant: <strong/u);
+  assert.match(queue, /Customer: <strong/u);
+  assert.match(queue, /Unknown product/u);
+  assert.match(queue, /Unknown variant/u);
+  assert.match(queue, /Unknown customer/u);
+});
