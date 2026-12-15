@@ -90,6 +90,10 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   const [expTitle, setExpTitle] = useState('');
   const [expAmount, setExpAmount] = useState('10000');
   const [expFromDrawer, setExpFromDrawer] = useState(false);
+  const [expenseDeleteTarget, setExpenseDeleteTarget] = useState<ExpenseRecord | null>(null);
+  const [expenseDeleteText, setExpenseDeleteText] = useState('');
+  const [expenseDeleteBusy, setExpenseDeleteBusy] = useState(false);
+  const [expenseDeleteError, setExpenseDeleteError] = useState<string | null>(null);
 
   const inRange = (iso: string): boolean => {
     if (dateRange === 'all') return true;
@@ -937,7 +941,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
                           <td className="px-4 py-3 text-right">
                             <button
                               type="button"
-                              onClick={() => onDeleteExpense(exp.id)}
+                              onClick={() => { setExpenseDeleteTarget(exp); setExpenseDeleteText(''); setExpenseDeleteError(null); }}
                               className="rounded border border-slate-200 p-1 text-slate-400 hover:text-red-600"
                               aria-label="Delete expense"
                             >
