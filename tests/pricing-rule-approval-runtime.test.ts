@@ -447,6 +447,29 @@ test('checkout enforces the minimum price floor after order-level discounts', as
 });
 
 
+test('checkout rejects fractional or non-positive quantities before applying wholesale tiers or stock changes', async () => {
+  await resetDb();
+  const before = await readDb();
+  const stockBefore = before.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  const ordersBefore = before.orders.length;
+
+  for (const [index, quantity] of [1.5, 0, -2] .entries()) {
+    const result = await api('/api/orders', makerToken, 'POST', {
+      checkoutRequestId: `d0000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+      tenantId, customerName: 'Quantity Guard Test', paymentMethod: 'cash', discountMmk: 0,
+      items: [{ productId, variantId, quantity, modifiers: [] }],
+    });
+    assert.equal(result.status, 400);
+    assert.match(result.body.error, /positive whole number/);
+  }
+
+  const after = await readDb();
+  assert.equal(after.orders.length, ordersBefore);
+  assert.equal(after.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty, stockBefore);
+});
+
 test('Checker can approve multiple wholesale tiers and customer-specific prices for one variant', async () => {
   const requests = [
     { ruleId: 'runtime-tier-6', kind: 'wholesale', minQuantity: 6, unitPriceMmk: 3000 },
