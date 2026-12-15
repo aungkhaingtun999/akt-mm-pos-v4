@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Check, RefreshCw, X } from 'lucide-react';
-import type { InventoryApprovalRequest } from '../types/pos';
+import type { Customer, InventoryApprovalRequest, Product } from '../types/pos';
 
 interface InventoryApprovalQueueProps {
   requests: InventoryApprovalRequest[];
+  products: Product[];
+  customers: Customer[];
   canReview: boolean;
   currentUserId: string;
   loading: boolean;
@@ -13,7 +15,7 @@ interface InventoryApprovalQueueProps {
 }
 
 export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
-  requests, canReview, currentUserId, loading, error, onRefresh, onReview,
+  requests, products, customers, canReview, currentUserId, loading, error, onRefresh, onReview,
 }) => {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -92,6 +94,9 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                 const money = (value: unknown) => value === undefined || value === null || value === ''
                   ? '—' : `${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MMK`;
                 const date = (value: unknown) => value ? new Date(String(value)).toLocaleString() : '—';
+                const product = products.find((item) => item.id === payload.productId);
+                const variant = product?.variants.find((item) => item.id === payload.variantId);
+                const customer = payload.customerId ? customers.find((item) => item.id === payload.customerId) : undefined;
                 const oldPrice = before.kind === 'minimum' ? before.minimumSellingPriceMmk : before.unitPriceMmk;
                 const newPrice = payload.kind === 'minimum' ? payload.minimumSellingPriceMmk : payload.unitPriceMmk;
                 return (
@@ -115,9 +120,9 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                       </div>
                     </div>
                     <div className="grid grid-cols-1 gap-1 text-[11px] text-slate-600 sm:grid-cols-2">
-                      <div>Product ID: <span className="font-mono">{String(payload.productId || '—')}</span></div>
-                      <div>Variant ID: <span className="font-mono">{String(payload.variantId || '—')}</span></div>
-                      {Boolean(payload.customerId) && <div>Customer ID: <span className="font-mono">{String(payload.customerId)}</span></div>}
+                      <div>Product: <strong className="text-slate-800">{product?.title || 'Unknown product'}</strong> <span className="font-mono text-[10px]">({String(payload.productId || '—')})</span></div>
+                      <div>Variant: <strong className="text-slate-800">{variant?.title || 'Unknown variant'}</strong> <span className="font-mono text-[10px]">({String(payload.variantId || '—')})</span></div>
+                      {Boolean(payload.customerId) && <div>Customer: <strong className="text-slate-800">{customer?.name || 'Unknown customer'}</strong> <span className="font-mono text-[10px]">({String(payload.customerId)})</span></div>}
                       {Boolean(payload.minQuantity !== undefined) && <div>Minimum quantity: <strong>{String(payload.minQuantity)}</strong></div>}
                       <div>Rule ID: <span className="font-mono">{String(payload.ruleId || '—')}</span></div>
                     </div>
