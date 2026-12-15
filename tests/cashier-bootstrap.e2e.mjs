@@ -150,8 +150,26 @@ try {
   assert.equal(persistedOrder.cashierName, cashier.name, 'Persisted bootstrap order must retain authenticated cashierName.');
   console.log(`E2E: new sale ${createdOrder.displayId} persisted under authenticated cashier ID`);
 
+  // Reload to prove the saved sale returns through a fresh authenticated browser bootstrap.
+  await page.reload({ waitUntil: 'commit' });
+  await page.locator('input[type="email"]').waitFor({ timeout: 15000 });
+  await page.locator('input[type="email"]').fill(email);
+  await page.locator('input[type="password"]').fill(password);
+  const refreshedBrowserBootstrap = page.waitForResponse((response) =>
+    response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
+  );
+  await page.getByRole('button', { name: 'Continue' }).click();
+  const browserBootstrapResponse = await refreshedBrowserBootstrap;
+  assert.equal(browserBootstrapResponse.status(), 200);
+  const browserBootstrap = await browserBootstrapResponse.json();
+  assert.ok(
+    browserBootstrap.orders.some((order) => order.id === createdOrder.id && order.cashierId === cashierId),
+    'Fresh browser login must receive the newly saved sale for this cashier.',
+  );
+
   await page.getByRole('button', { name: /Reports, Shifts & Expenses/ }).click();
   await page.getByText(/My Sales/).waitFor({ timeout: 10000 });
+  await page.getByText(createdOrder.displayId, { exact: true }).waitFor({ timeout: 10000 });
   await page.getByText('E2E-OWN-CASHIER', { exact: true }).waitFor({ timeout: 10000 });
   assert.equal(await page.getByText('E2E-OTHER-CASHIER', { exact: true }).count(), 0);
   assert.equal(await page.getByText('E2E-LEGACY-UNASSIGNED', { exact: true }).count(), 0);
