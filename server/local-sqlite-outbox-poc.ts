@@ -49,7 +49,9 @@ function canonicalize(value: unknown): unknown {
 }
 
 function canonicalJson(value: unknown): string {
-  return JSON.stringify(canonicalize(value));
+  const serialized = JSON.stringify(canonicalize(value));
+  if (typeof serialized !== 'string') throw new Error('Value must be JSON-serializable.');
+  return serialized;
 }
 
 function sha256(value: string): string {
@@ -187,6 +189,9 @@ export class LocalSqliteOutboxPoc {
       "SELECT revision, state_json, state_sha256 FROM local_state WHERE id = 'primary'",
     ).get() as { revision: number; state_json: string; state_sha256: string } | undefined;
     if (!row) return null;
+    if (sha256(row.state_json) !== row.state_sha256) {
+      throw new Error('Local SQLite state checksum mismatch.');
+    }
     return { revision: row.revision, state: JSON.parse(row.state_json) as T, stateSha256: row.state_sha256 };
   }
 
@@ -199,21 +204,28 @@ export class LocalSqliteOutboxPoc {
       : this.database.prepare(`
           SELECT * FROM outbox_operations ORDER BY device_id, local_sequence
         `).all();
-    return (rows as Array<Record<string, unknown>>).map((row) => ({
-      operationId: String(row.operation_id),
-      tenantId: String(row.tenant_id),
-      deviceId: String(row.device_id),
-      operationType: String(row.operation_type),
-      schemaVersion: Number(row.schema_version),
-      localSequence: Number(row.local_sequence),
-      payload: JSON.parse(String(row.payload_json)),
-      payloadSha256: String(row.payload_sha256),
-      status: String(row.status) as LocalOutboxStatus,
-      attempts: Number(row.attempts),
-      cloudReceipt: row.cloud_receipt_json ? JSON.parse(String(row.cloud_receipt_json)) : null,
-      createdAt: String(row.created_at),
-      updatedAt: String(row.updated_at),
-    }));
+    return (rows as Array<Record<string, unknown>>).map((row) => {
+      const payloadJson = String(row.payload_json);
+      const payloadSha256 = String(row.payload_sha256);
+      if (sha256(payloadJson) !== payloadSha256) {
+        throw new Error(`Outbox payload checksum mismatch for operation ${String(row.operation_id)}.`);
+      }
+      return {
+        operationId: String(row.operation_id),
+        tenantId: String(row.tenant_id),
+        deviceId: String(row.device_id),
+        operationType: String(row.operation_type),
+        schemaVersion: Number(row.schema_version),
+        localSequence: Number(row.local_sequence),
+        payload: JSON.parse(payloadJson),
+        payloadSha256,
+        status: String(row.status) as LocalOutboxStatus,
+        attempts: Number(row.attempts),
+        cloudReceipt: row.cloud_receipt_json ? JSON.parse(String(row.cloud_receipt_json)) : null,
+        createdAt: String(row.created_at),
+        updatedAt: String(row.updated_at),
+      };
+    });
   }
 
   markInFlight(operationId: string): boolean {
