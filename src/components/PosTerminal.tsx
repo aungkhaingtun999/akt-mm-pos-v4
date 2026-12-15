@@ -295,6 +295,16 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     );
   };
 
+  const selectedCustomer = useMemo(
+    () =>
+      customers.find(
+        (c) =>
+          (selectedCustomerId && c.id === selectedCustomerId) ||
+          (customerPhone.trim() && c.phone === customerPhone.trim())
+      ),
+    [customers, selectedCustomerId, customerPhone]
+  );
+
   const pricedCart = useMemo(() => cart.map((item) => {
     const product = products.find((p) => p.id === item.productId);
     const variant = product?.variants.find((v) => v.id === item.variantId);
@@ -326,15 +336,6 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   const cashTenderedMmk = Number(cashTenderedInput) > 0 ? Number(cashTenderedInput) : totalMmk;
   const changeDueMmk = Math.max(0, cashTenderedMmk - totalMmk);
 
-  const selectedCustomer = useMemo(
-    () =>
-      customers.find(
-        (c) =>
-          (selectedCustomerId && c.id === selectedCustomerId) ||
-          (customerPhone.trim() && c.phone === customerPhone.trim())
-      ),
-    [customers, selectedCustomerId, customerPhone]
-  );
 
   const upfrontPaidMmk =
     paymentMethod === 'credit'
