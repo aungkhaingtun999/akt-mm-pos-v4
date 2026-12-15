@@ -56,11 +56,22 @@ Some source fields are intentionally retained as JSON snapshots rather than norm
 - `products[].modifiers`, `heldTickets[].items`, `inventoryApprovalRequests[].payload/beforeSnapshot`, and `refundIdempotencyRecords[].responseOrder`.
 - These JSON payloads preserve their original source representation, including nested MMK-denominated values. Those nested amounts are not yet rewritten into integer minor units. Any future query/reporting path must not mistake them for normalized `*_minor` columns; a later schema revision may normalize them if arithmetic/reporting over those snapshots becomes necessary.
 
+### Runtime shape validation implemented (synthetic importer only)
+
+`validatePosDatabaseShape()` now runs before `BEGIN IMMEDIATE`. It rejects unknown root keys, collection keys and known nested-object keys before the first database write. It also checks the documented dynamic variant-options map contains string values. Approval payload/before-snapshot JSON remains intentionally open-ended because the complete object is stored in the JSON column; the refund receipt response order is checked against the known Order shape.
+
+New synthetic contract tests cover:
+- unknown root field rejection;
+- unknown nested variant and order-item field rejection;
+- zero rows written when validation rejects the source;
+- accepted variant options, approval payload extension fields and bootstrap-only `assignedPlan`.
+
+Latest verified CI run for commit `506cc7c45dc992d1c33f2b438cca3216ee080f51`: synthetic importer tests 6/6 PASS. This is still a test-only importer; no production/customer JSON is read or modified.
+
 ### Remaining audit blockers
 
-1. **Unknown-field detection is not yet implemented.** TypeScript interfaces do not reject extra keys in parsed JSON. Before any real migration, add a runtime shape validator that rejects unknown root, collection and nested-object keys, while allowing documented dynamic maps such as variant `options` and approval payloads. This prevents a newer JSON schema field from being silently discarded.
-2. **Tenant-scoped order references need enforcement.** Orders now declare deferred composite foreign keys to staff, shifts and restaurant tables so cyclic order/table relationships can be imported in one transaction. Contract tests must prove cross-tenant cashier, shift and table references fail and roll back the entire import.
-3. **Canonical round-trip verification is still incomplete.** Current tests cover row counts, selected values, rollback and duplicate re-import. A complete per-collection canonical export/compare and source-byte preservation gate is still required before migration approval.
+1. **Canonical round-trip verification is still incomplete.** Current tests cover row counts, selected values, source object immutability, rollback, duplicate re-import, unknown-field rejection and tenant-scoped cashier/shift/table references. A complete per-collection canonical export/compare and source-byte preservation gate is still required before migration approval.
+2. **Runtime validator scope is deliberately explicit.** Root keys, all persisted collection records and known nested records are allowlisted. Dynamic maps remain allowed only where the source contract defines them (`variant.options`, approval `payload`/`beforeSnapshot`); these are persisted as JSON snapshots. `Tenant.assignedPlan` is accepted as a documented bootstrap-only field and intentionally not persisted.
 
 ## Required harness behavior
 
