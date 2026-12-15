@@ -66,7 +66,7 @@ import type {
 import { PLAN_CATALOG } from './src/types/pos.ts';
 import { validatePricingRuleDraft, validatePricingRuleIdentity, validatePricingRuleVersion } from './server/pricing-rule-guard.ts';
 import { calculatePriceFromRules } from './src/core/pricing-rules.ts';
-import { roundMmk } from './src/core/pricing.ts';
+import { minimumPriceForGrossMargin, roundMmk } from './src/core/pricing.ts';
 import {
   createTotpProvisioningUri,
   decryptTotpSecret,
@@ -802,7 +802,7 @@ function applyInventoryApproval(
       const items = payload.items;
       const minimumMarginPct = Number(payload.minimumMarginPct ?? 0);
       if (!Array.isArray(items) || items.length < 1 || items.length > 500) throw new Error('Bulk price update must contain 1 to 500 variants.');
-      if (!Number.isFinite(minimumMarginPct) || minimumMarginPct < 0 || minimumMarginPct > 500) throw new Error('Minimum gross margin must be between 0 and 500 percent.');
+      if (!Number.isFinite(minimumMarginPct) || minimumMarginPct < 0 || minimumMarginPct >= 100) throw new Error('Minimum gross margin must be at least 0 and less than 100 percent.');
       const seen = new Set<string>();
       const resolved: Array<{ variant: ProductVariant; nextPrice: number }> = [];
       for (const item of items) {
@@ -824,7 +824,7 @@ function applyInventoryApproval(
         }
         const nextPrice = roundMmk(Number(item.priceMmk));
         if (!Number.isFinite(nextPrice) || nextPrice <= 0) throw new Error('Every new retail price must be greater than zero.');
-        const requiredFloor = roundMmk(variant.costMmk * (1 + minimumMarginPct / 100));
+        const requiredFloor = minimumPriceForGrossMargin(variant.costMmk, minimumMarginPct);
         if (nextPrice < requiredFloor) throw new Error(`${product.title} / ${variant.title} is below cost plus the required minimum margin.`);
         resolved.push({ variant, nextPrice });
       }
@@ -2403,7 +2403,7 @@ export async function startServer() {
       const items = payload.items;
       const minimumMarginPct = Number(payload.minimumMarginPct ?? 0);
       if (!Array.isArray(items) || items.length < 1 || items.length > 500) { res.status(400).json({ error: 'Bulk price update must contain 1 to 500 variants.' }); return; }
-      if (!Number.isFinite(minimumMarginPct) || minimumMarginPct < 0 || minimumMarginPct > 500) { res.status(400).json({ error: 'Minimum gross margin must be between 0 and 500 percent.' }); return; }
+      if (!Number.isFinite(minimumMarginPct) || minimumMarginPct < 0 || minimumMarginPct >= 100) { res.status(400).json({ error: 'Minimum gross margin must be at least 0 and less than 100 percent.' }); return; }
       const seen = new Set<string>();
       for (const item of items) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) { res.status(400).json({ error: 'Each bulk price item must be an object.' }); return; }
@@ -2424,7 +2424,7 @@ export async function startServer() {
           res.status(409).json({ error: `${targetProduct.title} / ${targetVariant.title} changed while preparing the request. Refresh and preview again.` }); return;
         }
         if (!Number.isFinite(nextPrice) || nextPrice <= 0 || roundMmk(nextPrice) <= 0) { res.status(400).json({ error: 'Every new retail price must be greater than zero after MMK rounding.' }); return; }
-        if (roundMmk(nextPrice) < roundMmk(targetVariant.costMmk * (1 + minimumMarginPct / 100))) {
+        if (roundMmk(nextPrice) < minimumPriceForGrossMargin(targetVariant.costMmk, minimumMarginPct)) {
           res.status(400).json({ error: `${targetProduct.title} / ${targetVariant.title} is below cost plus the required minimum margin.` }); return;
         }
         const overlappingPending = (db.inventoryApprovalRequests || []).some((pending) =>
