@@ -118,10 +118,10 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                       <div>Product ID: <span className="font-mono">{String(payload.productId || '—')}</span></div>
                       <div>Variant ID: <span className="font-mono">{String(payload.variantId || '—')}</span></div>
                       {Boolean(payload.customerId) && <div>Customer ID: <span className="font-mono">{String(payload.customerId)}</span></div>}
-                      {payload.minQuantity !== undefined && <div>Minimum quantity: <strong>{String(payload.minQuantity)}</strong></div>}
+                      {Boolean(payload.minQuantity !== undefined) && <div>Minimum quantity: <strong>{String(payload.minQuantity)}</strong></div>}
                       <div>Rule ID: <span className="font-mono">{String(payload.ruleId || '—')}</span></div>
                     </div>
-                    {before.id && oldPrice !== undefined && newPrice !== undefined && (
+                    {Boolean(before.id) && oldPrice !== undefined && newPrice !== undefined && (
                       <div className="text-[11px] font-medium text-slate-700">
                         Price change: {Number(newPrice) > Number(oldPrice) ? 'Increase' : Number(newPrice) < Number(oldPrice) ? 'Decrease' : 'No price change'}
                       </div>
