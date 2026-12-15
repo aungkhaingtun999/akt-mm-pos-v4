@@ -1141,3 +1141,128 @@ test('synthetic importer handles multiple records and optional-field edge cases 
     db.close();
   }
 });
+
+test('synthetic SQLite reconstructs canonical staff, shift, table, credit and ledger projections', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    importSyntheticCoreFixture(db, source);
+    const rows = (sql: string) => db.prepare(sql).all().map((row) => ({ ...(row as Record<string, unknown>) }));
+
+    const staff = rows(`SELECT id,tenant_id,name,email,role,active,created_at FROM staff_members ORDER BY id`)
+      .map((r) => ({
+        id: r.id, tenantId: r.tenant_id, name: r.name, email: r.email, role: r.role,
+        active: Boolean(r.active), createdAt: r.created_at,
+      }));
+    assert.deepEqual(staff, source.staff.map((s) => ({
+      id: s.id, tenantId: s.tenantId, name: s.name, email: s.email,
+      role: s.role, active: s.active, createdAt: s.createdAt,
+    })).sort((a, b) => a.id.localeCompare(b.id)));
+
+    const permissions = rows(`SELECT tenant_id,staff_id,view_cost_price,apply_discount,process_refund,
+      manage_catalog,request_catalog_changes,approve_catalog_changes,close_shift,edit_settings
+      FROM staff_permissions ORDER BY staff_id`).map((r) => ({
+        tenantId: r.tenant_id, staffId: r.staff_id,
+        viewCostPrice: Boolean(r.view_cost_price), applyDiscount: Boolean(r.apply_discount),
+        processRefund: Boolean(r.process_refund), manageCatalog: Boolean(r.manage_catalog),
+        requestCatalogChanges: Boolean(r.request_catalog_changes),
+        approveCatalogChanges: Boolean(r.approve_catalog_changes),
+        closeShift: Boolean(r.close_shift), editSettings: Boolean(r.edit_settings),
+      }));
+    assert.deepEqual(permissions, source.staff.map((s) => ({
+      tenantId: s.tenantId, staffId: s.id,
+      viewCostPrice: s.permissions.viewCostPrice, applyDiscount: s.permissions.applyDiscount,
+      processRefund: s.permissions.processRefund, manageCatalog: s.permissions.manageCatalog,
+      requestCatalogChanges: s.permissions.requestCatalogChanges ?? false,
+      approveCatalogChanges: s.permissions.approveCatalogChanges ?? false,
+      closeShift: s.permissions.closeShift, editSettings: s.permissions.editSettings,
+    })).sort((a, b) => a.staffId.localeCompare(b.staffId)));
+
+    const credentials = rows(`SELECT tenant_id,staff_id,password_hash,has_password,updated_at
+      FROM staff_local_credentials ORDER BY staff_id`).map((r) => ({
+        tenantId: r.tenant_id, staffId: r.staff_id, passwordHash: r.password_hash,
+        hasPassword: Boolean(r.has_password), updatedAt: r.updated_at,
+      }));
+    assert.deepEqual(credentials, source.staff.map((s) => ({
+      tenantId: s.tenantId, staffId: s.id, passwordHash: s.passwordHash ?? null,
+      hasPassword: s.hasPassword ?? Boolean(s.passwordHash), updatedAt: s.createdAt,
+    })).sort((a, b) => a.staffId.localeCompare(b.staffId)));
+
+    const shifts = rows(`SELECT id,tenant_id,cashier_id,cashier_name,status,opened_at,closed_at,
+      opening_cash_minor,cash_sales_minor,digital_sales_minor,credit_sales_minor,refund_cash_minor,
+      credit_collected_cash_minor,expected_cash_minor,actual_cash_minor,variance_minor,order_count
+      FROM shift_sessions ORDER BY id`).map((r) => ({
+        id: r.id, tenantId: r.tenant_id, cashierId: r.cashier_id ?? undefined,
+        cashierName: r.cashier_name, status: r.status, openedAt: r.opened_at,
+        closedAt: r.closed_at ?? undefined,
+        openingCashMmk: Number(r.opening_cash_minor) / 100,
+        cashSalesMmk: Number(r.cash_sales_minor) / 100,
+        digitalSalesMmk: Number(r.digital_sales_minor) / 100,
+        creditSalesMmk: Number(r.credit_sales_minor) / 100,
+        refundCashMmk: Number(r.refund_cash_minor) / 100,
+        creditCollectedCashMmk: Number(r.credit_collected_cash_minor) / 100,
+        expectedCashMmk: Number(r.expected_cash_minor) / 100,
+        actualCashMmk: r.actual_cash_minor === null ? undefined : Number(r.actual_cash_minor) / 100,
+        varianceMmk: r.variance_minor === null ? undefined : Number(r.variance_minor) / 100,
+        orderCount: r.order_count,
+      }));
+    assert.deepEqual(shifts, source.shifts.map((s) => ({
+      id: s.id, tenantId: s.tenantId, cashierId: s.cashierId, cashierName: s.cashierName,
+      status: s.status, openedAt: s.openedAt, closedAt: s.closedAt,
+      openingCashMmk: s.openingCashMmk, cashSalesMmk: s.cashSalesMmk,
+      digitalSalesMmk: s.digitalSalesMmk, creditSalesMmk: s.creditSalesMmk ?? 0,
+      refundCashMmk: s.refundCashMmk ?? 0, creditCollectedCashMmk: s.creditCollectedCashMmk ?? 0,
+      expectedCashMmk: s.expectedCashMmk, actualCashMmk: s.actualCashMmk,
+      varianceMmk: s.varianceMmk, orderCount: s.orderCount,
+    })).sort((a, b) => a.id.localeCompare(b.id)));
+
+    const tables = rows(`SELECT id,tenant_id,label,seats,status,active_order_id
+      FROM restaurant_tables ORDER BY id`).map((r) => ({
+        id: r.id, tenantId: r.tenant_id, label: r.label, seats: r.seats,
+        status: r.status, activeOrderId: r.active_order_id ?? undefined,
+      }));
+    assert.deepEqual(tables, source.tables.map((t) => ({
+      id: t.id, tenantId: t.tenantId, label: t.label, seats: t.seats,
+      status: t.status, activeOrderId: t.activeOrderId,
+    })).sort((a, b) => a.id.localeCompare(b.id)));
+
+    const credits = rows(`SELECT id,tenant_id,customer_id,customer_name_snapshot,transaction_type,
+      amount_minor,balance_after_minor,payment_channel,order_id,order_display_id,note,recorded_by,created_at
+      FROM credit_transactions ORDER BY id`).map((r) => ({
+        id: r.id, tenantId: r.tenant_id, customerId: r.customer_id,
+        customerName: r.customer_name_snapshot, type: r.transaction_type,
+        amountMmk: Number(r.amount_minor) / 100, balanceAfterMmk: Number(r.balance_after_minor) / 100,
+        paymentChannel: r.payment_channel ?? undefined, orderId: r.order_id ?? undefined,
+        orderDisplayId: r.order_display_id ?? undefined, note: r.note,
+        recordedBy: r.recorded_by, createdAt: r.created_at,
+      }));
+    assert.deepEqual(credits, source.creditTransactions.map((c) => ({
+      id: c.id, tenantId: c.tenantId, customerId: c.customerId, customerName: c.customerName,
+      type: c.type, amountMmk: c.amountMmk, balanceAfterMmk: c.balanceAfterMmk,
+      paymentChannel: c.paymentChannel, orderId: c.orderId, orderDisplayId: c.orderDisplayId,
+      note: c.note, recordedBy: c.recordedBy, createdAt: c.createdAt,
+    })).sort((a, b) => a.id.localeCompare(b.id)));
+
+    const ledger = rows(`SELECT id,tenant_id,product_id,product_title_snapshot,variant_id,
+      variant_title_snapshot,sku_snapshot,entry_type,quantity_delta,balance_after,unit_cost_minor,
+      unit_price_minor,reference_id,note,actor_name,created_at FROM item_ledger ORDER BY id`)
+      .map((r) => ({
+        id: r.id, tenantId: r.tenant_id, productId: r.product_id, productTitle: r.product_title_snapshot,
+        variantId: r.variant_id, variantTitle: r.variant_title_snapshot, sku: r.sku_snapshot,
+        type: r.entry_type, qtyDelta: Number(r.quantity_delta), balanceAfter: Number(r.balance_after),
+        unitCostMmk: r.unit_cost_minor === null ? undefined : Number(r.unit_cost_minor) / 100,
+        unitPriceMmk: r.unit_price_minor === null ? undefined : Number(r.unit_price_minor) / 100,
+        referenceId: r.reference_id ?? undefined, note: r.note, actorName: r.actor_name,
+        createdAt: r.created_at,
+      }));
+    assert.deepEqual(ledger, source.itemLedger.map((e) => ({
+      id: e.id, tenantId: e.tenantId, productId: e.productId, productTitle: e.productTitle,
+      variantId: e.variantId, variantTitle: e.variantTitle, sku: e.sku, type: e.type,
+      qtyDelta: e.qtyDelta, balanceAfter: e.balanceAfter, unitCostMmk: e.unitCostMmk,
+      unitPriceMmk: e.unitPriceMmk, referenceId: e.referenceId, note: e.note,
+      actorName: e.actorName, createdAt: e.createdAt,
+    })).sort((a, b) => a.id.localeCompare(b.id)));
+  } finally {
+    db.close();
+  }
+});
