@@ -51,6 +51,7 @@ function fixture(): PosDatabase {
     }],
     orders: [{
       id: 'o-A', tenantId: 't-A', displayId: 'ORD-001', salesChannelId: 'channel-A',
+      cashierId: 'staff-A', shiftId: 'shift-A', tableId: 'table-A',
       customerId: 'c-A', customerName: 'Customer A', businessMode: 'retail',
       status: 'partial_refund', paymentMethod: 'cash',
       subtotalMmk: 6400, discountMmk: 0, taxMmk: 320, totalMmk: 6720,
@@ -227,5 +228,29 @@ test('synthetic core importer rejects duplicate re-import without creating dupli
     assert.equal((db.prepare('SELECT count(*) AS n FROM orders').get() as { n: number }).n, 1);
   } finally {
     db.close();
+  }
+});
+
+
+test('synthetic importer rejects cross-tenant order staff, shift and table links atomically', () => {
+  for (const mutation of [
+    (source: PosDatabase) => { source.staff[0].tenantId = 't-B'; },
+    (source: PosDatabase) => { source.shifts[0].tenantId = 't-B'; },
+    (source: PosDatabase) => { source.tables![0].tenantId = 't-B'; },
+  ]) {
+    const db = openDb();
+    try {
+      const source = fixture();
+      source.tenants.push({
+        ...source.tenants[0], id: 't-B', name: 'Other Tenant',
+        salesChannelId: 'channel-B', stockLocationId: 'stock-B',
+      });
+      mutation(source);
+      assert.throws(() => importSyntheticCoreFixture(db, source), /FOREIGN KEY constraint failed/u);
+      assert.equal((db.prepare('SELECT count(*) AS n FROM tenants').get() as { n: number }).n, 0,
+        'failed cross-tenant import must roll back all tenant rows');
+    } finally {
+      db.close();
+    }
   }
 });
