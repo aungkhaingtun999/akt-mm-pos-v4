@@ -75,7 +75,15 @@ test('MMK rounding uses half-up at two decimal places', () => {
   assert.equal(roundMmk('1.005'), 1.01);
 });
 
-test('invalid quantity and invalid money are rejected', () => {
+test('invalid quantity, money, and effective rule dates are rejected', () => {
   assert.throws(() => calculateUnitPrice({ retailPriceMmk: 100, quantity: 0, asOf: '2026-12-15' }), /positive safe integer/);
   assert.throws(() => calculateUnitPrice({ retailPriceMmk: 'not-money', quantity: 1, asOf: '2026-12-15' }), /valid monetary value/);
+  assert.throws(() => calculateUnitPrice({
+    retailPriceMmk: 1000, quantity: 1, asOf: '2026-12-15',
+    promotion: { id: 'bad-date', version: 1, unitPriceMmk: 900, status: 'approved', effectiveFrom: 'not-a-date' },
+  }), /effectiveFrom must be a valid date/);
+  assert.throws(() => calculateUnitPrice({
+    retailPriceMmk: 1000, quantity: 1, asOf: '2026-12-15',
+    promotion: { id: 'bad-range', version: 1, unitPriceMmk: 900, status: 'approved', effectiveFrom: '2026-12-16', effectiveTo: '2026-12-15' },
+  }), /effectiveTo cannot be earlier/);
 });
