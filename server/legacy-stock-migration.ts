@@ -8,7 +8,8 @@ export const LEGACY_STOCK_MIGRATION_VERSION = 'legacy-stock-opening-v1';
 export interface LegacyStockMigrationInput {
   db: PosDatabase;
   sqlite: DatabaseSync;
-  sourceFileSha256: string;
+  sourceJsonBytes: Uint8Array;
+  backupSha256: string;
   completedAt: string;
 }
 
@@ -50,10 +51,10 @@ function requiredText(value: string, label: string, maxLength = 160): void {
  * Performs the one-time legacy ProductVariant.inventoryQty opening migration.
  *
  * The caller must independently create and verify a byte-for-byte source backup
- * before calling this function, then supply that backup/source file SHA-256.
- * This function does not read or write the source JSON file and cannot verify
- * the backup itself. It re-runs the read-only preflight against the supplied
- * in-memory source object before opening the SQLite transaction.
+ * and pass the exact source-file bytes plus the verified backup SHA-256. This
+ * function hashes and parses those bytes itself, so preflight and migration use
+ * the same immutable source snapshot. The caller remains responsible for proving
+ * that the supplied backup digest came from an independently verified backup.
  *
  * All destination writes and the singleton migration receipt commit atomically.
  * This protects one local SQLite database only; it is not a multi-device lock.
@@ -61,24 +62,41 @@ function requiredText(value: string, label: string, maxLength = 160): void {
 export function migrateLegacyStockToSqlite(
   input: LegacyStockMigrationInput,
 ): LegacyStockMigrationResult {
-  requiredText(input.sourceFileSha256, 'Source file SHA-256', 64);
-  if (!/^[a-f0-9]{64}$/i.test(input.sourceFileSha256)) {
-    throw new Error('Source file SHA-256 must be exactly 64 hexadecimal characters.');
+  requiredText(input.backupSha256, 'Verified backup SHA-256', 64);
+  if (!/^[a-f0-9]{64}$/i.test(input.backupSha256)) {
+    throw new Error('Verified backup SHA-256 must be exactly 64 hexadecimal characters.');
   }
+  if (!(input.sourceJsonBytes instanceof Uint8Array) || input.sourceJsonBytes.byteLength === 0) {
+    throw new Error('Exact source JSON bytes are required.');
+  }
+  const sourceFileSha256 = createHash('sha256').update(input.sourceJsonBytes).digest('hex');
+  if (sourceFileSha256 !== input.backupSha256.toLowerCase()) {
+    throw new Error('Verified backup SHA-256 does not match the supplied source JSON bytes.');
+  }
+  let source: unknown;
+  try {
+    source = JSON.parse(Buffer.from(input.sourceJsonBytes).toString('utf8'));
+  } catch {
+    throw new Error('Source JSON bytes are malformed; migration was not started.');
+  }
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    throw new Error('Source JSON must contain a top-level database object.');
+  }
+  const sourceDb = source as PosDatabase;
   if (!input.completedAt || Number.isNaN(Date.parse(input.completedAt))) {
     throw new Error('A valid migration completion timestamp is required.');
   }
 
-  const report = buildLegacyStockPreflightReport(input.db);
+  const report = buildLegacyStockPreflightReport(sourceDb);
   if (report.status !== 'READY_FOR_REVIEW'
     || report.issues.length !== 0
     || report.validatedVariantCount !== report.sourceVariantCount) {
     throw new Error('Legacy stock preflight is blocked; migration was not started.');
   }
 
-  const tenants = new Map(input.db.tenants.map((tenant) => [tenant.id, tenant]));
+  const tenants = new Map(sourceDb.tenants.map((tenant) => [tenant.id, tenant]));
   const rows: MigrationRow[] = [];
-  for (const product of input.db.products) {
+  for (const product of sourceDb.products) {
     const tenant = tenants.get(product.tenantId);
     if (!tenant || !tenant.stockLocationId) {
       throw new Error('Preflight/source tenant mapping changed; migration was not started.');
@@ -110,7 +128,7 @@ export function migrateLegacyStockToSqlite(
   }
 
   const logicalFingerprintSha256 = report.logicalFingerprintSha256;
-  const sourceFileSha256 = input.sourceFileSha256.toLowerCase();
+  const normalizedSourceFileSha256 = sourceFileSha256;
   const tenantCount = new Set(rows.map((row) => row.tenantId)).size;
   const locationCount = new Set(rows.map((row) => JSON.stringify([row.tenantId, row.locationId]))).size;
   const movementCount = rows.filter((row) => row.quantity > 0).length;
@@ -140,7 +158,7 @@ export function migrateLegacyStockToSqlite(
 
     if (receipt) {
       if (receipt.migration_version !== LEGACY_STOCK_MIGRATION_VERSION
-        || receipt.source_file_sha256 !== sourceFileSha256
+        || receipt.source_file_sha256 !== normalizedSourceFileSha256
         || receipt.logical_fingerprint_sha256 !== logicalFingerprintSha256) {
         throw new Error('A legacy stock migration receipt already exists with a different source; manual reconciliation is required.');
       }
@@ -198,7 +216,7 @@ export function migrateLegacyStockToSqlite(
 
     const committed: LegacyStockMigrationResult = {
       migrationVersion: LEGACY_STOCK_MIGRATION_VERSION,
-      sourceFileSha256,
+      sourceFileSha256: normalizedSourceFileSha256,
       logicalFingerprintSha256,
       tenantCount,
       locationCount,
