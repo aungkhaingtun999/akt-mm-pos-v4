@@ -11,7 +11,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "audit:legacy-stock": "node --experimental-strip-types tools/audit-legacy-stock.ts"
+    "audit:legacy-stock": "node --experimental-strip-types tools/audit-legacy-stock.ts",
+    "build:camera-preview": "vite build --config vite.camera-preview.config.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
