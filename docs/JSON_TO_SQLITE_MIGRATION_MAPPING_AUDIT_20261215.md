@@ -68,9 +68,15 @@ New synthetic contract tests cover:
 
 Latest verified CI run for commit `506cc7c45dc992d1c33f2b438cca3216ee080f51`: synthetic importer tests 6/6 PASS. This is still a test-only importer; no production/customer JSON is read or modified.
 
+### Expanded persistence verification
+
+The latest synthetic importer contract test verifies expected row counts for all mapped tables, including the one-to-many product variants, order items and modifiers, and separate staff identity/permission/local-credential tables. It also verifies exact JSON parse round-trip for product modifier groups, variant option maps, approval payloads, held-ticket item snapshots and refund idempotency response orders. Local staff password hashes and platform secrets are asserted in their dedicated local-only tables.
+
+This is a meaningful persistence check, not yet a complete canonical export/compare. It does not reconstruct every relational row into a canonical `PosDatabase`, nor hash the original customer JSON file bytes. Those are still required before any real migration.
+
 ### Remaining audit blockers
 
-1. **Canonical round-trip verification is still incomplete.** Current tests cover row counts, selected values, source object immutability, rollback, duplicate re-import, unknown-field rejection and tenant-scoped cashier/shift/table references. A complete per-collection canonical export/compare and source-byte preservation gate is still required before migration approval.
+1. **Full canonical round-trip verification remains incomplete.** The expanded synthetic contract test now checks expected row counts for every mapped table and exact JSON round-trip for modifier, variant-options, approval-payload, held-ticket and refund-response snapshots. Existing tests also check selected normalized values and source-object immutability. It does not yet reconstruct every relational row into canonical PosDatabase JSON, hash original source-file bytes, or prove all scalar fields across every collection. Those gates remain mandatory before migration approval.
 2. **Runtime validator scope is deliberately explicit.** Root keys, all persisted collection records and known nested records are allowlisted. Dynamic maps remain allowed only where the source contract defines them (`variant.options`, approval `payload`/`beforeSnapshot`); these are persisted as JSON snapshots. `Tenant.assignedPlan` is accepted as a documented bootstrap-only field and intentionally not persisted.
 
 ## Required harness behavior
