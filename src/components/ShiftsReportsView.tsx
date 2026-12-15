@@ -777,12 +777,13 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
               ) : (
                 <div className="mt-4 space-y-3 text-xs">
                   <div>
-                    <label className="mb-1 block font-medium text-slate-700">Cashier Name</label>
+                    <label className="mb-1 block font-medium text-slate-700">Cashier (signed-in account)</label>
                     <input
                       type="text"
                       value={cashierName}
-                      onChange={(e) => setCashierName(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                      readOnly
+                      aria-readonly="true"
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700"
                     />
                   </div>
                   <div>
