@@ -85,13 +85,13 @@ test('synthetic core importer preserves core rows, money, quantities, flags and 
     assert.equal((db.prepare('SELECT count(*) AS n FROM order_items').get() as { n: number }).n, 1);
     assert.equal((db.prepare('SELECT count(*) AS n FROM order_item_modifiers').get() as { n: number }).n, 1);
     const tenant = db.prepare('SELECT monthly_fee_minor, tax_rate_basis_points, custom_max_products, feature_flags_json FROM tenants WHERE id = ?').get('t-A') as Record<string, unknown>;
-    assert.deepEqual(tenant, {
+    assert.deepEqual({ ...tenant }, {
       monthly_fee_minor: 3500000, tax_rate_basis_points: 500,
       custom_max_products: 80,
       feature_flags_json: JSON.stringify({ retailMode: true, restaurantMode: false, fashionMode: false, receiptPrinting: true, staffRbac: true }),
     });
     const variant = db.prepare('SELECT price_minor, cost_minor, inventory_qty FROM product_variants WHERE id = ?').get('v-A') as Record<string, unknown>;
-    assert.deepEqual(variant, { price_minor: 320000, cost_minor: 210000, inventory_qty: '12.5' });
+    assert.deepEqual({ ...variant }, { price_minor: 320000, cost_minor: 210000, inventory_qty: '12.5' });
     const order = db.prepare('SELECT total_minor, refunded_items_json FROM orders WHERE id = ?').get('o-A') as { total_minor: number; refunded_items_json: string };
     assert.equal(order.total_minor, 672000);
     assert.deepEqual(JSON.parse(order.refunded_items_json), source.orders[0].refundedItems);
