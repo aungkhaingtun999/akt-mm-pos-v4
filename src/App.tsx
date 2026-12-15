@@ -480,6 +480,7 @@ export default function App() {
       reason: string;
       settlement: RefundSettlementMethod;
       restockItems: boolean;
+      idempotencyKey: string;
       items: Array<{ productId: string; variantId: string; quantity: number }>;
     }
   ) => {
