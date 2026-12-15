@@ -1755,6 +1755,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (!window.confirm(`Record expense "${expTitle}" for ${formatMmk(Number(expAmount) || 0)}? Funding source: ${expFromDrawer ? 'active cash drawer' : 'bank / petty cash'}. This will be included in expense and cash reporting.`)) return;
                 setBusy(true);
                 try {
                   await onCreateExpense({
