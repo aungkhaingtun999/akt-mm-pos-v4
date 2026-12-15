@@ -63,6 +63,7 @@ test('round-trip migration persists all optional PosDatabase collections', () =>
   assert.ok(roundTripSql.includes('grant select, insert, update, delete on table public.%I to service_role'));
   assert.ok(roundTripSql.includes('revoke all on table public.%I from public, anon, authenticated'));
   assert.ok(roundTripSql.includes(`values ('202612150001')`));
+  assert.ok(!roundTripSql.toLowerCase().includes('drop index'));
   assert.ok(roundTripSql.trimEnd().endsWith('commit;'));
 });
 
