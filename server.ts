@@ -806,7 +806,11 @@ function applyInventoryApproval(
       const versionError = validatePricingRuleVersion(existing, ruleId, version);
       if (versionError) throw new Error(versionError);
       if (existing && (!approval.beforeSnapshot || hasApprovalSnapshotConflict(existing, approval.beforeSnapshot))) throw new Error('Pricing rule changed after the request was submitted. Refresh and submit a new version.');
-      const identityError = validatePricingRuleIdentity(existing, { productId: String(payload.productId), variantId: String(payload.variantId), kind });
+      const identityError = validatePricingRuleIdentity(existing, {
+        productId: String(payload.productId), variantId: String(payload.variantId), kind,
+        ...(kind === 'customer_special' ? { customerId: String(payload.customerId || '') } : {}),
+        ...(kind === 'wholesale' ? { minQuantity: Number(payload.minQuantity) } : {}),
+      });
       if (identityError) throw new Error(identityError);
       if (!existing && approval.beforeSnapshot) throw new Error('Pricing rule snapshot is invalid.');
       if (kind === 'customer_special' && !db.customers.some((customer) => customer.id === payload.customerId && customer.tenantId === tenant.id)) throw new Error('Customer special price customer does not belong to this tenant.');
