@@ -433,8 +433,8 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
     const slug = tenant.name.toLowerCase().replace(/\s+/g, '-');
     if (reportTab === 'products') {
       const headers = canViewCost
-        ? ['Product', 'Category', 'Sold Qty', 'Returned Qty', 'Net Qty', 'Gross Sales MMK', 'Refunds MMK', 'Net Sales MMK', 'COGS MMK', 'Profit MMK', 'Margin %']
-        : ['Product', 'Category', 'Sold Qty', 'Returned Qty', 'Net Qty', 'Gross Sales MMK', 'Refunds MMK', 'Net Sales MMK'];
+        ? ['Product', 'Category', 'Sold Qty', 'Returned Qty', 'Net Qty', 'Gross Sales MMK', 'Discount MMK', 'Refunds MMK', 'Net Sales MMK', 'COGS MMK', 'Profit MMK', 'Margin %']
+        : ['Product', 'Category', 'Sold Qty', 'Returned Qty', 'Net Qty', 'Gross Sales MMK', 'Discount MMK', 'Refunds MMK', 'Net Sales MMK'];
       exportCsv(
         `${slug}-product-profit-report.csv`,
         headers,
