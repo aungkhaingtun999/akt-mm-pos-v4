@@ -741,3 +741,161 @@ test('synthetic importer canonical relational projections match refund receipts 
     db.close();
   }
 });
+
+function minorToMmk(value: number | null): number | undefined {
+  return value === null ? undefined : value / 100;
+}
+
+function omitNull<T extends Record<string, unknown>>(value: T): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== null && item !== undefined));
+}
+
+/**
+ * Independent test-only reconstruction for the core business collections.
+ * It intentionally does not call importer helpers or read the source fixture.
+ */
+function reconstructCoreProjection(db: DatabaseSync): Record<string, unknown> {
+  const all = (sql: string) => db.prepare(sql).all().map((row) => ({ ...(row as Record<string, unknown>) }));
+  const tenants = all(`SELECT * FROM tenants ORDER BY id`).map((r) => ({
+    id: r.id, name: r.name, city: r.city, ownerName: r.owner_name, ownerEmail: r.owner_email,
+    businessMode: r.business_mode, planTier: r.plan_tier, status: r.status, expiresAt: r.expires_at,
+    monthlyFeeMmk: minorToMmk(r.monthly_fee_minor as number)!,
+    taxRatePercent: (r.tax_rate_basis_points as number) / 100,
+    receiptFooter: r.receipt_footer, salesChannelId: r.sales_channel_id,
+    stockLocationId: r.stock_location_id, staffCount: r.staff_count,
+    ...((r.custom_max_products === null) ? {} : { customMaxProducts: r.custom_max_products }),
+    ...((r.custom_max_staff === null) ? {} : { customMaxStaff: r.custom_max_staff }),
+    ...((r.feature_flags_json === null) ? {} : { featureFlags: JSON.parse(r.feature_flags_json as string) }),
+    createdAt: r.created_at,
+  }));
+  const products = all(`SELECT * FROM products ORDER BY id`).map((p) => ({
+    id: p.id, tenantId: p.tenant_id, title: p.title, handle: p.handle, category: p.category,
+    ...omitNull({ unit: p.unit, supplier: p.supplier, batchNo: p.batch_no, description: p.description,
+      taxExempt: p.tax_exempt === null ? null : Boolean(p.tax_exempt),
+      thumbnailUrl: p.thumbnail_url, expiryDate: p.expiry_date }),
+    modifiers: JSON.parse(p.modifiers_json as string),
+    variants: all(`SELECT * FROM product_variants WHERE product_id = '${String(p.id).replaceAll("'", "''")}' ORDER BY id`)
+      .map((v) => ({
+        id: v.id, title: v.title, sku: v.sku, barcode: v.barcode,
+        priceMmk: (v.price_minor as number) / 100, costMmk: (v.cost_minor as number) / 100,
+        inventoryQty: Number(v.inventory_qty), lowStockThreshold: Number(v.low_stock_threshold),
+        options: JSON.parse(v.options_json as string),
+      })),
+    createdAt: p.created_at,
+  }));
+  const customers = all(`SELECT * FROM customers ORDER BY id`).map((c) => ({
+    id: c.id, tenantId: c.tenant_id, name: c.name, phone: c.phone,
+    ...omitNull({ address: c.address, email: c.email }),
+    loyaltyPoints: c.loyalty_points, totalSpentMmk: (c.total_spent_minor as number) / 100,
+    visitCount: c.visit_count, creditBalanceMmk: (c.credit_balance_minor as number) / 100,
+    ...((c.credit_limit_minor === null) ? {} : { creditLimitMmk: (c.credit_limit_minor as number) / 100 }),
+    ...omitNull({ notes: c.notes }), createdAt: c.created_at,
+  }));
+  const orders = all(`SELECT * FROM orders ORDER BY id`).map((o) => ({
+    id: o.id,
+    ...omitNull({ checkoutRequestId: o.checkout_request_id, checkoutRequestFingerprint: o.checkout_request_fingerprint }),
+    displayId: o.display_id, tenantId: o.tenant_id, salesChannelId: o.sales_channel_id,
+    ...omitNull({ cashierId: o.cashier_id, cashierName: o.cashier_name, shiftId: o.shift_id,
+      customerId: o.customer_id, customerPhone: o.customer_phone, customerAddress: o.customer_address,
+      tableId: o.table_id, tableLabel: o.table_label, serviceType: o.service_type,
+      kitchenStatus: o.kitchen_status, paymentReferenceNo: o.payment_reference_no,
+      cashTenderedMmk: minorToMmk(o.cash_tendered_minor as number | null),
+      changeMmk: minorToMmk(o.change_minor as number | null),
+      splitCashMmk: minorToMmk(o.split_cash_minor as number | null),
+      splitDigitalMmk: minorToMmk(o.split_digital_minor as number | null),
+      upfrontPaidMmk: minorToMmk(o.upfront_paid_minor as number | null),
+      creditDueMmk: minorToMmk(o.credit_due_minor as number | null) }),
+    customerName: o.customer_name, businessMode: o.business_mode, status: o.status,
+    paymentMethod: o.payment_method,
+    subtotalMmk: (o.subtotal_minor as number) / 100, discountMmk: (o.discount_minor as number) / 100,
+    taxMmk: (o.tax_minor as number) / 100, totalMmk: (o.total_minor as number) / 100,
+    ...((o.refunded_amount_minor as number) === 0 ? {} : { refundedAmountMmk: (o.refunded_amount_minor as number) / 100 }),
+    ...omitNull({ refundedAt: o.refunded_at, refundReason: o.refund_reason,
+      refundSettlement: o.refund_settlement, refundedBy: o.refunded_by }),
+    refundedItems: JSON.parse(o.refunded_items_json as string),
+    items: all(`SELECT * FROM order_items WHERE order_id = '${String(o.id).replaceAll("'", "''")}' ORDER BY id`)
+      .map((item) => ({
+        id: item.id, productId: item.product_id, variantId: item.variant_id,
+        title: item.title_snapshot, variantTitle: item.variant_title_snapshot, sku: item.sku_snapshot,
+        quantity: Number(item.quantity), unitPriceMmk: (item.unit_price_minor as number) / 100,
+        ...omitNull({ appliedPricingRuleId: item.applied_pricing_rule_id,
+          appliedPricingRuleVersion: item.applied_pricing_rule_version, pricingSource: item.pricing_source,
+          unitCostMmk: minorToMmk(item.unit_cost_minor as number | null), note: item.note }),
+        totalMmk: (item.total_minor as number) / 100,
+        modifiers: all(`SELECT group_name,option_label,extra_minor FROM order_item_modifiers WHERE order_item_id = '${String(item.id).replaceAll("'", "''")}' ORDER BY id`)
+          .map((m) => ({ groupName: m.group_name, optionLabel: m.option_label, extraMmk: (m.extra_minor as number) / 100 })),
+      })),
+    createdAt: o.created_at,
+  }));
+  return { tenants, products, customers, orders };
+}
+
+function expectedCoreProjection(source: PosDatabase): Record<string, unknown> {
+  const compact = (value: Record<string, unknown>) => Object.fromEntries(
+    Object.entries(value).filter(([, item]) => item !== undefined),
+  );
+  return {
+    tenants: source.tenants.map((t) => compact({
+      id: t.id, name: t.name, city: t.city ?? '', ownerName: t.ownerName ?? '',
+      ownerEmail: t.ownerEmail ?? '', businessMode: t.businessMode, planTier: t.planTier,
+      status: t.status, expiresAt: t.expiresAt, monthlyFeeMmk: t.monthlyFeeMmk,
+      taxRatePercent: t.taxRatePercent, receiptFooter: t.receiptFooter ?? '',
+      salesChannelId: t.salesChannelId, stockLocationId: t.stockLocationId,
+      staffCount: t.staffCount, customMaxProducts: t.customMaxProducts,
+      customMaxStaff: t.customMaxStaff, featureFlags: t.featureFlags, createdAt: t.createdAt,
+    })).sort((a, b) => String(a.id).localeCompare(String(b.id))),
+    products: source.products.map((p) => compact({
+      id: p.id, tenantId: p.tenantId, title: p.title, handle: p.handle, category: p.category,
+      unit: p.unit, supplier: p.supplier, batchNo: p.batchNo, description: p.description,
+      taxExempt: p.taxExempt, thumbnailUrl: p.thumbnailUrl, expiryDate: p.expiryDate,
+      modifiers: p.modifiers ?? [],
+      variants: p.variants.map((v) => ({
+        id: v.id, title: v.title, sku: v.sku, barcode: v.barcode,
+        priceMmk: v.priceMmk, costMmk: v.costMmk, inventoryQty: v.inventoryQty,
+        lowStockThreshold: v.lowStockThreshold, options: v.options,
+      })).sort((a, b) => a.id.localeCompare(b.id)),
+      createdAt: p.createdAt,
+    })).sort((a, b) => String(a.id).localeCompare(String(b.id))),
+    customers: source.customers.map((c) => compact({
+      id: c.id, tenantId: c.tenantId, name: c.name, phone: c.phone, address: c.address,
+      email: c.email, loyaltyPoints: c.loyaltyPoints, totalSpentMmk: c.totalSpentMmk,
+      visitCount: c.visitCount, creditBalanceMmk: c.creditBalanceMmk,
+      creditLimitMmk: c.creditLimitMmk, notes: c.notes, createdAt: c.createdAt,
+    })).sort((a, b) => String(a.id).localeCompare(String(b.id))),
+    orders: source.orders.map((o) => compact({
+      id: o.id, checkoutRequestId: o.checkoutRequestId, checkoutRequestFingerprint: o.checkoutRequestFingerprint,
+      displayId: o.displayId, tenantId: o.tenantId, salesChannelId: o.salesChannelId,
+      cashierId: o.cashierId, cashierName: o.cashierName, shiftId: o.shiftId, customerId: o.customerId,
+      customerName: o.customerName, customerPhone: o.customerPhone, customerAddress: o.customerAddress,
+      businessMode: o.businessMode, tableId: o.tableId, tableLabel: o.tableLabel,
+      serviceType: o.serviceType, kitchenStatus: o.kitchenStatus, status: o.status,
+      paymentMethod: o.paymentMethod, paymentReferenceNo: o.paymentReferenceNo,
+      cashTenderedMmk: o.cashTenderedMmk, changeMmk: o.changeMmk, splitCashMmk: o.splitCashMmk,
+      splitDigitalMmk: o.splitDigitalMmk, upfrontPaidMmk: o.upfrontPaidMmk, creditDueMmk: o.creditDueMmk,
+      subtotalMmk: o.subtotalMmk, discountMmk: o.discountMmk, taxMmk: o.taxMmk, totalMmk: o.totalMmk,
+      refundedAmountMmk: o.refundedAmountMmk === undefined ? undefined : o.refundedAmountMmk,
+      refundedAt: o.refundedAt, refundReason: o.refundReason, refundSettlement: o.refundSettlement,
+      refundedBy: o.refundedBy, refundedItems: o.refundedItems ?? [],
+      items: o.items.map((i) => compact({
+        id: i.id, productId: i.productId, variantId: i.variantId, title: i.title,
+        variantTitle: i.variantTitle, sku: i.sku, quantity: i.quantity, unitPriceMmk: i.unitPriceMmk,
+        appliedPricingRuleId: i.appliedPricingRuleId, appliedPricingRuleVersion: i.appliedPricingRuleVersion,
+        pricingSource: i.pricingSource, unitCostMmk: i.unitCostMmk, totalMmk: i.totalMmk,
+        modifiers: i.modifiers.map((m) => ({ groupName: m.groupName, optionLabel: m.optionLabel, extraMmk: m.extraMmk })),
+        note: i.note,
+      })),
+      createdAt: o.createdAt,
+    })).sort((a, b) => String(a.id).localeCompare(String(b.id))),
+  };
+}
+
+test('synthetic SQLite core rows reconstruct the canonical core PosDatabase projection', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    importSyntheticCoreFixture(db, source);
+    assert.deepEqual(reconstructCoreProjection(db), expectedCoreProjection(source));
+  } finally {
+    db.close();
+  }
+});
