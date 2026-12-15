@@ -829,3 +829,151 @@ test('new rule IDs cannot duplicate an approved customer special or pending whol
   assert.equal(duplicateTier.status, 409);
   assert.match(duplicateTier.body.error, /wholesale tier already exists or is pending/);
 });
+
+
+test('bulk retail price request remains pending until Checker approves the whole batch', async () => {
+  await resetDb();
+  const db = await readDb();
+  const product = db.products.find((item: any) => item.id === productId);
+  const variant = product.variants.find((item: any) => item.id === variantId);
+  const oldPrice = variant.priceMmk;
+  const nextPrice = oldPrice + 125.25;
+  const submitted = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'bulk_price_update', tenantId,
+    summary: 'Bulk retail price update test',
+    payload: {
+      tenantId, scope: 'all', formula: 'fixed', amount: nextPrice, minimumMarginPct: 0,
+      items: [{
+        productId, variantId, expectedPriceMmk: oldPrice,
+        expectedCostMmk: variant.costMmk, priceMmk: nextPrice,
+      }],
+    },
+  });
+  assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+  assert.equal((await readDb()).products.find((item: any) => item.id === productId).variants.find((item: any) => item.id === variantId).priceMmk, oldPrice);
+
+  const approved = await api(
+    `/api/inventory-approvals/${submitted.body.request.id}/review`,
+    checkerToken, 'POST', { decision: 'approve', note: 'Approve bulk price batch' },
+  );
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  assert.equal(approved.body.request.status, 'approved');
+  const after = await readDb();
+  assert.equal(after.products.find((item: any) => item.id === productId).variants.find((item: any) => item.id === variantId).priceMmk, nextPrice);
+});
+
+test('bulk retail price request rejects a positive amount that rounds to zero MMK', async () => {
+  await resetDb();
+  const db = await readDb();
+  const product = db.products.find((item: any) => item.id === productId);
+  const variant = product.variants.find((item: any) => item.id === variantId);
+  if (variant.costMmk !== 0) {
+    variant.costMmk = 0;
+    await writeDb(db);
+  }
+  const response = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'bulk_price_update', tenantId,
+    payload: {
+      minimumMarginPct: 0,
+      items: [{
+        productId, variantId, expectedPriceMmk: variant.priceMmk,
+        expectedCostMmk: 0, priceMmk: 0.001,
+      }],
+    },
+  });
+  assert.equal(response.status, 400);
+  assert.match(response.body.error, /greater than zero after MMK rounding/);
+});
+
+test('bulk retail price request rejects malformed item records', async () => {
+  await resetDb();
+  const malformed = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'bulk_price_update', tenantId,
+    payload: { minimumMarginPct: 0, items: [null] },
+  });
+  assert.equal(malformed.status, 400);
+  assert.match(malformed.body.error, /must be an object/);
+});
+
+
+test('bulk retail price enforces true gross margin rather than markup on cost', async () => {
+  const db = await readDb();
+  const product = db.products.find((item: any) => item.id === productId);
+  const variant = product.variants.find((item: any) => item.id === variantId);
+  const cost = variant.costMmk;
+  const grossMarginPct = 20;
+  const requiredPrice = Math.round((cost / (1 - grossMarginPct / 100)) * 100 + Number.EPSILON) / 100;
+  const belowFloor = Math.max(0.01, requiredPrice - 0.01);
+
+  const rejected = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'bulk_price_update', tenantId, summary: 'Gross margin below-floor test',
+    payload: {
+      tenantId, minimumMarginPct: grossMarginPct,
+      items: [{ productId, variantId, expectedPriceMmk: variant.priceMmk,
+        expectedCostMmk: cost, priceMmk: belowFloor }],
+    },
+  });
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.body.error, /minimum margin/i);
+
+  const submitted = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'bulk_price_update', tenantId, summary: 'Gross margin exact-floor test',
+    payload: {
+      tenantId, minimumMarginPct: grossMarginPct,
+      items: [{ productId, variantId, expectedPriceMmk: variant.priceMmk,
+        expectedCostMmk: cost, priceMmk: requiredPrice }],
+    },
+  });
+  assert.equal(submitted.status, 201);
+  const approved = await api(
+    `/api/inventory-approvals/${submitted.body.request.id}/review`,
+    checkerToken, 'POST', { decision: 'approve', note: 'Approve true 20% gross margin floor' },
+  );
+  assert.equal(approved.status, 200);
+  const updated = (await readDb()).products.find((item: any) => item.id === productId)
+    .variants.find((item: any) => item.id === variantId);
+  assert.equal(updated.priceMmk, requiredPrice);
+});
+
+test('bulk retail price request rejects below-cost prices and stale snapshots', async () => {
+  await resetDb();
+  const db = await readDb();
+  const product = db.products.find((item: any) => item.id === productId);
+  const variant = product.variants.find((item: any) => item.id === variantId);
+  const belowCost = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'bulk_price_update', tenantId,
+    payload: {
+      tenantId, minimumMarginPct: 0,
+      items: [{
+        productId, variantId, expectedPriceMmk: variant.priceMmk,
+        expectedCostMmk: variant.costMmk, priceMmk: Math.max(0, variant.costMmk - 1),
+      }],
+    },
+  });
+  assert.equal(belowCost.status, 400);
+
+  const submitted = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'bulk_price_update', tenantId,
+    payload: {
+      tenantId, minimumMarginPct: 0,
+      items: [{
+        productId, variantId, expectedPriceMmk: variant.priceMmk,
+        expectedCostMmk: variant.costMmk, priceMmk: variant.priceMmk + 500,
+      }],
+    },
+  });
+  assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+  const changed = await readDb();
+  const changedVariant = changed.products.find((item: any) => item.id === productId).variants.find((item: any) => item.id === variantId);
+  changedVariant.priceMmk += 25;
+  await writeDb(changed);
+
+  const approval = await api(
+    `/api/inventory-approvals/${submitted.body.request.id}/review`,
+    checkerToken, 'POST', { decision: 'approve' },
+  );
+  assert.equal(approval.status, 409);
+  assert.match(approval.body.error, /changed after the bulk request was submitted/);
+  const unchanged = await readDb();
+  assert.equal(unchanged.products.find((item: any) => item.id === productId).variants.find((item: any) => item.id === variantId).priceMmk, changedVariant.priceMmk);
+});

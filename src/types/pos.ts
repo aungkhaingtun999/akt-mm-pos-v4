@@ -440,7 +440,8 @@ export type InventoryApprovalAction =
   | 'bulk_import'
   | 'stock_adjustment'
   | 'ledger_entry'
-  | 'pricing_rule_upsert';
+  | 'pricing_rule_upsert'
+  | 'bulk_price_update';
 
 export type InventoryApprovalStatus = 'pending' | 'approved' | 'rejected';
 

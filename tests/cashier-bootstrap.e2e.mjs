@@ -204,6 +204,93 @@ try {
     console.log(`E2E: ${account.role} tenant-wide orders and shifts verified`);
   }
   console.log('MANAGER AND OWNER BROWSER E2E PASS');
+  // End-to-end Maker -> independent Checker flow for bulk retail pricing.
+  const pricingProduct = db.products.find((product) =>
+    product.tenantId === tenantId && Array.isArray(product.variants) && product.variants.length > 0
+  );
+  assert.ok(pricingProduct, 'Expected a seeded product for the bulk pricing approval E2E.');
+  const pricingVariant = pricingProduct.variants[0];
+  const originalRetailPrice = pricingVariant.priceMmk;
+  const proposedRetailPrice = Math.max(originalRetailPrice, pricingVariant.costMmk) + 100000;
+
+  const makerContext = await browser.newContext();
+  const makerPage = await makerContext.newPage();
+  makerPage.setDefaultTimeout(12000);
+  await makerPage.goto(baseUrl, { waitUntil: 'commit' });
+  await makerPage.locator('input[type="email"]').waitFor({ timeout: 15000 });
+  await makerPage.locator('input[type="email"]').fill(manager.email);
+  await makerPage.locator('input[type="password"]').fill(password);
+  const makerBootstrapPromise = makerPage.waitForResponse((response) =>
+    response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
+  );
+  await makerPage.getByRole('button', { name: 'Continue' }).click();
+  const makerBootstrapResponse = await makerBootstrapPromise;
+  assert.equal(makerBootstrapResponse.status(), 200, 'Maker bootstrap should succeed.');
+  await makerPage.getByRole('button', { name: 'Catalog & Stock' }).click();
+  await makerPage.getByText('Bulk / Global Retail Pricing', { exact: true }).waitFor();
+
+  await makerPage.getByLabel('Apply to').selectOption('selected');
+  const productCheckbox = makerPage.locator('label').filter({ hasText: pricingProduct.title }).locator('input[type="checkbox"]').first();
+  await productCheckbox.check();
+  await makerPage.getByLabel('Pricing formula').selectOption('fixed');
+  await makerPage.getByLabel('New retail price (MMK)').fill(String(proposedRetailPrice));
+
+  const bulkRequestPromise = makerPage.waitForResponse((response) =>
+    response.url().endsWith('/api/inventory-approvals') && response.request().method() === 'POST'
+  );
+  await makerPage.getByRole('button', { name: 'Submit bulk price changes for Checker approval' }).click();
+  const bulkRequestResponse = await bulkRequestPromise;
+  assert.equal(bulkRequestResponse.status(), 201, 'Maker bulk price request should be accepted.');
+  const bulkRequestBody = await bulkRequestResponse.json();
+  const bulkRequest = bulkRequestBody.request;
+  assert.ok(bulkRequest?.id, 'Bulk pricing request should have an ID.');
+  assert.equal(bulkRequest.status, 'pending', 'Bulk pricing request must remain pending before Checker approval.');
+  assert.equal(bulkRequest.makerId, manager.id, 'Request must be attributed to the authenticated Maker.');
+  const pendingDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
+  const pendingProduct = pendingDb.products.find((product) => product.id === pricingProduct.id);
+  const pendingVariant = pendingProduct.variants.find((variant) => variant.id === pricingVariant.id);
+  assert.equal(pendingVariant.priceMmk, originalRetailPrice, 'POS retail price must not change before approval.');
+  console.log('E2E: Maker submitted bulk retail price change; original POS price remains active');
+
+  const checkerContext = await browser.newContext();
+  const checkerPage = await checkerContext.newPage();
+  checkerPage.setDefaultTimeout(12000);
+  await checkerPage.goto(baseUrl, { waitUntil: 'commit' });
+  await checkerPage.locator('input[type="email"]').waitFor({ timeout: 15000 });
+  await checkerPage.locator('input[type="email"]').fill(owner.email);
+  await checkerPage.locator('input[type="password"]').fill(password);
+  const checkerBootstrapPromise = checkerPage.waitForResponse((response) =>
+    response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
+  );
+  await checkerPage.getByRole('button', { name: 'Continue' }).click();
+  const checkerBootstrapResponse = await checkerBootstrapPromise;
+  assert.equal(checkerBootstrapResponse.status(), 200, 'Checker bootstrap should succeed.');
+  await checkerPage.getByRole('button', { name: 'Admin Control' }).click();
+  await checkerPage.getByRole('button', { name: /Approval Queue/ }).click();
+  const requestArticle = checkerPage.locator('article').filter({ hasText: bulkRequest.summary });
+  await requestArticle.waitFor({ state: 'visible' });
+  const reviewResponsePromise = checkerPage.waitForResponse((response) =>
+    response.url().endsWith(`/api/inventory-approvals/${bulkRequest.id}/review`) &&
+    response.request().method() === 'POST'
+  );
+  await requestArticle.getByRole('button', { name: 'Approve', exact: true }).click();
+  const reviewResponse = await reviewResponsePromise;
+  assert.equal(reviewResponse.status(), 200, 'Independent Checker approval should succeed.');
+  const reviewBody = await reviewResponse.json();
+  assert.equal(reviewBody.request.status, 'approved');
+  assert.equal(reviewBody.request.checkerId, owner.id, 'Approval must be attributed to the independent Checker.');
+  const approvedDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
+  const approvedProduct = approvedDb.products.find((product) => product.id === pricingProduct.id);
+  const approvedVariant = approvedProduct.variants.find((variant) => variant.id === pricingVariant.id);
+  assert.equal(approvedVariant.priceMmk, proposedRetailPrice, 'Approved bulk retail price must become active.');
+  assert.equal(
+    approvedDb.inventoryApprovalRequests.find((request) => request.id === bulkRequest.id).status,
+    'approved',
+  );
+  await makerContext.close();
+  await checkerContext.close();
+  console.log('BULK PRICING MAKER-CHECKER BROWSER E2E PASS');
+  console.log('Verified: Maker submission stays pending with unchanged POS price; separate Store Owner Checker approval activates the proposed retail price.');
 } catch (error) {
   console.error('CASHIER E2E DIAGNOSTICS:', serverOutput);
   throw error;

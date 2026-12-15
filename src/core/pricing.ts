@@ -178,3 +178,13 @@ export function calculateUnitPrice(input: PricingInput): PricingResult {
 export function roundMmk(value: MoneyInput): number {
   return fromMinorUnits(toMinorUnits(value, 'value'));
 }
+
+/** Minimum selling price required to achieve a true gross margin percentage. */
+export function minimumPriceForGrossMargin(costMmk: MoneyInput, grossMarginPct: number): number {
+  if (!Number.isFinite(grossMarginPct) || grossMarginPct < 0 || grossMarginPct >= 100) {
+    throw new Error('Gross margin must be at least 0 and less than 100 percent.');
+  }
+  const cost = Number(costMmk);
+  if (!Number.isFinite(cost) || cost < 0) throw new Error('Cost must be a finite non-negative amount.');
+  return roundMmk(cost / (1 - grossMarginPct / 100));
+}
