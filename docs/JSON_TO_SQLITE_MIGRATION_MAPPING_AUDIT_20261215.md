@@ -7,7 +7,8 @@ This is a source-to-schema mapping review for the proposed synthetic JSON-to-SQL
 Source reviewed on `feature/sqlite-core-schema-ddl-20261215`:
 - `src/types/pos.ts`
 - `server/seed.ts`
-- `server/sqlite/migrations/0001_core_foundation.sql` through `0004_locations_and_plan_catalog.sql`
+- `server/sqlite/migrations/0001_core_foundation.sql` through `0005_json_migration_compatibility.sql`
+- `server/sqlite/synthetic-core-importer.ts` and its synthetic-only tests
 - Existing SQLite schema contract tests.
 
 ## Collection mapping
@@ -38,12 +39,28 @@ Source reviewed on `feature/sqlite-core-schema-ddl-20261215`:
 | `refundIdempotencyRecords` | `refund_idempotency_receipts` | Private receipt response JSON; never publish as tenant bootstrap data. |
 | `platformConfig` | `local_platform_config` | Singleton local-only config; secrets/hashes must never enter cloud snapshots/outbox. |
 
-## Blocking schema gaps to resolve before writing the importer
+## Mapping decisions and current importer coverage
 
-1. **Order refunded-item snapshots are not represented by the normalized order tables.** `Order.refundedItems` is optional and contains item-level quantities, amounts, and restock flags. The current `orders` table has refund summary fields but no `refunded_items_json` or normalized refund-item table. A JSON-to-SQLite import would silently lose this information unless the schema is extended or an explicit lossless representation is approved.
-2. **Tenant plan/feature overrides are not represented.** `Tenant.customMaxProducts`, `Tenant.customMaxStaff`, `Tenant.featureFlags`, and bootstrap-only `Tenant.assignedPlan` do not have direct columns in `tenants`. Before import, define which are durable state and which are derived/bootstrap-only. Do not silently discard custom limits or feature flags.
-3. **Money conversion must be specified and tested.** Schema comments define minor units as MMK × 100. The importer must reject non-finite, unsafe, or unsupported monetary values and must not use implicit floating-point rounding. It must define an exact decimal-to-integer conversion policy and fail on values that cannot be represented exactly under that policy.
-4. **Seed data is not a complete production fixture.** `createInitialDatabase()` initializes representative tenants and collections, but optional collections and sensitive credentials may be absent. The harness must create synthetic records for optional branches rather than assume seed data covers every case.
+The initial blocking schema gaps have been addressed additively:
+1. `orders.refunded_items_json` preserves optional `Order.refundedItems` as a JSON array.
+2. `tenants.custom_max_products`, `custom_max_staff` and `feature_flags_json` preserve durable tenant overrides.
+3. Money conversion is implemented by `json-migration-values.ts` using decimal-string arithmetic and explicit half-up rounding to MMK minor units; percentages map to basis points and quantities to canonical decimal text.
+
+`Tenant.assignedPlan` is explicitly bootstrap-only/derived in `src/types/pos.ts` and is not persisted as tenant state. The global plan catalog is persisted separately through `planDefinitions` → `platform_plan_definitions`. This omission is intentional and must remain documented; do not silently treat it as a durable tenant override.
+
+The test-only synthetic importer now covers all `PosDatabase` collections and stores staff credentials/platform secrets only in local-only tables. It is not wired into `server.ts` and must not be run against customer JSON files.
+
+### Important JSON payload semantics
+
+Some source fields are intentionally retained as JSON snapshots rather than normalized relational columns:
+- `products[].modifiers`, `heldTickets[].items`, `inventoryApprovalRequests[].payload/beforeSnapshot`, and `refundIdempotencyRecords[].responseOrder`.
+- These JSON payloads preserve their original source representation, including nested MMK-denominated values. Those nested amounts are not yet rewritten into integer minor units. Any future query/reporting path must not mistake them for normalized `*_minor` columns; a later schema revision may normalize them if arithmetic/reporting over those snapshots becomes necessary.
+
+### Remaining audit blockers
+
+1. **Unknown-field detection is not yet implemented.** TypeScript interfaces do not reject extra keys in parsed JSON. Before any real migration, add a runtime shape validator that rejects unknown root, collection and nested-object keys, while allowing documented dynamic maps such as variant `options` and approval payloads. This prevents a newer JSON schema field from being silently discarded.
+2. **Tenant-scoped order references need enforcement.** Orders now declare deferred composite foreign keys to staff, shifts and restaurant tables so cyclic order/table relationships can be imported in one transaction. Contract tests must prove cross-tenant cashier, shift and table references fail and roll back the entire import.
+3. **Canonical round-trip verification is still incomplete.** Current tests cover row counts, selected values, rollback and duplicate re-import. A complete per-collection canonical export/compare and source-byte preservation gate is still required before migration approval.
 
 ## Required harness behavior
 
@@ -51,13 +68,14 @@ Source reviewed on `feature/sqlite-core-schema-ddl-20261215`:
 - Never import the production `.data/kala-pos-db.json` or any customer database.
 - Validate the complete source object before beginning writes.
 - Use one SQLite transaction for the full import; injected failure must roll back every inserted row.
-- Preserve tenant boundaries and reject missing/cross-tenant foreign-key references.
+- Preserve tenant boundaries and reject missing/cross-tenant foreign-key references, including order cashier/shift/table links (deferred composite FKs).
 - Verify row counts and canonicalized round-trip content, with explicit allowlists for derived/defaulted fields.
 - Verify re-running is rejected or safely idempotent without duplicate rows.
 - Verify local-only staff credentials and platform secrets are absent from all cloud/export payloads.
 - Verify the source fixture is byte-for-byte unchanged.
 - Test malformed JSON, invalid enum values, fractional/unsafe money, invalid quantities, duplicate IDs, missing references, and rollback.
 - Report every intentionally non-persisted/derived field; no silent field dropping.
+- Add runtime unknown-key rejection before considering any customer-data migration.
 
 ## Decision gate
 
