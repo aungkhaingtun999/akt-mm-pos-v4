@@ -567,7 +567,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                             {li.variantTitle} · {formatMmk(li.unitPriceMmk)} each (Max {maxRem} of {li.quantity})
                           </div>
                           <div className="mt-0.5 text-[10px] text-slate-400">
-                            Sale line {li.id.slice(0, 8)}
+                            {li.id ? `Sale line ${li.id.slice(0, 8)}` : `Legacy sale line ${index + 1} (ID unavailable)`}
                             {li.modifiers?.length ? ` · ${li.modifiers.map((modifier) => `${modifier.groupName}: ${modifier.optionLabel}`).join(', ')}` : ''}
                           </div>
                           {ambiguousLegacy && (
