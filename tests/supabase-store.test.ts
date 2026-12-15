@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SupabaseStateStore } from '../server/supabase-store.ts';
+import { isPosDatabaseState, SupabaseStateStore } from '../server/supabase-store.ts';
 import type { PosDatabase } from '../src/types/pos.ts';
 
 function makeState(): PosDatabase {
@@ -123,4 +123,29 @@ test('invalid app names and non-HTTPS production URLs are rejected', async () =>
   const store = new SupabaseStateStore({ url: 'https://project.supabase.co', apiKey: 'sb_secret_test_secret_key', fetcher: async () => jsonResponse({ revision: 1 }) });
   await assert.rejects(store.save(makeState(), 'bad<name'), /invalid application name/u);
   assert.throws(() => new SupabaseStateStore({ url: 'http://project.supabase.co', apiKey: 'sb_secret_test_secret_key' }), /HTTPS/u);
+});
+
+
+test('legacy state accepts omitted optional collections but rejects malformed optional collections', () => {
+  const legacy = makeState();
+  assert.equal(isPosDatabaseState(legacy), true);
+  assert.equal(isPosDatabaseState({ ...legacy, pricingRules: 'not-an-array' }), false);
+});
+
+test('save normalizes all optional state collections for the cloud round-trip contract', async () => {
+  let saved: Record<string, unknown> | null = null;
+  const store = new SupabaseStateStore({
+    url: 'https://project.supabase.co',
+    apiKey: 'sb_secret_test_secret_key',
+    fetcher: async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      saved = body.p_state as Record<string, unknown>;
+      return jsonResponse({ revision: 1 });
+    },
+  });
+  await store.save(makeState(), 'Akt_MM');
+  assert.ok(saved);
+  for (const collection of ['locations', 'planDefinitions', 'pricingRules', 'refundIdempotencyRecords']) {
+    assert.deepEqual(saved[collection], [], `Expected ${collection} to be normalized to an empty array`);
+  }
 });
