@@ -135,7 +135,13 @@ CREATE TABLE IF NOT EXISTS orders (
   UNIQUE (tenant_id, checkout_request_id),
   FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON UPDATE RESTRICT ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, customer_id) REFERENCES customers(tenant_id, id)
-    ON UPDATE RESTRICT ON DELETE RESTRICT
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, cashier_id) REFERENCES staff_members(tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, shift_id) REFERENCES shift_sessions(tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED,
+  FOREIGN KEY (tenant_id, table_id) REFERENCES restaurant_tables(tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS orders_tenant_created_idx ON orders(tenant_id, created_at);
