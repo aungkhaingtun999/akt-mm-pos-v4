@@ -431,5 +431,5 @@ test('checkout enforces the minimum price floor after order-level discounts', as
   assert.equal(accepted.status, 201);
   assert.equal(accepted.body.order.subtotalMmk, 2900);
   assert.equal(accepted.body.order.discountMmk, 300);
-  assert.equal(accepted.body.order.totalMmk, 2600);
+  assert.equal(accepted.body.order.totalMmk, 2730); // 2,600 MMK net + 5% tenant tax
 });
