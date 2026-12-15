@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Barcode,
@@ -98,6 +98,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [barcodeInput, setBarcodeInput] = useState('');
+  const barcodeInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
@@ -225,19 +226,39 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
   const handleBarcodeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const code = barcodeInput.trim().toLowerCase();
+    // Keep this as text: leading zeroes are significant in retail barcodes.
+    const rawCode = barcodeInput.replace(/[\\u0000-\\u001F\\u007F]/g, '').trim();
+    const code = rawCode.toLocaleLowerCase();
     if (!code) return;
-    for (const product of products) {
-      const matched = product.variants.find(
-        (v) => v.barcode.toLowerCase() === code || v.sku.toLowerCase() === code
-      );
-      if (matched) {
-        addVariantToCart(product, matched);
-        setBarcodeInput('');
-        return;
-      }
+
+    const matches = products.flatMap((product) =>
+      product.variants
+        .filter((variant) =>
+          variant.barcode.trim().toLocaleLowerCase() === code ||
+          variant.sku.trim().toLocaleLowerCase() === code
+        )
+        .map((variant) => ({ product, variant }))
+    );
+
+    if (matches.length > 1) {
+      setFeedback({
+        type: 'error',
+        message: `Barcode/SKU "${rawCode}" is assigned to more than one product. Ask the Store Owner to correct duplicate codes before scanning.`,
+      });
+      barcodeInputRef.current?.focus();
+      return;
     }
-    setFeedback({ type: 'error', message: `No SKU or barcode matched "${barcodeInput.trim()}".` });
+
+    if (matches.length === 1) {
+      const { product, variant } = matches[0];
+      addVariantToCart(product, variant);
+      setBarcodeInput('');
+      barcodeInputRef.current?.focus();
+      return;
+    }
+
+    setFeedback({ type: 'error', message: `No SKU or barcode matched "${rawCode}". Check the product barcode and try again.` });
+    barcodeInputRef.current?.focus();
   };
 
   const updateCartQty = (cartKey: string, delta: number) => {
@@ -463,10 +484,16 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
               <div className="relative flex-1">
                 <Barcode className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
+                  ref={barcodeInputRef}
                   type="text"
+                  inputMode="text"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  aria-label="Barcode or SKU scanner input"
                   value={barcodeInput}
                   onChange={(e) => setBarcodeInput(e.target.value)}
-                  placeholder={copy.barcodePlaceholder}
+                  placeholder="Scan or type barcode / SKU, then press Enter"
                   className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
                 />
               </div>
