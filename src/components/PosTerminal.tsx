@@ -333,7 +333,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     const prod = products.find((p) => p.id === item.productId);
     return prod?.taxExempt ? sum + item.unitPriceMmk * item.quantity : sum;
   }, 0), [pricedCart, products]);
-  const discountMmk = Math.min(subtotalMmk, Math.max(0, Number(discountInput) || 0));
+  const discountMmk = Math.min(subtotalMmk, Math.max(0, Math.round(Number(discountInput) || 0)));
   const maximumDiscountMinorUnits = useMemo(() => pricedCart.reduce((sum, item) => {
     const minimumPrice = 'minimumSellingPriceMmk' in item ? item.minimumSellingPriceMmk ?? 0 : 0;
     return sum + Math.max(0, Math.round((item.unitPriceMmk - minimumPrice) * 100)) * item.quantity;
