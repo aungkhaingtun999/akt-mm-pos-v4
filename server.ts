@@ -2336,6 +2336,33 @@ export async function startServer() {
         ...(payload.effectiveTo !== undefined ? { effectiveTo: String(payload.effectiveTo) } : {}),
       });
       if (draftError) { res.status(400).json({ error: draftError }); return; }
+
+      // Selector-based rules must be unique per tenant/product/variant. A new ruleId
+      // must not bypass the existing customer-special or wholesale-tier identity.
+      if (payload.kind === 'customer_special' || payload.kind === 'wholesale') {
+        const sameSelector = (candidate: Record<string, any>) =>
+          candidate.tenantId === tenant.id &&
+          candidate.productId === product!.id &&
+          candidate.variantId === variant.id &&
+          candidate.kind === payload.kind &&
+          (payload.kind === 'customer_special'
+            ? String(candidate.customerId || '') === String(payload.customerId || '')
+            : Number(candidate.minQuantity) === Number(payload.minQuantity));
+        const approvedConflict = (db.pricingRules || []).some((rule) =>
+          rule.id !== ruleId && sameSelector(rule as unknown as Record<string, any>)
+        );
+        const pendingConflict = (db.inventoryApprovalRequests || []).some((item) =>
+          item.action === 'pricing_rule_upsert' && item.status === 'pending' &&
+          String(item.payload?.ruleId || '') !== ruleId &&
+          sameSelector({ ...item.payload, tenantId: item.tenantId } as Record<string, any>)
+        );
+        if (approvedConflict || pendingConflict) {
+          res.status(409).json({ error: payload.kind === 'customer_special'
+            ? 'A customer-special rule already exists or is pending for this customer and variant. Submit a new version of that rule instead.'
+            : 'A wholesale tier already exists or is pending for this minimum quantity and variant. Submit a new version of that rule instead.' });
+          return;
+        }
+      }
       request.beforeSnapshot = existingRule ? cloneForApproval(existingRule) as unknown as Record<string, unknown> : undefined;
     }
     if (body.action === 'bulk_import') {
