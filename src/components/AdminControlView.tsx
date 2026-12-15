@@ -435,12 +435,14 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-1.5">
                         {PERMISSION_LABELS.map((perm) => {
-                          const enabled = displayedPermissions[perm.key];
+                          const enabled = perm.key === 'closeShift' ? true : displayedPermissions[perm.key];
+                          const permissionLocked = perm.key === 'closeShift';
                           return (
                             <button
                               key={perm.key}
                               type="button"
-                              disabled={!canManageStaff}
+                              disabled={!canManageStaff || permissionLocked}
+                              title={permissionLocked ? 'All store staff can open and close only their own shift.' : undefined}
                               onClick={() => stageStaffChange(member, {
                                 permissions: { [perm.key]: !enabled },
                               })}
