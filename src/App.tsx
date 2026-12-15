@@ -1440,6 +1440,7 @@ export default function App() {
                 tenant={activeTenant}
                 currentCashierId={operatorId}
                 currentCashierName={operatorName}
+                currentCashierRole={operatorRole}
                 orders={tenantOrders}
                 products={tenantProducts}
                 customers={tenantCustomers}
