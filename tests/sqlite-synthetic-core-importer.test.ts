@@ -562,3 +562,66 @@ test('synthetic importer canonical relational projections match staff, shifts, t
     db.close();
   }
 });
+
+test('synthetic importer canonical relational projections match approvals, pricing, expenses and held tickets', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    importSyntheticCoreFixture(db, source);
+
+    const approval = source.inventoryApprovalRequests[0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT id,tenant_id,action,status,maker_id,maker_name,maker_role,summary,
+        subject_key,payload_json,before_snapshot_json,created_at,checker_id,checker_name,
+        reviewed_at,review_note,applied_at
+        FROM inventory_approval_requests WHERE id=?`).get(approval.id) as Record<string, unknown>) },
+      {
+        id: approval.id, tenant_id: approval.tenantId, action: approval.action, status: approval.status,
+        maker_id: approval.makerId, maker_name: approval.makerName, maker_role: approval.makerRole,
+        summary: approval.summary, subject_key: 'p-A', payload_json: JSON.stringify(approval.payload),
+        before_snapshot_json: null, created_at: approval.createdAt, checker_id: null,
+        checker_name: null, reviewed_at: null, review_note: null, applied_at: null,
+      },
+    );
+
+    const pricing = source.pricingRules![0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT id,tenant_id,product_id,variant_id,kind,version,unit_price_minor,
+        minimum_selling_price_minor,customer_id,min_quantity,status,effective_from,effective_to,
+        created_at,updated_at FROM pricing_rules WHERE id=?`).get(pricing.id) as Record<string, unknown>) },
+      {
+        id: pricing.id, tenant_id: pricing.tenantId, product_id: pricing.productId,
+        variant_id: pricing.variantId, kind: pricing.kind, version: pricing.version,
+        unit_price_minor: 300000, minimum_selling_price_minor: null, customer_id: null,
+        min_quantity: null, status: pricing.status, effective_from: null, effective_to: null,
+        created_at: pricing.createdAt, updated_at: pricing.updatedAt,
+      },
+    );
+
+    const expense = source.expenses[0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT id,tenant_id,category,title,amount_minor,paid_from_cash_drawer,
+        recorded_by,created_at FROM expenses WHERE id=?`).get(expense.id) as Record<string, unknown>) },
+      {
+        id: expense.id, tenant_id: expense.tenantId, category: expense.category,
+        title: expense.title, amount_minor: 25000, paid_from_cash_drawer: 0,
+        recorded_by: expense.recordedBy, created_at: expense.createdAt,
+      },
+    );
+
+    const held = source.heldTickets[0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT id,tenant_id,label,customer_name,customer_phone,table_id,
+        service_type,discount_minor,items_json,created_at FROM held_tickets WHERE id=?`).get(held.id) as Record<string, unknown>) },
+      {
+        id: held.id, tenant_id: held.tenantId, label: held.label,
+        customer_name: held.customerName, customer_phone: null, table_id: held.tableId,
+        service_type: held.serviceType, discount_minor: 0,
+        items_json: JSON.stringify(held.items), created_at: held.createdAt,
+      },
+    );
+    assert.deepEqual(JSON.parse((db.prepare('SELECT items_json FROM held_tickets WHERE id=?').get(held.id) as { items_json: string }).items_json), held.items);
+  } finally {
+    db.close();
+  }
+});
