@@ -3205,6 +3205,10 @@ export async function startServer() {
       }
       const unitPriceMmk = pricing.unitPriceMmk + modExtra;
       const minimumUnitPriceMmk = pricing.minimumSellingPriceMmk ?? 0;
+      if (unitPriceMmk < minimumUnitPriceMmk) {
+        res.status(400).json({ error: 'Selected price including modifiers is below the minimum selling price.' });
+        return;
+      }
       maximumDiscountMinorUnits += Math.max(0, Math.round((unitPriceMmk - minimumUnitPriceMmk) * 100)) * qty;
       const lineTotal = unitPriceMmk * qty;
       subtotalMmk += lineTotal;
