@@ -3228,7 +3228,7 @@ export async function startServer() {
         typeof modifier.groupName !== 'string' || typeof modifier.optionLabel !== 'string' ||
         typeof modifier.extraMmk !== 'number' || !Number.isFinite(modifier.extraMmk)
       )) {
-        res.status(400).json({ error: 'Modifier selections must contain valid group, option, and finite price fields.' });
+        res.status(400).json({ error: 'Modifier price adjustments must be finite, and modifier selections must contain valid group and option fields.' });
         return;
       }
       const configuredGroups = product.modifiers || [];
