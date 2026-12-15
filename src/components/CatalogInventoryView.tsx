@@ -1607,6 +1607,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
                   type="button"
                   disabled={saving}
                   onClick={async () => {
+                    if (!window.confirm(`Submit ${editingProduct.title} for deletion? A Checker must approve this request before product data changes.`)) return;
                     setSaving(true);
                     try {
                       setApprovalNotice(null);
