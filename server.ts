@@ -10,6 +10,7 @@ import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
 import { resolveCheckoutReplay } from './server/checkout-idempotency.ts';
+import { resolveRefundUnitCostMmk } from './server/refund-cost.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import {
   checkLoginLockout,
@@ -3469,7 +3470,10 @@ export async function startServer() {
             type: 'return_restock',
             qtyDelta: item.quantity,
             balanceAfter: variant.inventoryQty,
-            unitCostMmk: typeof item === 'undefined' ? variant.costMmk : (order.items.find((line) => line.productId === item.productId && line.variantId === item.variantId)?.unitCostMmk ?? variant.costMmk),
+            unitCostMmk: resolveRefundUnitCostMmk(
+              order.items.find((line) => line.productId === item.productId && line.variantId === item.variantId)?.unitCostMmk,
+              variant.costMmk,
+            ),
             unitPriceMmk: variant.priceMmk,
             referenceId: order.displayId,
             note: `${action === 'exchange' ? 'Exchange' : 'Refund'} restock: ${reason}`,
