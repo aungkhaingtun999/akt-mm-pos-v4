@@ -37,3 +37,20 @@ test('JSON column encoding rejects undefined and circular values', () => {
   circular.self = circular;
   assert.throws(() => jsonColumn(circular), /not JSON serializable/u);
 });
+
+test('MMK half-up rounding boundaries and maximum safe minor-unit value are exact', () => {
+  assert.equal(mmkToMinorUnits('0.0049'), 0);
+  assert.equal(mmkToMinorUnits('0.0050'), 1);
+  assert.equal(mmkToMinorUnits('0.0051'), 1);
+  assert.equal(mmkToMinorUnits('1.0049'), 100);
+  assert.equal(mmkToMinorUnits('1.0050'), 101);
+  assert.equal(mmkToMinorUnits('1.0051'), 101);
+  assert.equal(mmkToMinorUnits('-0.0050'), -1);
+  assert.equal(mmkToMinorUnits('90071992547409.91'), Number.MAX_SAFE_INTEGER);
+  assert.throws(() => mmkToMinorUnits('90071992547409.92'), /safe integer range/u);
+});
+
+test('quantity canonicalization preserves large decimal strings without numeric coercion', () => {
+  assert.equal(quantityToText('12345678901234567890.0001000'), '12345678901234567890.0001');
+  assert.equal(quantityToText('0.00000000000000000001'), '0.00000000000000000001');
+});
