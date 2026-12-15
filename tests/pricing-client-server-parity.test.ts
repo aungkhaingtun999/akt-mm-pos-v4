@@ -68,6 +68,7 @@ test('client preview and server checkout produce identical price snapshots for t
   assert.deepEqual(clientPreview, serverCheckout);
   assert.deepEqual(clientPreview, {
     unitPriceMmk: 7900,
+    minimumSellingPriceMmk: 7800,
     source: 'customer_special',
     appliedRuleId: 'parity-customer',
     appliedRuleVersion: 1,
