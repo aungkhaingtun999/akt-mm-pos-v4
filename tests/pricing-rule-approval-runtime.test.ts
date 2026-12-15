@@ -577,7 +577,7 @@ test('new rule IDs cannot duplicate an approved customer special or pending whol
     summary: 'First wholesale tier request',
     payload: {
       ruleId: 'runtime-pending-tier', version: 1, kind: 'wholesale',
-      productId, variantId, minQuantity: 6, unitPriceMmk: 2400,
+      productId, variantId, minQuantity: 77, unitPriceMmk: 2400,
       effectiveFrom: '2026-12-15T00:00:00.000Z',
     },
   });
@@ -588,7 +588,7 @@ test('new rule IDs cannot duplicate an approved customer special or pending whol
     summary: 'Duplicate wholesale tier request',
     payload: {
       ruleId: 'runtime-duplicate-tier-id', version: 1, kind: 'wholesale',
-      productId, variantId, minQuantity: 6, unitPriceMmk: 2300,
+      productId, variantId, minQuantity: 77, unitPriceMmk: 2300,
       effectiveFrom: '2026-12-15T00:00:00.000Z',
     },
   });
