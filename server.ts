@@ -793,6 +793,43 @@ function applyInventoryApproval(
       ledger(product, variant, payload.type, delta, String(payload.referenceId || 'MC-APPROVED-LEDGER'), String(payload.note || `Approved ${payload.type}`), Number.isFinite(Number(payload.unitCostMmk)) ? Math.max(0, Math.round(Number(payload.unitCostMmk))) : variant.costMmk);
       break;
     }
+    case 'pricing_rule_upsert': {
+      const ruleId = String(payload.ruleId || '').trim();
+      const version = Number(payload.version);
+      const kind = payload.kind;
+      const existingIndex = (db.pricingRules || []).findIndex((rule) => rule.id === ruleId && rule.tenantId === tenant.id);
+      const existing = existingIndex >= 0 ? db.pricingRules![existingIndex] : undefined;
+      if (!ruleId || !Number.isSafeInteger(version) || version < 1) throw new Error('A stable ruleId and positive integer version are required.');
+      if (existing ? version !== existing.version + 1 : version !== 1) throw new Error('Pricing rule version is stale or does not start at version 1.');
+      if (existing && (!approval.beforeSnapshot || hasApprovalSnapshotConflict(existing, approval.beforeSnapshot))) throw new Error('Pricing rule changed after submission. Refresh and submit a new version.');
+      if (!existing && approval.beforeSnapshot) throw new Error('Pricing rule snapshot is invalid.');
+      if (!['customer_special', 'promotion', 'wholesale', 'minimum'].includes(kind)) throw new Error('Unsupported pricing rule kind.');
+      const variant = productById(payload.productId).variants.find((item) => item.id === payload.variantId);
+      if (!variant) throw new Error('Pricing rule variant does not exist in this product.');
+      const from = payload.effectiveFrom ? Date.parse(String(payload.effectiveFrom)) : Number.NaN;
+      const to = payload.effectiveTo ? Date.parse(String(payload.effectiveTo)) : undefined;
+      if (!Number.isFinite(from) || (to !== undefined && (!Number.isFinite(to) || to < from))) throw new Error('Pricing rule effective dates are invalid.');
+      const price = Number(payload.unitPriceMmk);
+      const minimum = Number(payload.minimumSellingPriceMmk);
+      if (kind === 'minimum' ? (!Number.isFinite(minimum) || minimum < 0) : (!Number.isFinite(price) || price <= 0)) throw new Error('Pricing rule price must be a valid non-negative amount.');
+      if (kind === 'wholesale' && (!Number.isSafeInteger(Number(payload.minQuantity)) || Number(payload.minQuantity) < 1)) throw new Error('Wholesale minimum quantity must be a positive integer.');
+      if (kind === 'customer_special' && !String(payload.customerId || '').trim()) throw new Error('Customer special price requires a customerId.');
+      const now = new Date().toISOString();
+      const next: PricingRule = {
+        id: ruleId, tenantId: tenant.id, productId: product.id, variantId: variant.id,
+        kind, version, status: 'approved',
+        ...(kind === 'minimum' ? { minimumSellingPriceMmk: minimum } : { unitPriceMmk: price }),
+        ...(payload.customerId ? { customerId: String(payload.customerId).trim() } : {}),
+        ...(kind === 'wholesale' ? { minQuantity: Number(payload.minQuantity) } : {}),
+        effectiveFrom: new Date(from).toISOString(),
+        ...(to !== undefined ? { effectiveTo: new Date(to).toISOString() } : {}),
+        createdAt: existing?.createdAt || now, updatedAt: now,
+      };
+      if (!Array.isArray(db.pricingRules)) db.pricingRules = [];
+      if (existingIndex >= 0) db.pricingRules[existingIndex] = next;
+      else db.pricingRules.push(next);
+      break;
+    }
     case 'bulk_import': {
       const rows = payload.rows;
       if (!Array.isArray(rows) || rows.length === 0 || rows.length > 2000) throw new Error('CSV import must contain 1 to 2,000 rows.');
@@ -2226,7 +2263,7 @@ export async function startServer() {
       return;
     }
     const body = req.body as { action?: InventoryApprovalRequest['action']; tenantId?: string; productId?: string; summary?: string; payload?: Record<string, unknown> };
-    const actions: InventoryApprovalRequest['action'][] = ['product_create', 'product_update', 'product_delete', 'bulk_import', 'stock_adjustment', 'ledger_entry'];
+    const actions: InventoryApprovalRequest['action'][] = ['product_create', 'product_update', 'product_delete', 'bulk_import', 'stock_adjustment', 'ledger_entry', 'pricing_rule_upsert'];
     if (!body.action || !actions.includes(body.action) || !body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) {
       res.status(400).json({ error: 'A supported action and object payload are required.' });
       return;
@@ -2241,7 +2278,7 @@ export async function startServer() {
     if (db.platformConfig?.maintenanceReadOnly) { res.status(403).json({ error: 'Platform is currently in global read-only maintenance mode.' }); return; }
     if (tenant.status === 'suspended') { res.status(403).json({ error: 'Store subscription is suspended.' }); return; }
     if (productId && (!product || product.tenantId !== tenant.id)) { res.status(404).json({ error: 'Product not found in this tenant.' }); return; }
-    if (body.action === 'product_update' || body.action === 'product_delete' || body.action === 'stock_adjustment' || body.action === 'ledger_entry') {
+    if (body.action === 'product_update' || body.action === 'product_delete' || body.action === 'stock_adjustment' || body.action === 'ledger_entry' || body.action === 'pricing_rule_upsert') {
       if (!product) { res.status(400).json({ error: 'This action requires an existing productId.' }); return; }
     }
     const serialized = JSON.stringify(payload);
@@ -2254,6 +2291,16 @@ export async function startServer() {
       beforeSnapshot: product && ['product_update', 'product_delete'].includes(body.action) ? cloneForApproval(product) as unknown as Record<string, unknown> : undefined,
       createdAt: new Date().toISOString(),
     };
+    if (body.action === 'pricing_rule_upsert') {
+      const ruleId = String(payload.ruleId || '').trim();
+      const version = Number(payload.version);
+      if (!ruleId || !Number.isSafeInteger(version) || version < 1) { res.status(400).json({ error: 'A stable ruleId and positive integer version are required.' }); return; }
+      const existingRule = (db.pricingRules || []).find((rule) => rule.id === ruleId && rule.tenantId === tenant.id);
+      if (existingRule ? version !== existingRule.version + 1 : version !== 1) { res.status(409).json({ error: 'Pricing rule version is stale or does not start at version 1.' }); return; }
+      const variant = product?.variants.find((item) => item.id === payload.variantId);
+      if (!variant) { res.status(400).json({ error: 'Pricing rule requires a valid variantId belonging to productId.' }); return; }
+      request.beforeSnapshot = existingRule ? cloneForApproval(existingRule) as unknown as Record<string, unknown> : undefined;
+    }
     if (body.action === 'bulk_import') {
       const rows = (payload.rows as Array<Record<string, unknown>> | undefined) || [];
       if (!rows.length || rows.length > 2000) { res.status(400).json({ error: 'CSV import must contain 1 to 2,000 rows.' }); return; }
