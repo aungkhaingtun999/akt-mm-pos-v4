@@ -24,7 +24,7 @@ interface OrdersKitchenViewProps {
       settlement: RefundSettlementMethod;
       restockItems: boolean;
       idempotencyKey: string;
-      items: Array<{ productId: string; variantId: string; quantity: number }>;
+      items: Array<{ orderLineId?: string; productId: string; variantId: string; quantity: number }>;
     }
   ) => Promise<void>;
   onPrintOrder: (order: Order) => void;
@@ -67,17 +67,34 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
   const [refundIdempotencyKey, setRefundIdempotencyKey] = useState<string | null>(null);
   const [refundLocked, setRefundLocked] = useState(false);
 
+  const lineKey = (line: Order['items'][number], index: number) =>
+    line.id || `${line.productId}::${line.variantId}::legacy-${index}`;
+
   const openRefundModal = (order: Order) => {
-    const prevMap = new Map<string, number>();
-    for (const r of order.refundedItems || []) {
-      const k = `${r.productId}::${r.variantId}`;
-      prevMap.set(k, (prevMap.get(k) || 0) + r.quantity);
+    const lineCount = new Map<string, number>();
+    for (const line of order.items) {
+      const pair = `${line.productId}::${line.variantId}`;
+      lineCount.set(pair, (lineCount.get(pair) || 0) + 1);
+    }
+    const refundedByLine = new Map<string, number>();
+    const legacyRefundedByPair = new Map<string, number>();
+    for (const refunded of order.refundedItems || []) {
+      const pair = `${refunded.productId}::${refunded.variantId}`;
+      if (refunded.orderLineId) {
+        refundedByLine.set(refunded.orderLineId, (refundedByLine.get(refunded.orderLineId) || 0) + refunded.quantity);
+      } else {
+        legacyRefundedByPair.set(pair, (legacyRefundedByPair.get(pair) || 0) + refunded.quantity);
+      }
     }
     const initQty: Record<string, number> = {};
-    for (const li of order.items) {
-      const k = `${li.productId}::${li.variantId}`;
-      initQty[k] = Math.max(0, li.quantity - (prevMap.get(k) || 0));
-    }
+    order.items.forEach((line, index) => {
+      const pair = `${line.productId}::${line.variantId}`;
+      const ambiguousLegacyRefund = (lineCount.get(pair) || 0) > 1 && (legacyRefundedByPair.get(pair) || 0) > 0;
+      const legacyQty = lineCount.get(pair) === 1 ? (legacyRefundedByPair.get(pair) || 0) : 0;
+      initQty[lineKey(line, index)] = ambiguousLegacyRefund
+        ? 0
+        : Math.max(0, line.quantity - (refundedByLine.get(line.id) || 0) - legacyQty);
+    });
     setReturnQtyMap(initQty);
     setRefundAction(tenant.businessMode === 'fashion' ? 'exchange' : 'refund');
     setRefundSettlement(order.paymentMethod === 'credit' ? 'credit_offset' : 'cash');
@@ -89,23 +106,32 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
 
   const refundPreview = useMemo(() => {
     if (!refundTarget) return { totalCount: 0, amountMmk: 0 };
-    const prevMap = new Map<string, number>();
-    for (const r of refundTarget.refundedItems || []) {
-      const k = `${r.productId}::${r.variantId}`;
-      prevMap.set(k, (prevMap.get(k) || 0) + r.quantity);
+    const lineCount = new Map<string, number>();
+    for (const line of refundTarget.items) {
+      const pair = `${line.productId}::${line.variantId}`;
+      lineCount.set(pair, (lineCount.get(pair) || 0) + 1);
+    }
+    const refundedByLine = new Map<string, number>();
+    const legacyRefundedByPair = new Map<string, number>();
+    for (const refunded of refundTarget.refundedItems || []) {
+      const pair = `${refunded.productId}::${refunded.variantId}`;
+      if (refunded.orderLineId) refundedByLine.set(refunded.orderLineId, (refundedByLine.get(refunded.orderLineId) || 0) + refunded.quantity);
+      else legacyRefundedByPair.set(pair, (legacyRefundedByPair.get(pair) || 0) + refunded.quantity);
     }
     let grossReturning = 0;
     let totalCount = 0;
     let allRemainingSelected = true;
 
-    for (const li of refundTarget.items) {
-      const k = `${li.productId}::${li.variantId}`;
-      const rem = Math.max(0, li.quantity - (prevMap.get(k) || 0));
-      const picked = Math.min(rem, Math.max(0, returnQtyMap[k] || 0));
+    refundTarget.items.forEach((li, index) => {
+      const pair = `${li.productId}::${li.variantId}`;
+      const ambiguousLegacyRefund = (lineCount.get(pair) || 0) > 1 && (legacyRefundedByPair.get(pair) || 0) > 0;
+      const legacyQty = lineCount.get(pair) === 1 ? (legacyRefundedByPair.get(pair) || 0) : 0;
+      const rem = ambiguousLegacyRefund ? 0 : Math.max(0, li.quantity - (refundedByLine.get(li.id) || 0) - legacyQty);
+      const picked = Math.min(rem, Math.max(0, returnQtyMap[lineKey(li, index)] || 0));
       if (picked < rem) allRemainingSelected = false;
       totalCount += picked;
       grossReturning += picked * li.unitPriceMmk;
-    }
+    });
 
     const maxRemAmt = Math.max(0, refundTarget.totalMmk - (refundTarget.refundedAmountMmk || 0));
     const amountMmk =
@@ -519,12 +545,19 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
               <div>
                 <div className="mb-1.5 font-semibold text-slate-900">Select Items &amp; Return Quantities</div>
                 <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
-                  {refundTarget.items.map((li) => {
-                    const key = `${li.productId}::${li.variantId}`;
-                    const prevReturned = (refundTarget.refundedItems || [])
-                      .filter((r) => r.productId === li.productId && r.variantId === li.variantId)
-                      .reduce((s, r) => s + r.quantity, 0);
-                    const maxRem = Math.max(0, li.quantity - prevReturned);
+                  {refundTarget.items.map((li, index) => {
+                    const key = lineKey(li, index);
+                    const sameVariantCount = refundTarget.items.filter((line) =>
+                      line.productId === li.productId && line.variantId === li.variantId
+                    ).length;
+                    const legacyRefunded = (refundTarget.refundedItems || [])
+                      .filter((r) => !r.orderLineId && r.productId === li.productId && r.variantId === li.variantId)
+                      .reduce((sum, r) => sum + r.quantity, 0);
+                    const lineRefunded = (refundTarget.refundedItems || [])
+                      .filter((r) => r.orderLineId === li.id)
+                      .reduce((sum, r) => sum + r.quantity, 0);
+                    const ambiguousLegacy = sameVariantCount > 1 && legacyRefunded > 0;
+                    const maxRem = ambiguousLegacy ? 0 : Math.max(0, li.quantity - lineRefunded - (sameVariantCount === 1 ? legacyRefunded : 0));
                     const picked = returnQtyMap[key] || 0;
                     return (
                       <div key={li.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
@@ -532,6 +565,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                           <div className="font-medium text-slate-900 truncate">{li.title}</div>
                           <div className="text-[11px] text-slate-500">
                             {li.variantTitle} · {formatMmk(li.unitPriceMmk)} each (Max {maxRem} of {li.quantity})
+                            {ambiguousLegacy && <span className="block text-amber-700">Legacy refund needs manual line reconciliation.</span>}
                           </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -669,12 +703,14 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                     setRefundLocked(true);
                     setRefundErr(null);
                     try {
-                      const items = Object.entries(returnQtyMap)
-                        .filter(([, qty]) => qty > 0)
-                        .map(([k, quantity]) => {
-                          const [productId, variantId] = k.split('::');
-                          return { productId, variantId, quantity };
-                        });
+                      const items = refundTarget.items
+                        .map((line, index) => ({
+                          orderLineId: line.id,
+                          productId: line.productId,
+                          variantId: line.variantId,
+                          quantity: returnQtyMap[lineKey(line, index)] || 0,
+                        }))
+                        .filter((item) => item.quantity > 0);
                       const idempotencyKey = refundIdempotencyKey || crypto.randomUUID();
                       setRefundIdempotencyKey(idempotencyKey);
                       await onRefundOrder(refundTarget.id, {
