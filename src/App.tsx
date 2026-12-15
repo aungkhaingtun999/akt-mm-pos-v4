@@ -548,6 +548,10 @@ export default function App() {
     await submitInventoryApproval('pricing_rule_upsert', activeTenantId, payload, summary, productId);
   };
 
+  const handleSubmitBulkPricing = async (payload: Record<string, unknown>, summary: string) => {
+    await submitInventoryApproval('bulk_price_update', activeTenantId, payload, summary);
+  };
+
   const handleUpdateProduct = async (
     productId: string,
     payload: {
@@ -1420,6 +1424,7 @@ export default function App() {
                 customers={tenantCustomers}
                 pricingRules={(data.pricingRules || []).filter((rule) => rule.tenantId === activeTenant.id && rule.status === 'approved')}
                 onSubmitPricingRule={handleSubmitPricingRule}
+                onSubmitBulkPricing={handleSubmitBulkPricing}
                 copy={copy}
                 canViewCost={activePermissions.viewCostPrice}
                 canManageCatalog={activePermissions.requestCatalogChanges === true}
