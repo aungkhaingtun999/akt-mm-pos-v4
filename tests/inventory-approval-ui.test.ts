@@ -95,3 +95,13 @@ test('refund modal submits only selected quantities with exact sale line identit
   assert.match(ordersUi, /quantity: returnQtyMap\[lineKey\(line, index\)\] \|\| 0/u);
   assert.match(ordersUi, /\.filter\(\(item\) => item\.quantity > 0\)/u);
 });
+
+const pricingPanel = readFileSync(new URL('../src/components/PricingRulesPanel.tsx', import.meta.url), 'utf8');
+
+test('pricing rule effective-from default uses the local calendar date, not UTC date slicing', () => {
+  assert.match(pricingPanel, /date\.getFullYear\(\)/u);
+  assert.match(pricingPanel, /date\.getMonth\(\) \+ 1/u);
+  assert.match(pricingPanel, /date\.getDate\(\)/u);
+  assert.match(pricingPanel, /useState\(getLocalDateInputValue\)/u);
+  assert.doesNotMatch(pricingPanel, /new Date\(\)\.toISOString\(\)\.slice\(0, 10\)/u);
+});
