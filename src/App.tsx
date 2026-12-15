@@ -541,6 +541,12 @@ export default function App() {
     return { createdProducts: 0, createdVariants: 0, updatedVariants: 0, skippedRows: 0, errors: [], approvalRequestId: request.id };
   };
 
+  const handleSubmitPricingRule = async (
+    payload: Record<string, unknown>, summary: string, productId: string,
+  ) => {
+    await submitInventoryApproval('pricing_rule_upsert', activeTenantId, payload, summary, productId);
+  };
+
   const handleUpdateProduct = async (
     productId: string,
     payload: {
@@ -1410,6 +1416,9 @@ export default function App() {
                 tenant={activeTenant}
                 products={tenantProducts}
                 itemLedger={tenantItemLedger}
+                customers={tenantCustomers}
+                pricingRules={(data.pricingRules || []).filter((rule) => rule.tenantId === activeTenant.id && rule.status === 'approved')}
+                onSubmitPricingRule={handleSubmitPricingRule}
                 copy={copy}
                 canViewCost={activePermissions.viewCostPrice}
                 canManageCatalog={activePermissions.requestCatalogChanges === true}
