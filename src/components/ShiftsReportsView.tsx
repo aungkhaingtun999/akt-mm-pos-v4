@@ -28,6 +28,8 @@ import { daysUntil, formatMmk, formatShortDate, formatTimeShort } from '../lib/f
 
 interface ShiftsReportsViewProps {
   tenant: Tenant;
+  currentCashierId: string;
+  currentCashierName: string;
   orders: Order[];
   products: Product[];
   customers: Customer[];
@@ -55,6 +57,8 @@ type ReportTab = 'overview' | 'products' | 'refunds' | 'credit' | 'inventory';
 
 export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   tenant,
+  currentCashierId,
+  currentCashierName,
   orders,
   products,
   customers,
@@ -70,8 +74,8 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   onCreateExpense,
   onDeleteExpense,
 }) => {
-  const openShift = shifts.find((s) => s.status === 'open');
-  const [cashierName, setCashierName] = useState(tenant.ownerName);
+  const openShift = shifts.find((s) => s.status === 'open' && (s.cashierId ? s.cashierId === currentCashierId : s.cashierName === currentCashierName));
+  const [cashierName] = useState(currentCashierName || tenant.ownerName);
   const [openingCash, setOpeningCash] = useState('100000');
   const [actualCash, setActualCash] = useState(
     openShift ? String(openShift.expectedCashMmk) : '100000'
