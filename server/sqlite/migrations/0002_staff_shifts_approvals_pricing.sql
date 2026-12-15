@@ -33,7 +33,6 @@ CREATE TABLE IF NOT EXISTS staff_permissions (
   PRIMARY KEY (tenant_id, staff_id),
   FOREIGN KEY (tenant_id, staff_id) REFERENCES staff_members(tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT,
-  CHECK (NOT (request_catalog_changes = 1 AND approve_catalog_changes = 1))
 ) STRICT;
 
 -- Staff credentials are local-only and must never enter cloud snapshots/outbox.
@@ -105,6 +104,7 @@ CREATE TABLE IF NOT EXISTS inventory_approval_requests (
   maker_name TEXT NOT NULL,
   maker_role TEXT NOT NULL CHECK (maker_role IN ('store_owner', 'manager', 'cashier')),
   summary TEXT NOT NULL,
+  subject_key TEXT NOT NULL,
   payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
   before_snapshot_json TEXT CHECK (before_snapshot_json IS NULL OR json_valid(before_snapshot_json)),
   created_at TEXT NOT NULL,
@@ -128,8 +128,8 @@ CREATE TABLE IF NOT EXISTS inventory_approval_requests (
   CHECK (status <> 'approved' OR applied_at IS NOT NULL)
 ) STRICT;
 
-CREATE UNIQUE INDEX IF NOT EXISTS inventory_one_pending_action_idx
-  ON inventory_approval_requests(tenant_id, maker_id, action, id)
+CREATE UNIQUE INDEX IF NOT EXISTS inventory_one_pending_subject_idx
+  ON inventory_approval_requests(tenant_id, action, subject_key)
   WHERE status = 'pending';
 
 CREATE INDEX IF NOT EXISTS inventory_approval_queue_idx
