@@ -26,7 +26,10 @@ export function isPosDatabaseState(value: unknown): value is PosDatabase {
     'creditTransactions', 'itemLedger', 'inventoryApprovalRequests', 'expenses',
     'heldTickets', 'adminAuditLogs', 'rentalInvoices',
   ];
-  return collections.every((key) => Array.isArray(value[key])) && isRecord(value.platformConfig);
+  const optionalCollections = ['locations', 'planDefinitions', 'pricingRules', 'refundIdempotencyRecords'];
+  return collections.every((key) => Array.isArray(value[key]))
+    && optionalCollections.every((key) => value[key] === undefined || Array.isArray(value[key]))
+    && isRecord(value.platformConfig);
 }
 
 export class SupabaseStateStore {
@@ -110,6 +113,12 @@ export class SupabaseStateStore {
       return Promise.reject(new Error('Refusing to save an invalid application name.'));
     }
     const snapshot = JSON.parse(JSON.stringify(state)) as PosDatabase;
+    // Legacy local JSON databases may not yet contain these optional collections.
+    // Normalize them to empty arrays so the versioned cloud RPC receives a complete contract.
+    snapshot.locations ??= [];
+    snapshot.planDefinitions ??= [];
+    snapshot.pricingRules ??= [];
+    snapshot.refundIdempotencyRecords ??= [];
     const operation = this.writeQueue.then(async () => {
       if (this.failure) throw new Error(`Supabase persistence is fail-closed. Cause: ${this.failure.message}`);
       try {
