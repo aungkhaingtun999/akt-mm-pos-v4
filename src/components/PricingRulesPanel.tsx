@@ -11,6 +11,13 @@ interface PricingRulesPanelProps {
   onSubmit: (payload: Record<string, unknown>, summary: string, productId: string) => Promise<void>;
 }
 
+function getLocalDateInputValue(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export const PricingRulesPanel: React.FC<PricingRulesPanelProps> = ({
   tenantId, products, customers, rules, canSubmit, onSubmit,
 }) => {
@@ -22,7 +29,7 @@ export const PricingRulesPanel: React.FC<PricingRulesPanelProps> = ({
   const [minimum, setMinimum] = useState('');
   const [minQuantity, setMinQuantity] = useState('6');
   const [customerId, setCustomerId] = useState(customers[0]?.id || '');
-  const [from, setFrom] = useState(new Date().toISOString().slice(0, 10));
+  const [from, setFrom] = useState(getLocalDateInputValue);
   const [to, setTo] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
