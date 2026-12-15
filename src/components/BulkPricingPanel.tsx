@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { Product } from '../types/pos';
 import { formatMmk } from '../lib/format';
+import { minimumPriceForGrossMargin } from '../core/pricing';
 
 type Scope = 'all' | 'category' | 'selected';
 type Formula = 'increase' | 'decrease' | 'margin' | 'fixed';
@@ -56,13 +57,13 @@ export const BulkPricingPanel: React.FC<BulkPricingPanelProps> = ({
   const invalidInput = !Number.isFinite(value) || value < 0 ||
     (formula === 'decrease' && value >= 100) ||
     (formula === 'fixed' && value <= 0) ||
-    !Number.isFinite(margin) || margin < 0 || margin > 500;
+    !Number.isFinite(margin) || margin < 0 || margin >= 100;
 
   const changes: BulkPriceChange[] = preview.map(({ product, variant, next }) => ({
     productId: product.id, variantId: variant.id,
     expectedPriceMmk: variant.priceMmk, expectedCostMmk: variant.costMmk, priceMmk: next,
   }));
-  const belowCost = preview.filter(({ variant, next }) => next < variant.costMmk * (1 + margin / 100));
+  const belowCost = preview.filter(({ variant, next }) => next < minimumPriceForGrossMargin(variant.costMmk, margin));
   const changedCount = preview.filter(({ variant, next }) => next !== variant.priceMmk).length;
   const allSelected = products.length > 0 && selected.length === products.length;
 
@@ -124,8 +125,8 @@ export const BulkPricingPanel: React.FC<BulkPricingPanelProps> = ({
         <label className="space-y-1 text-xs text-slate-600">{formula === 'fixed' ? 'New retail price (MMK)' : formula === 'margin' ? 'Markup over cost (%)' : 'Adjustment (%)'}
           <input type="number" min="0" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white p-2" />
         </label>
-        <label className="space-y-1 text-xs text-slate-600">Minimum gross margin (%)
-          <input type="number" min="0" max="500" step="0.01" value={minimumMargin} onChange={(e) => setMinimumMargin(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white p-2" />
+        <label className="space-y-1 text-xs text-slate-600">Minimum gross margin (%) — price floor = cost ÷ (1 − margin)
+          <input type="number" min="0" max="99.99" step="0.01" value={minimumMargin} onChange={(e) => setMinimumMargin(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white p-2" />
         </label>
       </div>
       {scope === 'selected' && <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-slate-200 bg-white p-2">
