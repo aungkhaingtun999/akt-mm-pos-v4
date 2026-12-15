@@ -45,3 +45,22 @@ test('wholesale and customer special rules require their respective selectors', 
 test('effective end cannot precede effective start', () => {
   assert.match(validatePricingRuleDraft({ ruleId: 'r', version: 1, kind: 'promotion', productId: 'p', variantId: 'v', unitPriceMmk: 10, effectiveFrom: '2026-12-16T00:00:00Z', effectiveTo: '2026-12-15T00:00:00Z' }) || '', /dates/);
 });
+
+
+test('customer special and wholesale selector fields are immutable rule identity', () => {
+  const special: PricingRule = { ...base, id: 'special-a', kind: 'customer_special', customerId: 'customer-a' };
+  assert.equal(validatePricingRuleIdentity(special, {
+    productId: 'product-1', variantId: 'variant-1', kind: 'customer_special', customerId: 'customer-a',
+  }), null);
+  assert.match(validatePricingRuleIdentity(special, {
+    productId: 'product-1', variantId: 'variant-1', kind: 'customer_special', customerId: 'customer-b',
+  }) || '', /identity/);
+
+  const tier: PricingRule = { ...base, id: 'tier-6', kind: 'wholesale', minQuantity: 6 };
+  assert.equal(validatePricingRuleIdentity(tier, {
+    productId: 'product-1', variantId: 'variant-1', kind: 'wholesale', minQuantity: 6,
+  }), null);
+  assert.match(validatePricingRuleIdentity(tier, {
+    productId: 'product-1', variantId: 'variant-1', kind: 'wholesale', minQuantity: 12,
+  }) || '', /identity/);
+});
