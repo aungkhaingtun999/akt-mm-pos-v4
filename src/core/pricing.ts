@@ -18,6 +18,15 @@ export interface WholesalePriceTier {
   effectiveTo?: string;
 }
 
+export interface CustomerSpecialPrice {
+  id: string;
+  version: number;
+  unitPriceMmk: MoneyInput;
+  status: 'pending' | 'approved' | 'rejected';
+  effectiveFrom?: string;
+  effectiveTo?: string;
+}
+
 export interface PromotionPrice {
   id: string;
   version: number;
@@ -31,7 +40,7 @@ export interface PricingInput {
   retailPriceMmk: MoneyInput;
   quantity: number;
   asOf: string;
-  customerSpecialPriceMmk?: MoneyInput;
+  customerSpecialPrice?: CustomerSpecialPrice;
   promotion?: PromotionPrice;
   wholesaleTiers?: WholesalePriceTier[];
   minimumSellingPriceMmk?: MoneyInput;
@@ -83,8 +92,9 @@ function fromMinorUnits(value: bigint): number {
 }
 
 function isEffective(asOf: string, from?: string, to?: string): boolean {
-  if (from && asOf < from) return false;
-  if (to && asOf > to) return false;
+  const instant = Date.parse(asOf);
+  if (from && instant < Date.parse(from)) return false;
+  if (to && instant > Date.parse(to)) return false;
   return true;
 }
 
@@ -108,9 +118,12 @@ export function calculateUnitPrice(input: PricingInput): PricingResult {
   let appliedRuleId: string | undefined;
   let appliedRuleVersion: number | undefined;
 
-  if (input.customerSpecialPriceMmk !== undefined) {
-    selected = toMinorUnits(input.customerSpecialPriceMmk, 'customerSpecialPriceMmk');
+  const special = input.customerSpecialPrice;
+  if (special?.status === 'approved' && isEffective(input.asOf, special.effectiveFrom, special.effectiveTo)) {
+    selected = toMinorUnits(special.unitPriceMmk, 'customerSpecialPrice.unitPriceMmk');
     source = 'customer_special';
+    appliedRuleId = special.id;
+    appliedRuleVersion = special.version;
   } else {
     const promotion = input.promotion;
     if (promotion?.status === 'approved' && isEffective(input.asOf, promotion.effectiveFrom, promotion.effectiveTo)) {
