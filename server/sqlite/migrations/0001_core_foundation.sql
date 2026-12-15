@@ -159,6 +159,7 @@ CREATE TABLE IF NOT EXISTS order_items (
   total_minor INTEGER NOT NULL CHECK (total_minor >= 0),
   note TEXT,
   UNIQUE (tenant_id, order_id, id),
+  UNIQUE (tenant_id, id),
   FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, product_id, variant_id)
