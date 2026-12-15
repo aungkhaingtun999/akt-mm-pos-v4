@@ -490,7 +490,7 @@ export default function App() {
       body: JSON.stringify(payload),
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.error || 'Refund processing failed.');
+    if (!res.ok) throw Object.assign(new Error(json.error || 'Refund processing failed.'), { status: res.status });
     await fetchBootstrap();
   };
 
