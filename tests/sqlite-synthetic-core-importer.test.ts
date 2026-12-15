@@ -355,3 +355,114 @@ test('synthetic importer verifies every collection row count and JSON snapshot r
     db.close();
   }
 });
+
+
+test('synthetic importer canonical relational projections match every source field in core tables', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    importSyntheticCoreFixture(db, source);
+    const tenant = source.tenants[0];
+    assert.deepEqual(
+      db.prepare(`SELECT id,name,city,owner_name,owner_email,business_mode,plan_tier,status,expires_at,
+        monthly_fee_minor,tax_rate_basis_points,receipt_footer,sales_channel_id,stock_location_id,
+        staff_count,created_at,custom_max_products,custom_max_staff,feature_flags_json
+        FROM tenants WHERE id=?`).get(tenant.id),
+      {
+        id: tenant.id, name: tenant.name, city: tenant.city, owner_name: tenant.ownerName,
+        owner_email: tenant.ownerEmail, business_mode: tenant.businessMode, plan_tier: tenant.planTier,
+        status: tenant.status, expires_at: tenant.expiresAt, monthly_fee_minor: 3500000,
+        tax_rate_basis_points: 500, receipt_footer: tenant.receiptFooter,
+        sales_channel_id: tenant.salesChannelId, stock_location_id: tenant.stockLocationId,
+        staff_count: tenant.staffCount, created_at: tenant.createdAt,
+        custom_max_products: tenant.customMaxProducts, custom_max_staff: tenant.customMaxStaff,
+        feature_flags_json: JSON.stringify(tenant.featureFlags),
+      },
+    );
+
+    const product = source.products[0];
+    assert.deepEqual(
+      db.prepare(`SELECT id,tenant_id,title,handle,category,unit,supplier,batch_no,description,
+        tax_exempt,thumbnail_url,expiry_date,modifiers_json,created_at,is_deleted
+        FROM products WHERE id=?`).get(product.id),
+      {
+        id: product.id, tenant_id: product.tenantId, title: product.title, handle: product.handle,
+        category: product.category, unit: null, supplier: null, batch_no: null, description: null,
+        tax_exempt: null, thumbnail_url: null, expiry_date: null,
+        modifiers_json: JSON.stringify(product.modifiers), created_at: product.createdAt, is_deleted: 0,
+      },
+    );
+
+    const variant = product.variants[0];
+    assert.deepEqual(
+      db.prepare(`SELECT id,tenant_id,product_id,title,sku,barcode,price_minor,cost_minor,
+        inventory_qty,low_stock_threshold,options_json FROM product_variants WHERE id=?`).get(variant.id),
+      {
+        id: variant.id, tenant_id: product.tenantId, product_id: product.id, title: variant.title,
+        sku: variant.sku, barcode: variant.barcode, price_minor: 320000, cost_minor: 210000,
+        inventory_qty: '12.5', low_stock_threshold: '2', options_json: JSON.stringify(variant.options),
+      },
+    );
+
+    const customer = source.customers[0];
+    assert.deepEqual(
+      db.prepare(`SELECT id,tenant_id,name,phone,address,email,loyalty_points,total_spent_minor,
+        visit_count,credit_balance_minor,credit_limit_minor,notes,created_at FROM customers WHERE id=?`).get(customer.id),
+      {
+        id: customer.id, tenant_id: customer.tenantId, name: customer.name, phone: customer.phone,
+        address: null, email: null, loyalty_points: customer.loyaltyPoints, total_spent_minor: 1000000,
+        visit_count: customer.visitCount, credit_balance_minor: 50000, credit_limit_minor: 200000,
+        notes: null, created_at: customer.createdAt,
+      },
+    );
+
+    const order = source.orders[0];
+    assert.deepEqual(
+      db.prepare(`SELECT id,tenant_id,checkout_request_id,checkout_request_fingerprint,display_id,
+        sales_channel_id,cashier_id,cashier_name,shift_id,customer_id,customer_name,customer_phone,
+        customer_address,business_mode,table_id,table_label,service_type,kitchen_status,status,
+        payment_method,payment_reference_no,cash_tendered_minor,change_minor,split_cash_minor,
+        split_digital_minor,upfront_paid_minor,credit_due_minor,subtotal_minor,discount_minor,tax_minor,
+        total_minor,refunded_amount_minor,refunded_at,refund_reason,refund_settlement,refunded_by,
+        created_at,refunded_items_json FROM orders WHERE id=?`).get(order.id),
+      {
+        id: order.id, tenant_id: order.tenantId, checkout_request_id: null,
+        checkout_request_fingerprint: null, display_id: order.displayId,
+        sales_channel_id: order.salesChannelId, cashier_id: order.cashierId, cashier_name: null,
+        shift_id: order.shiftId, customer_id: order.customerId, customer_name: order.customerName,
+        customer_phone: null, customer_address: null, business_mode: order.businessMode,
+        table_id: order.tableId, table_label: null, service_type: null, kitchen_status: null,
+        status: order.status, payment_method: order.paymentMethod, payment_reference_no: null,
+        cash_tendered_minor: null, change_minor: null, split_cash_minor: null,
+        split_digital_minor: null, upfront_paid_minor: null, credit_due_minor: null,
+        subtotal_minor: 640000, discount_minor: 0, tax_minor: 32000, total_minor: 672000,
+        refunded_amount_minor: 320000, refunded_at: null, refund_reason: null,
+        refund_settlement: null, refunded_by: null, created_at: order.createdAt,
+        refunded_items_json: JSON.stringify(order.refundedItems),
+      },
+    );
+
+    const item = order.items[0];
+    assert.deepEqual(
+      db.prepare(`SELECT id,tenant_id,order_id,product_id,variant_id,title_snapshot,variant_title_snapshot,
+        sku_snapshot,quantity,unit_price_minor,applied_pricing_rule_id,applied_pricing_rule_version,
+        pricing_source,unit_cost_minor,total_minor,note FROM order_items WHERE id=?`).get(item.id),
+      {
+        id: item.id, tenant_id: order.tenantId, order_id: order.id, product_id: item.productId,
+        variant_id: item.variantId, title_snapshot: item.title, variant_title_snapshot: item.variantTitle,
+        sku_snapshot: item.sku, quantity: '2', unit_price_minor: 320000,
+        applied_pricing_rule_id: null, applied_pricing_rule_version: null, pricing_source: null,
+        unit_cost_minor: 210000, total_minor: 640000, note: null,
+      },
+    );
+    assert.deepEqual(
+      db.prepare('SELECT id,tenant_id,order_item_id,group_name,option_label,extra_minor FROM order_item_modifiers WHERE order_item_id=?').all(item.id),
+      [{
+        id: `${order.id}:${item.id}:0`, tenant_id: order.tenantId, order_item_id: item.id,
+        group_name: 'Sugar', option_label: 'Less', extra_minor: 10000,
+      }],
+    );
+  } finally {
+    db.close();
+  }
+});
