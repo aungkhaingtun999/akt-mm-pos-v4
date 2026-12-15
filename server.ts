@@ -66,6 +66,7 @@ import type {
 import { PLAN_CATALOG } from './src/types/pos.ts';
 import { validatePricingRuleDraft, validatePricingRuleIdentity, validatePricingRuleVersion } from './server/pricing-rule-guard.ts';
 import { calculatePriceFromRules } from './src/core/pricing-rules.ts';
+import { roundMmk } from './src/core/pricing.ts';
 import {
   createTotpProvisioningUri,
   decryptTotpSecret,
@@ -3162,6 +3163,12 @@ export async function startServer() {
       return;
     }
 
+    const requestedDiscountMmk = body.discountMmk ?? 0;
+    if (typeof requestedDiscountMmk !== 'number' || !Number.isFinite(requestedDiscountMmk) || requestedDiscountMmk < 0) {
+      res.status(400).json({ error: 'Order discount must be a finite non-negative amount.' });
+      return;
+    }
+
     const lineItems = [];
     let subtotalMmk = 0;
     let exemptSubtotalMmk = 0;
@@ -3188,7 +3195,14 @@ export async function startServer() {
         return;
       }
 
-      const modExtra = (reqItem.modifiers || []).reduce((acc, m) => acc + (m.extraMmk || 0), 0);
+      const modifiers = reqItem.modifiers ?? [];
+      if (!Array.isArray(modifiers) || modifiers.some((modifier) =>
+        typeof modifier.extraMmk !== 'number' || !Number.isFinite(modifier.extraMmk)
+      )) {
+        res.status(400).json({ error: 'Modifier price adjustments must be finite monetary amounts.' });
+        return;
+      }
+      const modExtra = modifiers.reduce((acc, modifier) => acc + roundMmk(modifier.extraMmk), 0);
       let pricing;
       try {
         pricing = calculatePriceFromRules({
@@ -3207,7 +3221,7 @@ export async function startServer() {
         });
         return;
       }
-      const unitPriceMmk = pricing.unitPriceMmk + modExtra;
+      const unitPriceMmk = roundMmk(pricing.unitPriceMmk + modExtra);
       const minimumUnitPriceMmk = pricing.minimumSellingPriceMmk ?? 0;
       if (unitPriceMmk < minimumUnitPriceMmk) {
         res.status(400).json({ error: 'Selected price including modifiers is below the minimum selling price.' });
@@ -3239,7 +3253,7 @@ export async function startServer() {
       });
     }
 
-    const discountMmk = Math.min(subtotalMmk, Math.max(0, Math.round(body.discountMmk || 0)));
+    const discountMmk = Math.min(subtotalMmk, roundMmk(requestedDiscountMmk));
     if (Math.round(discountMmk * 100) > maximumDiscountMinorUnits) {
       res.status(400).json({ error: 'Order discount would reduce the total below the combined minimum selling price floors.' });
       return;
