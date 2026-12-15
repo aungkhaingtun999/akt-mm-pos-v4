@@ -1,0 +1,139 @@
+import React, { useEffect, useRef, useState } from 'react';
+
+type DetectedBarcode = { rawValue?: string };
+type BarcodeDetectorLike = {
+  detect: (source: HTMLVideoElement) => Promise<DetectedBarcode[]>;
+};
+type BarcodeDetectorConstructor = new (options?: { formats?: string[] }) => BarcodeDetectorLike & {
+  detect: (source: HTMLVideoElement) => Promise<DetectedBarcode[]>;
+};
+
+type Props = {
+  onDetected: (value: string) => void;
+  onClose: () => void;
+};
+
+export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const frameRef = useRef<number | null>(null);
+  const busyRef = useRef(false);
+  const activeRef = useRef(true);
+  const [error, setError] = useState<string | null>(null);
+  const [cameraReady, setCameraReady] = useState(false);
+
+  useEffect(() => {
+    activeRef.current = true;
+    let detector: BarcodeDetectorLike | null = null;
+
+    const stopCamera = () => {
+      activeRef.current = false;
+      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    };
+
+    const start = async () => {
+      if (!window.isSecureContext) {
+        setError('Camera scanning requires HTTPS. Open this POS using its secure https:// address.');
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError('This browser does not provide camera access. Please use a recent Chrome, Edge, or Safari browser, or use a USB/Bluetooth scanner.');
+        return;
+      }
+
+      const Detector = (window as unknown as { BarcodeDetector?: BarcodeDetectorConstructor }).BarcodeDetector;
+      if (!Detector) {
+        setError('This browser does not support built-in barcode recognition. Please use an up-to-date Chrome/Edge browser on Android, or use a USB/Bluetooth scanner. iPhone browser support may vary.');
+        return;
+      }
+
+      try {
+        const supported = await Detector.getSupportedFormats?.() ?? [];
+        const preferred = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf', 'qr_code', 'data_matrix', 'pdf417', 'aztec'];
+        const formats = preferred.filter((format) => supported.includes(format));
+        if (!formats.length) {
+          setError('This browser cannot decode common retail barcode formats. Please use a supported browser or a USB/Bluetooth scanner.');
+          return;
+        }
+        detector = new Detector({ formats });
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        });
+        if (!activeRef.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        streamRef.current = stream;
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        await video.play();
+        if (!activeRef.current) return;
+        setCameraReady(true);
+
+        const scanFrame = async () => {
+          if (!activeRef.current || !videoRef.current || !detector) return;
+          if (!busyRef.current && videoRef.current.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+            busyRef.current = true;
+            try {
+              const results = await detector.detect(videoRef.current);
+              const value = results.find((item) => item.rawValue?.trim())?.rawValue?.trim();
+              if (value && activeRef.current) {
+                stopCamera();
+                onDetected(value);
+                return;
+              }
+            } catch {
+              // A frame may be undecodable while the camera is moving; keep scanning.
+            } finally {
+              busyRef.current = false;
+            }
+          }
+          if (activeRef.current) frameRef.current = requestAnimationFrame(scanFrame);
+        };
+        frameRef.current = requestAnimationFrame(scanFrame);
+      } catch (cause) {
+        const name = cause instanceof DOMException ? cause.name : '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          setError('Camera permission was denied. Allow camera access in your browser settings, then try again.');
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          setError('No camera was found on this device.');
+        } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+          setError('The camera is already in use by another app. Close that app and try again.');
+        } else {
+          setError('Could not start the camera. Check camera permission and try again.');
+        }
+      }
+    };
+
+    void start();
+    return stopCamera;
+  }, [onDetected]);
+
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/80 p-3 sm:p-6" role="dialog" aria-modal="true" aria-label="Camera barcode scanner">
+      <div className="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+          <div>
+            <h2 className="font-semibold text-slate-900">Scan barcode with camera</h2>
+            <p className="text-xs text-slate-500">Use the rear camera and place the barcode inside the frame.</p>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700">Close</button>
+        </div>
+        <div className="bg-black">
+          <video ref={videoRef} muted playsInline className="max-h-[58vh] min-h-56 w-full object-contain" />
+        </div>
+        <div className="space-y-2 p-4">
+          {cameraReady && <p className="text-sm font-medium text-emerald-700">Camera ready — hold the barcode steady.</p>}
+          {error && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{error}</div>}
+          {!error && !cameraReady && <p className="text-sm text-slate-600">Requesting camera access…</p>}
+          <p className="text-xs text-slate-500">Your camera is used only for scanning. No photo or video is uploaded or stored.</p>
+        </div>
+      </div>
+    </div>
+  );
+}
