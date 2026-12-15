@@ -375,6 +375,42 @@ test('checkout applies the highest eligible wholesale tier for a walk-in custome
   assert.equal(result.body.order.items[0].pricingSource, 'wholesale');
 });
 
+test('checkout ignores pricing rules belonging to another tenant', async () => {
+  await resetDb();
+  const db = await readDb();
+  const variant = db.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId);
+  const retailPrice = variant.priceMmk;
+  db.pricingRules.push({
+    id: 'foreign-tenant-checkout-promo',
+    tenantId: 'ten_shwe_bistro',
+    productId,
+    variantId,
+    kind: 'promotion',
+    version: 1,
+    unitPriceMmk: 1,
+    status: 'approved',
+    effectiveFrom: '2026-01-01T00:00:00.000Z',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+  });
+  await writeDb(db);
+
+  const result = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'f4000000-0000-4000-8000-000000000001',
+    tenantId,
+    customerName: 'Cross Tenant Pricing Guard',
+    paymentMethod: 'cash',
+    discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [] }],
+  });
+
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  assert.equal(result.body.order.items[0].unitPriceMmk, retailPrice);
+  assert.equal(result.body.order.items[0].pricingSource, 'retail');
+  assert.equal(result.body.order.items[0].appliedPricingRuleId, undefined);
+});
+
 test('checkout rejects a price below the approved minimum selling price without creating an order', async () => {
   const db = await readDb();
   db.pricingRules = db.pricingRules.filter((rule: any) =>
