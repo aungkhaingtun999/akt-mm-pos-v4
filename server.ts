@@ -3255,6 +3255,7 @@ export async function startServer() {
       }
     }
 
+    const openShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
     const newOrder: Order = {
       id: orderId,
       checkoutRequestId: requestId,
@@ -3262,6 +3263,9 @@ export async function startServer() {
       displayId,
       tenantId: tenant.id,
       salesChannelId: tenant.salesChannelId,
+      cashierId: auth.id,
+      cashierName: auth.name,
+      shiftId: openShift?.id,
       customerId: linkedCustomerId,
       customerName: cleanName || (table ? `${table.label} Guest` : 'Walk-in Customer'),
       customerPhone: cleanPhone || undefined,
@@ -3293,7 +3297,6 @@ export async function startServer() {
       table.activeOrderId = newOrder.id;
     }
 
-    const openShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open');
     if (openShift) {
       openShift.orderCount += 1;
       if (paymentMethod === 'cash') {
@@ -3483,7 +3486,7 @@ export async function startServer() {
     }
 
     if (settlement === 'cash') {
-      const openShift = db.shifts.find((s) => s.tenantId === order.tenantId && s.status === 'open');
+      const openShift = db.shifts.find((s) => s.tenantId === order.tenantId && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
       if (openShift) {
         openShift.expectedCashMmk = Math.max(0, openShift.expectedCashMmk - refundAmountMmk);
         openShift.refundCashMmk = (openShift.refundCashMmk || 0) + refundAmountMmk;
@@ -3847,7 +3850,7 @@ export async function startServer() {
       customer.creditBalanceMmk -= amt;
       const channel = body.paymentChannel || 'cash';
       if (channel === 'cash') {
-        const openShift = db.shifts.find((s) => s.tenantId === customer.tenantId && s.status === 'open');
+        const openShift = db.shifts.find((s) => s.tenantId === customer.tenantId && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
         if (openShift) {
           openShift.expectedCashMmk += amt;
           openShift.creditCollectedCashMmk = (openShift.creditCollectedCashMmk || 0) + amt;
@@ -3979,7 +3982,7 @@ export async function startServer() {
     db.expenses.unshift(expense);
 
     if (paidFromDrawer) {
-      const openShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open');
+      const openShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
       if (openShift) {
         openShift.expectedCashMmk = Math.max(0, openShift.expectedCashMmk - amt);
       }
@@ -4025,16 +4028,17 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, tenant.id, res)) return;
-    const existing = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open');
+    const existing = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
     if (existing) {
-      res.status(400).json({ error: 'A shift is already open for this store.' });
+      res.status(400).json({ error: 'You already have an open shift for this store. Another cashier may have their own active shift.' });
       return;
     }
     const opening = Math.max(0, Math.round(body.openingCashMmk || 0));
     const newShift = {
       id: `shf_${Date.now()}`,
       tenantId: tenant.id,
-      cashierName: body.cashierName?.trim() || auth.name,
+      cashierId: auth.id,
+      cashierName: auth.name,
       status: 'open' as const,
       openedAt: new Date().toISOString(),
       openingCashMmk: opening,

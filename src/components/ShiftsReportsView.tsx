@@ -28,6 +28,8 @@ import { daysUntil, formatMmk, formatShortDate, formatTimeShort } from '../lib/f
 
 interface ShiftsReportsViewProps {
   tenant: Tenant;
+  currentCashierId: string;
+  currentCashierName: string;
   orders: Order[];
   products: Product[];
   customers: Customer[];
@@ -51,10 +53,12 @@ interface ShiftsReportsViewProps {
 }
 
 type DateRangeFilter = 'today' | '7d' | '30d' | 'all' | 'custom';
-type ReportTab = 'overview' | 'products' | 'refunds' | 'credit' | 'inventory';
+type ReportTab = 'overview' | 'sales' | 'products' | 'refunds' | 'credit' | 'inventory';
 
 export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   tenant,
+  currentCashierId,
+  currentCashierName,
   orders,
   products,
   customers,
@@ -70,8 +74,8 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   onCreateExpense,
   onDeleteExpense,
 }) => {
-  const openShift = shifts.find((s) => s.status === 'open');
-  const [cashierName, setCashierName] = useState(tenant.ownerName);
+  const openShift = shifts.find((s) => s.status === 'open' && (s.cashierId ? s.cashierId === currentCashierId : s.cashierName === currentCashierName));
+  const [cashierName] = useState(currentCashierName || tenant.ownerName);
   const [openingCash, setOpeningCash] = useState('100000');
   const [actualCash, setActualCash] = useState(
     openShift ? String(openShift.expectedCashMmk) : '100000'
@@ -81,7 +85,10 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
     new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10)
   );
   const [customTo, setCustomTo] = useState(() => new Date().toISOString().slice(0, 10));
-  const [reportTab, setReportTab] = useState<ReportTab>('overview');
+  const [reportTab, setReportTab] = useState<ReportTab>('sales');
+  const [cashierFilter, setCashierFilter] = useState('all');
+  const [paymentFilter, setPaymentFilter] = useState('all');
+  const [orderSearch, setOrderSearch] = useState('');
   const [busy, setBusy] = useState(false);
 
   // Expense Modal
@@ -105,13 +112,98 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       return true;
     }
     const diffDays = (now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24);
-    return dateRange === '7d' ? diffDays <= 7 : diffDays <= 30;
+    return diffDays >= 0 && (dateRange === '7d' ? diffDays < 7 : diffDays < 30);
   };
 
   const scopedOrders = useMemo(
     () => orders.filter((o) => inRange(o.createdAt)),
     [orders, dateRange, customFrom, customTo]
   );
+  const cashierOptions = useMemo(() => {
+    const unique = new Map<string, string>();
+    for (const order of scopedOrders) {
+      const key = order.cashierId || (order.cashierName ? `legacy-name:${order.cashierName}` : 'unassigned');
+      const label = order.cashierName || 'Unassigned (legacy)';
+      unique.set(key, label);
+    }
+    return Array.from(unique.entries()).map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [scopedOrders]);
+
+  const salesOrders = useMemo(() => {
+    const query = orderSearch.trim().toLowerCase();
+    return scopedOrders.filter((order) => {
+      const cashierKey = order.cashierId || (order.cashierName ? `legacy-name:${order.cashierName}` : 'unassigned');
+      if (cashierFilter !== 'all' && cashierKey !== cashierFilter) return false;
+      if (paymentFilter !== 'all' && order.paymentMethod !== paymentFilter) return false;
+      if (!query) return true;
+      return order.displayId.toLowerCase().includes(query) ||
+        order.customerName.toLowerCase().includes(query) ||
+        (order.cashierName || 'unassigned').toLowerCase().includes(query) ||
+        order.items.some((item) => item.title.toLowerCase().includes(query) || item.sku.toLowerCase().includes(query));
+    });
+  }, [scopedOrders, cashierFilter, paymentFilter, orderSearch]);
+
+  const salesSummary = useMemo(() => {
+    const byCashier = new Map<string, { key: string; name: string; orders: number; gross: number; refunds: number; net: number; cash: number; digital: number; credit: number }>();
+    const byDay = new Map<string, { day: string; orders: number; gross: number; refunds: number; net: number }>();
+    const paymentTotals: Record<PaymentMethod, number> = { cash: 0, kbzpay: 0, wavepay: 0, card: 0, split: 0, credit: 0 };
+    let gross = 0;
+    let refunds = 0;
+    let tax = 0;
+    let cashGross = 0;
+    let digitalGross = 0;
+    let creditGross = 0;
+    for (const order of salesOrders) {
+      const refunded = Math.min(order.totalMmk, Math.max(0, order.refundedAmountMmk || 0));
+      const net = Math.max(0, order.totalMmk - refunded);
+      gross += order.totalMmk;
+      refunds += refunded;
+      tax += order.totalMmk > 0 ? Math.round(order.taxMmk * net / order.totalMmk) : 0;
+      paymentTotals[order.paymentMethod] += net;
+      if (order.paymentMethod === 'cash') cashGross += net;
+      else if (order.paymentMethod === 'credit') creditGross += net;
+      else if (order.paymentMethod === 'split') {
+        const splitTotal = Math.max(0, (order.splitCashMmk || 0) + (order.splitDigitalMmk || 0));
+        if (splitTotal > 0) {
+          const splitCashNet = Math.round(net * (order.splitCashMmk || 0) / splitTotal);
+          cashGross += splitCashNet;
+          digitalGross += net - splitCashNet;
+        } else digitalGross += net;
+      } else digitalGross += net;
+      const key = order.cashierId || (order.cashierName ? `legacy-name:${order.cashierName}` : 'unassigned');
+      const name = order.cashierName || 'Unassigned (legacy)';
+      const cashier = byCashier.get(key) || { key, name, orders: 0, gross: 0, refunds: 0, net: 0, cash: 0, digital: 0, credit: 0 };
+      cashier.orders += 1;
+      cashier.gross += order.totalMmk;
+      cashier.refunds += refunded;
+      cashier.net += net;
+      if (order.paymentMethod === 'cash') cashier.cash += net;
+      else if (order.paymentMethod === 'credit') cashier.credit += net;
+      else if (order.paymentMethod === 'split') {
+        const splitTotal = Math.max(0, (order.splitCashMmk || 0) + (order.splitDigitalMmk || 0));
+        if (splitTotal > 0) {
+          const splitCashNet = Math.round(net * (order.splitCashMmk || 0) / splitTotal);
+          cashier.cash += splitCashNet;
+          cashier.digital += net - splitCashNet;
+        } else cashier.digital += net;
+      } else cashier.digital += net;
+      byCashier.set(key, cashier);
+      const day = order.createdAt.slice(0, 10);
+      const daily = byDay.get(day) || { day, orders: 0, gross: 0, refunds: 0, net: 0 };
+      daily.orders += 1;
+      daily.gross += order.totalMmk;
+      daily.refunds += refunded;
+      daily.net += net;
+      byDay.set(day, daily);
+    }
+    return {
+      count: salesOrders.length, gross, refunds, net: Math.max(0, gross - refunds), tax,
+      cash: cashGross, digital: digitalGross, credit: creditGross, paymentTotals,
+      byCashier: Array.from(byCashier.values()).sort((a, b) => b.net - a.net),
+      byDay: Array.from(byDay.values()).sort((a, b) => a.day.localeCompare(b.day)),
+    };
+  }, [salesOrders]);
+
   const scopedExpenses = useMemo(
     () => expenses.filter((e) => inRange(e.createdAt)),
     [expenses, dateRange, customFrom, customTo]
@@ -421,6 +513,20 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
 
   const handleExportActiveReportCsv = () => {
     const slug = tenant.name.toLowerCase().replace(/\s+/g, '-');
+    if (reportTab === 'sales') {
+      exportCsv(
+        `${slug}-sales-detail-report.csv`,
+        ['Order ID', 'Date', 'Cashier', 'Cashier ID', 'Customer', 'Payment', 'Status', 'Subtotal MMK', 'Discount MMK', 'Tax MMK', 'Gross MMK', 'Refunded MMK', 'Net MMK'],
+        salesOrders.map((o) => [
+          o.displayId, o.createdAt, o.cashierName || 'Unassigned (legacy)', o.cashierId || '',
+          o.customerName, o.paymentMethod, o.status, o.subtotalMmk, o.discountMmk, o.taxMmk,
+          o.totalMmk, Math.min(o.totalMmk, Math.max(0, o.refundedAmountMmk || 0)),
+          Math.max(0, o.totalMmk - (o.refundedAmountMmk || 0)),
+        ])
+      );
+      return;
+    }
+
     if (reportTab === 'products') {
       const headers = canViewCost
         ? ['Product', 'Category', 'Sold Qty', 'Returned Qty', 'Net Qty', 'Gross Sales MMK', 'Refunds MMK', 'Net Sales MMK', 'COGS MMK', 'Profit MMK', 'Margin %']
@@ -610,6 +716,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       <div className="no-print flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-3">
         {(
           [
+            { id: 'sales', label: 'Sales Report', icon: BarChart3 },
             { id: 'overview', label: copy.reportsTabOverview, icon: BarChart3 },
             { id: 'products', label: copy.reportsTabProducts, icon: Boxes },
             { id: 'refunds', label: `${copy.reportsTabRefunds} (${refundStats.refundedOrders.length})`, icon: RotateCcw },
@@ -636,6 +743,83 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
           );
         })}
       </div>
+
+      {/* SALES REPORT: cashier accountability and daily sales */}
+      {reportTab === 'sales' && (
+        <div className="space-y-5">
+          <div className="no-print flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-4">
+            <label className="text-xs font-medium text-slate-600">Cashier</label>
+            <select value={cashierFilter} onChange={(e) => setCashierFilter(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+              <option value="all">All Cashiers</option>
+              {cashierOptions.map((cashier) => <option key={cashier.id} value={cashier.id}>{cashier.name}</option>)}
+            </select>
+            <label className="text-xs font-medium text-slate-600">Payment</label>
+            <select value={paymentFilter} onChange={(e) => setPaymentFilter(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+              <option value="all">All Methods</option>
+              <option value="cash">Cash</option><option value="kbzpay">KBZPay</option><option value="wavepay">WavePay</option>
+              <option value="card">Card / MPU</option><option value="split">Split</option><option value="credit">Credit</option>
+            </select>
+            <input value={orderSearch} onChange={(e) => setOrderSearch(e.target.value)} placeholder="Search order, customer, cashier or item" className="min-w-[220px] flex-1 rounded-lg border border-slate-200 px-3 py-2 text-xs" />
+            <button type="button" onClick={() => { setCashierFilter('all'); setPaymentFilter('all'); setOrderSearch(''); setDateRange('all'); }} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium">Reset</button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
+            {[
+              ['Orders', String(salesSummary.count)],
+              ['Gross Sales', formatMmk(salesSummary.gross)],
+              ['Refunds', formatMmk(salesSummary.refunds)],
+              ['Net Sales', formatMmk(salesSummary.net)],
+              ['Cash / Digital / Credit', `${formatMmk(salesSummary.cash)} / ${formatMmk(salesSummary.digital)} / ${formatMmk(salesSummary.credit)}`],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-xl border border-slate-200 bg-white p-4">
+                <div className="text-xs text-slate-500">{label}</div>
+                <div className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900">{value}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <h3 className="text-sm font-semibold text-slate-900">Sales by Cashier</h3>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-500"><tr><th className="p-2">Cashier</th><th className="p-2 text-right">Orders</th><th className="p-2 text-right">Gross</th><th className="p-2 text-right">Refunds</th><th className="p-2 text-right">Net Sales</th></tr></thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {salesSummary.byCashier.length === 0 ? <tr><td colSpan={5} className="p-6 text-center text-slate-500">No sales in selected period.</td></tr> : salesSummary.byCashier.map((row) => (
+                      <tr key={row.key}><td className="p-2 font-medium">{row.name}</td><td className="p-2 text-right tabular-nums">{row.orders}</td><td className="p-2 text-right tabular-nums">{formatMmk(row.gross)}</td><td className="p-2 text-right tabular-nums text-red-600">{formatMmk(row.refunds)}</td><td className="p-2 text-right font-semibold tabular-nums">{formatMmk(row.net)}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="mt-2 text-[10px] text-amber-700">Orders without saved cashier identity are shown as Unassigned (legacy), never guessed.</p>
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <h3 className="text-sm font-semibold text-slate-900">Daily Sales Trend</h3>
+              <div className="mt-3 space-y-2">
+                {salesSummary.byDay.slice(-14).map((row) => {
+                  const width = salesSummary.net > 0 ? Math.max(2, row.net / Math.max(...salesSummary.byDay.map((d) => d.net), 1) * 100) : 0;
+                  return <div key={row.day} className="grid grid-cols-[84px_1fr_auto] items-center gap-2 text-xs"><span className="text-slate-500">{row.day}</span><div className="h-2 overflow-hidden rounded bg-slate-100"><div className="h-full rounded bg-blue-700" style={{ width: `${width}%` }} /></div><span className="font-mono tabular-nums">{formatMmk(row.net)}</span></div>;
+                })}
+                {salesSummary.byDay.length === 0 && <p className="text-xs text-slate-500">No sales in selected period.</p>}
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white">
+            <div className="border-b border-slate-200 px-5 py-3.5"><h3 className="text-sm font-semibold text-slate-900">Order-by-Order Sales Detail</h3><p className="mt-1 text-xs text-slate-500">Date range, cashier, payment and search filters apply to this table and CSV export.</p></div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-slate-500"><tr><th className="p-3">Date / Time</th><th className="p-3">Order</th><th className="p-3">Cashier</th><th className="p-3">Customer</th><th className="p-3">Payment</th><th className="p-3 text-right">Gross</th><th className="p-3 text-right">Refund</th><th className="p-3 text-right">Net</th><th className="p-3">Status</th></tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {salesOrders.length === 0 ? <tr><td colSpan={9} className="p-8 text-center text-slate-500">No matching sales records.</td></tr> : [...salesOrders].sort((a,b) => b.createdAt.localeCompare(a.createdAt)).map((o) => (
+                    <tr key={o.id} className="hover:bg-slate-50"><td className="p-3 whitespace-nowrap">{formatShortDate(o.createdAt)} {formatTimeShort(o.createdAt)}</td><td className="p-3 font-semibold">{o.displayId}</td><td className="p-3">{o.cashierName || <span className="text-amber-700">Unassigned (legacy)</span>}</td><td className="p-3">{o.customerName}</td><td className="p-3 capitalize">{o.paymentMethod.replace('_',' ')}</td><td className="p-3 text-right tabular-nums">{formatMmk(o.totalMmk)}</td><td className="p-3 text-right tabular-nums text-red-600">{formatMmk(o.refundedAmountMmk || 0)}</td><td className="p-3 text-right font-semibold tabular-nums">{formatMmk(Math.max(0,o.totalMmk-(o.refundedAmountMmk||0)))}</td><td className="p-3 capitalize">{o.status.replace('_',' ')}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: P&L, Payment Channels, Shifts & Expenses */}
       {reportTab === 'overview' && (
@@ -777,12 +961,13 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
               ) : (
                 <div className="mt-4 space-y-3 text-xs">
                   <div>
-                    <label className="mb-1 block font-medium text-slate-700">Cashier Name</label>
+                    <label className="mb-1 block font-medium text-slate-700">Cashier (signed-in account)</label>
                     <input
                       type="text"
                       value={cashierName}
-                      onChange={(e) => setCashierName(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                      readOnly
+                      aria-readonly="true"
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700"
                     />
                   </div>
                   <div>

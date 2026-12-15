@@ -128,6 +128,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
       return (
         o.displayId.toLowerCase().includes(q) ||
         o.customerName.toLowerCase().includes(q) ||
+        (o.cashierName || '').toLowerCase().includes(q) ||
         o.items.some((i) => i.title.toLowerCase().includes(q) || i.sku.toLowerCase().includes(q))
       );
     });
@@ -149,6 +150,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
       'Order',
       'Date',
       'Customer',
+      'Cashier',
       'Phone',
       'Payment',
       'Status',
@@ -160,6 +162,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
       o.displayId,
       o.createdAt,
       `"${o.customerName.replace(/"/g, '""')}"`,
+      o.cashierName || 'Unassigned (legacy order)',
       o.customerPhone || '',
       o.paymentMethod,
       o.status,
@@ -343,6 +346,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                   <tr>
                     <th className="px-4 py-3">Order</th>
                     <th className="px-4 py-3">Customer / Context</th>
+                    <th className="px-4 py-3">Cashier</th>
                     <th className="px-4 py-3">Items</th>
                     <th className="px-4 py-3">Payment</th>
                     <th className="px-4 py-3">Status</th>
@@ -372,6 +376,10 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                           <div className="text-[11px] text-slate-500">
                             {order.tableLabel || order.customerPhone || order.businessMode}
                           </div>
+                        </td>
+                        <td className="px-4 py-3 text-slate-700">
+                          <div className="font-medium">{order.cashierName || 'Unassigned'}</div>
+                          {!order.cashierName && <div className="text-[10px] text-amber-700">Legacy record</div>}
                         </td>
                         <td className="px-4 py-3 text-slate-600">
                           {order.items.reduce((acc, i) => acc + i.quantity, 0)} items
