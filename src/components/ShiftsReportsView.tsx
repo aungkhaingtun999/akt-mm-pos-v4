@@ -28,6 +28,8 @@ import { daysUntil, formatMmk, formatShortDate, formatTimeShort } from '../lib/f
 
 interface ShiftsReportsViewProps {
   tenant: Tenant;
+  currentCashierId: string;
+  currentCashierName: string;
   orders: Order[];
   products: Product[];
   customers: Customer[];
@@ -55,6 +57,8 @@ type ReportTab = 'overview' | 'products' | 'refunds' | 'credit' | 'inventory';
 
 export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   tenant,
+  currentCashierId,
+  currentCashierName,
   orders,
   products,
   customers,
@@ -70,8 +74,8 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   onCreateExpense,
   onDeleteExpense,
 }) => {
-  const openShift = shifts.find((s) => s.status === 'open');
-  const [cashierName, setCashierName] = useState(tenant.ownerName);
+  const openShift = shifts.find((s) => s.status === 'open' && (s.cashierId ? s.cashierId === currentCashierId : s.cashierName === currentCashierName));
+  const [cashierName] = useState(currentCashierName || tenant.ownerName);
   const [openingCash, setOpeningCash] = useState('100000');
   const [actualCash, setActualCash] = useState(
     openShift ? String(openShift.expectedCashMmk) : '100000'
@@ -777,12 +781,13 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
               ) : (
                 <div className="mt-4 space-y-3 text-xs">
                   <div>
-                    <label className="mb-1 block font-medium text-slate-700">Cashier Name</label>
+                    <label className="mb-1 block font-medium text-slate-700">Cashier (signed-in account)</label>
                     <input
                       type="text"
                       value={cashierName}
-                      onChange={(e) => setCashierName(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+                      readOnly
+                      aria-readonly="true"
+                      className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700"
                     />
                   </div>
                   <div>

@@ -278,8 +278,8 @@ export default function App() {
   }, [data, activeTenant]);
 
   const activeShift = useMemo(
-    () => tenantShifts.find((s) => s.status === 'open'),
-    [tenantShifts]
+    () => tenantShifts.find((s) => s.status === 'open' && (s.cashierId ? s.cashierId === operatorId : s.cashierName === operatorName)),
+    [tenantShifts, operatorId, operatorName]
   );
 
   const activePermissions: StaffPermissions = useMemo(() => {
@@ -1436,6 +1436,8 @@ export default function App() {
             {activeSection === 'shifts' && (
               <ShiftsReportsView
                 tenant={activeTenant}
+                currentCashierId={operatorId}
+                currentCashierName={operatorName}
                 orders={tenantOrders}
                 products={tenantProducts}
                 customers={tenantCustomers}
