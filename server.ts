@@ -798,6 +798,33 @@ function applyInventoryApproval(
       ledger(product, variant, payload.type, delta, String(payload.referenceId || 'MC-APPROVED-LEDGER'), String(payload.note || `Approved ${payload.type}`), Number.isFinite(Number(payload.unitCostMmk)) ? Math.max(0, Math.round(Number(payload.unitCostMmk))) : variant.costMmk);
       break;
     }
+    case 'bulk_price_update': {
+      const items = payload.items;
+      const minimumMarginPct = Number(payload.minimumMarginPct ?? 0);
+      if (!Array.isArray(items) || items.length < 1 || items.length > 500) throw new Error('Bulk price update must contain 1 to 500 variants.');
+      if (!Number.isFinite(minimumMarginPct) || minimumMarginPct < 0 || minimumMarginPct > 500) throw new Error('Minimum gross margin must be between 0 and 500 percent.');
+      const seen = new Set<string>();
+      const resolved: Array<{ variant: ProductVariant; nextPrice: number }> = [];
+      for (const item of items) {
+        const key = `${String(item.productId)}:${String(item.variantId)}`;
+        if (seen.has(key)) throw new Error('Bulk price update contains a duplicate product variant.');
+        seen.add(key);
+        const product = productById(item.productId);
+        const variant = product.variants.find((candidate) => candidate.id === item.variantId);
+        if (!variant) throw new Error(`Variant ${String(item.variantId)} no longer exists in this tenant.`);
+        if (variant.priceMmk !== Number(item.expectedPriceMmk) || variant.costMmk !== Number(item.expectedCostMmk)) {
+          throw new Error(`${product.title} / ${variant.title} changed after the bulk request was submitted. Refresh the preview and submit again.`);
+        }
+        const nextPrice = roundMmk(Number(item.priceMmk));
+        if (!Number.isFinite(nextPrice) || nextPrice <= 0) throw new Error('Every new retail price must be greater than zero.');
+        const requiredFloor = roundMmk(variant.costMmk * (1 + minimumMarginPct / 100));
+        if (nextPrice < requiredFloor) throw new Error(`${product.title} / ${variant.title} is below cost plus the required minimum margin.`);
+        resolved.push({ variant, nextPrice });
+      }
+      // Validate the entire batch before mutating any variant: approval is all-or-nothing.
+      for (const item of resolved) item.variant.priceMmk = item.nextPrice;
+      break;
+    }
     case 'pricing_rule_upsert': {
       const ruleId = String(payload.ruleId || '').trim();
       const version = Number(payload.version);
@@ -2281,7 +2308,7 @@ export async function startServer() {
       return;
     }
     const body = req.body as { action?: InventoryApprovalRequest['action']; tenantId?: string; productId?: string; summary?: string; payload?: Record<string, unknown> };
-    const actions: InventoryApprovalRequest['action'][] = ['product_create', 'product_update', 'product_delete', 'bulk_import', 'stock_adjustment', 'ledger_entry', 'pricing_rule_upsert'];
+    const actions: InventoryApprovalRequest['action'][] = ['product_create', 'product_update', 'product_delete', 'bulk_import', 'stock_adjustment', 'ledger_entry', 'pricing_rule_upsert', 'bulk_price_update'];
     if (!body.action || !actions.includes(body.action) || !body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) {
       res.status(400).json({ error: 'A supported action and object payload are required.' });
       return;
@@ -2364,6 +2391,36 @@ export async function startServer() {
         }
       }
       request.beforeSnapshot = existingRule ? cloneForApproval(existingRule) as unknown as Record<string, unknown> : undefined;
+    }
+    if (body.action === 'bulk_price_update') {
+      const items = payload.items;
+      const minimumMarginPct = Number(payload.minimumMarginPct ?? 0);
+      if (!Array.isArray(items) || items.length < 1 || items.length > 500) { res.status(400).json({ error: 'Bulk price update must contain 1 to 500 variants.' }); return; }
+      if (!Number.isFinite(minimumMarginPct) || minimumMarginPct < 0 || minimumMarginPct > 500) { res.status(400).json({ error: 'Minimum gross margin must be between 0 and 500 percent.' }); return; }
+      const seen = new Set<string>();
+      for (const item of items) {
+        const key = `${String(item.productId)}:${String(item.variantId)}`;
+        if (seen.has(key)) { res.status(400).json({ error: 'Bulk price update contains a duplicate product variant.' }); return; }
+        seen.add(key);
+        const targetProduct = db.products.find((candidate) => candidate.id === item.productId && candidate.tenantId === tenant.id);
+        const targetVariant = targetProduct?.variants.find((candidate) => candidate.id === item.variantId);
+        if (!targetProduct || !targetVariant) { res.status(400).json({ error: 'Every product and variant must belong to this tenant.' }); return; }
+        const nextPrice = Number(item.priceMmk);
+        if (targetVariant.priceMmk !== Number(item.expectedPriceMmk) || targetVariant.costMmk !== Number(item.expectedCostMmk)) {
+          res.status(409).json({ error: `${targetProduct.title} / ${targetVariant.title} changed while preparing the request. Refresh and preview again.` }); return;
+        }
+        if (!Number.isFinite(nextPrice) || nextPrice <= 0) { res.status(400).json({ error: 'Every new retail price must be greater than zero.' }); return; }
+        if (roundMmk(nextPrice) < roundMmk(targetVariant.costMmk * (1 + minimumMarginPct / 100))) {
+          res.status(400).json({ error: `${targetProduct.title} / ${targetVariant.title} is below cost plus the required minimum margin.` }); return;
+        }
+        const overlappingPending = (db.inventoryApprovalRequests || []).some((pending) =>
+          pending.tenantId === tenant.id && pending.action === 'bulk_price_update' && pending.status === 'pending' &&
+          Array.isArray(pending.payload?.items) && pending.payload.items.some((entry: Record<string, unknown>) =>
+            entry.productId === item.productId && entry.variantId === item.variantId
+          )
+        );
+        if (overlappingPending) { res.status(409).json({ error: `${targetProduct.title} / ${targetVariant.title} already has a pending bulk price change.` }); return; }
+      }
     }
     if (body.action === 'bulk_import') {
       const rows = (payload.rows as Array<Record<string, unknown>> | undefined) || [];
