@@ -100,3 +100,21 @@ Before runtime integration, add a dedicated temporary-directory test suite with:
 ## Current decision
 
 Continue with synthetic tests and isolated design/POC work. Do not wire the importer or outbox POC into `server.ts`, do not switch runtime persistence from JSON to SQLite, and do not perform a customer-data or production migration yet.
+
+## First synthetic WAL rehearsal results — 2026-12-15
+
+A test-only rehearsal suite now exists at `tests/sqlite-wal-backup-rehearsal.test.ts`, and the SQLite workflow runs it. It uses temporary databases only and does not import the helper into application runtime.
+
+Verified cases:
+- `VACUUM INTO` produced a standalone snapshot while a separate connection held an active uncommitted write transaction in WAL mode.
+- The snapshot included previously committed business data and excluded the uncommitted row.
+- Pending, in-flight, acknowledged, and conflict outbox statuses and their per-device sequences survived the snapshot.
+- The snapshot passed `PRAGMA integrity_check` and `PRAGMA foreign_key_check`.
+- A truncated snapshot was rejected by integrity verification while source data remained readable and unchanged at the row level.
+- Copying the completed snapshot to a separate temporary restore target produced a healthy, readable database.
+
+CI:
+- Push Run #134: PASS — https://github.com/aungkhaingtun999/akt-mm-pos-v4/actions/runs/49574018112.
+- Pull request Run #135: PASS — https://github.com/aungkhaingtun999/akt-mm-pos-v4/actions/runs/49574033873.
+
+Limitations: this is an initial synthetic WAL snapshot rehearsal, not a production backup service. It does not yet test application process locking, full restore replacement, disk-full/crash injection, Windows file replacement semantics, encryption packaging, or device-transfer recovery.
