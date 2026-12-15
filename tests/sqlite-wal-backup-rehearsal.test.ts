@@ -38,7 +38,7 @@ function openSource(databasePath: string): DatabaseSync {
 }
 
 function createSnapshot(sourcePath: string, destinationPath: string): void {
-  const reader = new DatabaseSync(sourcePath, { readOnly: true, timeout: 5000 });
+  const reader = new DatabaseSync(sourcePath, { timeout: 5000 });
   try {
     const escaped = destinationPath.replace(/'/gu, "''");
     reader.exec(`VACUUM INTO '${escaped}'`);
