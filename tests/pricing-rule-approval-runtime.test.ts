@@ -548,3 +548,50 @@ test('Checker can approve multiple wholesale tiers and customer-specific prices 
   assert.equal(active.find((rule: any) => rule.id === 'runtime-special-customer-1').customerId, 'cust_mm_1');
   assert.equal(active.find((rule: any) => rule.id === 'runtime-special-customer-2').customerId, 'cust_mm_2');
 });
+
+test('new rule IDs cannot duplicate an approved customer special or pending wholesale tier selector', async () => {
+  const db = await readDb();
+  db.pricingRules.push({
+    id: 'runtime-existing-special', tenantId, productId, variantId,
+    kind: 'customer_special', customerId: 'cust_mm_1', version: 1,
+    unitPriceMmk: 2600, status: 'approved',
+    effectiveFrom: '2026-01-01T00:00:00.000Z',
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+  });
+  await writeDb(db);
+
+  const duplicateSpecial = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'pricing_rule_upsert', tenantId, productId,
+    summary: 'Duplicate customer special',
+    payload: {
+      ruleId: 'runtime-duplicate-special-id', version: 1, kind: 'customer_special',
+      productId, variantId, customerId: 'cust_mm_1', unitPriceMmk: 2500,
+      effectiveFrom: '2026-12-15T00:00:00.000Z',
+    },
+  });
+  assert.equal(duplicateSpecial.status, 409);
+  assert.match(duplicateSpecial.body.error, /customer-special rule already exists or is pending/);
+
+  const firstTier = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'pricing_rule_upsert', tenantId, productId,
+    summary: 'First wholesale tier request',
+    payload: {
+      ruleId: 'runtime-pending-tier', version: 1, kind: 'wholesale',
+      productId, variantId, minQuantity: 6, unitPriceMmk: 2400,
+      effectiveFrom: '2026-12-15T00:00:00.000Z',
+    },
+  });
+  assert.equal(firstTier.status, 201);
+
+  const duplicateTier = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'pricing_rule_upsert', tenantId, productId,
+    summary: 'Duplicate wholesale tier request',
+    payload: {
+      ruleId: 'runtime-duplicate-tier-id', version: 1, kind: 'wholesale',
+      productId, variantId, minQuantity: 6, unitPriceMmk: 2300,
+      effectiveFrom: '2026-12-15T00:00:00.000Z',
+    },
+  });
+  assert.equal(duplicateTier.status, 409);
+  assert.match(duplicateTier.body.error, /wholesale tier already exists or is pending/);
+});
