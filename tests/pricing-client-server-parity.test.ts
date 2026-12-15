@@ -44,7 +44,7 @@ test('client preview and server checkout produce identical price snapshots for t
   const rules: PricingRule[] = [
     approvedRule({ id: 'parity-promotion', kind: 'promotion', unitPriceMmk: 8750.25 }),
     approvedRule({ id: 'parity-wholesale', kind: 'wholesale', minQuantity: 5, unitPriceMmk: 8200 }),
-    approvedRule({ id: 'parity-minimum', kind: 'minimum', minimumSellingPriceMmk: 8000 }),
+    approvedRule({ id: 'parity-minimum', kind: 'minimum', minimumSellingPriceMmk: 7800 }),
     approvedRule({ id: 'parity-customer', kind: 'customer_special', customerId: 'cus_parity', unitPriceMmk: 7900 }),
   ];
   const request = {
