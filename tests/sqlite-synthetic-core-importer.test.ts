@@ -466,3 +466,99 @@ test('synthetic importer canonical relational projections match every source fie
     db.close();
   }
 });
+
+test('synthetic importer canonical relational projections match staff, shifts, tables, credit and item ledger', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    importSyntheticCoreFixture(db, source);
+
+    const staff = source.staff[0];
+    assert.deepEqual(
+      db.prepare(`SELECT id,tenant_id,name,email,role,active,created_at FROM staff_members WHERE id=?`).get(staff.id)
+        ? { ...(db.prepare(`SELECT id,tenant_id,name,email,role,active,created_at FROM staff_members WHERE id=?`).get(staff.id) as Record<string, unknown>) }
+        : null,
+      {
+        id: staff.id, tenant_id: staff.tenantId, name: staff.name, email: staff.email,
+        role: staff.role, active: 1, created_at: staff.createdAt,
+      },
+    );
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT tenant_id,staff_id,view_cost_price,apply_discount,process_refund,manage_catalog,
+        request_catalog_changes,approve_catalog_changes,close_shift,edit_settings
+        FROM staff_permissions WHERE staff_id=?`).get(staff.id) as Record<string, unknown>) },
+      {
+        tenant_id: staff.tenantId, staff_id: staff.id, view_cost_price: 0, apply_discount: 0,
+        process_refund: 0, manage_catalog: 0, request_catalog_changes: 1,
+        approve_catalog_changes: 0, close_shift: 1, edit_settings: 0,
+      },
+    );
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT tenant_id,staff_id,password_hash,has_password,updated_at
+        FROM staff_local_credentials WHERE staff_id=?`).get(staff.id) as Record<string, unknown>) },
+      {
+        tenant_id: staff.tenantId, staff_id: staff.id, password_hash: staff.passwordHash,
+        has_password: 1, updated_at: staff.createdAt,
+      },
+    );
+
+    const shift = source.shifts[0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT id,tenant_id,cashier_id,cashier_name,status,opened_at,closed_at,
+        opening_cash_minor,cash_sales_minor,digital_sales_minor,credit_sales_minor,refund_cash_minor,
+        credit_collected_cash_minor,expected_cash_minor,actual_cash_minor,variance_minor,order_count
+        FROM shift_sessions WHERE id=?`).get(shift.id) as Record<string, unknown>) },
+      {
+        id: shift.id, tenant_id: shift.tenantId, cashier_id: shift.cashierId,
+        cashier_name: shift.cashierName, status: shift.status, opened_at: shift.openedAt,
+        closed_at: null, opening_cash_minor: 100000, cash_sales_minor: 320000,
+        digital_sales_minor: 0, credit_sales_minor: 0, refund_cash_minor: 0,
+        credit_collected_cash_minor: 0, expected_cash_minor: 420000,
+        actual_cash_minor: null, variance_minor: null, order_count: shift.orderCount,
+      },
+    );
+
+    const table = source.tables[0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT id,tenant_id,label,seats,status,active_order_id
+        FROM restaurant_tables WHERE id=?`).get(table.id) as Record<string, unknown>) },
+      {
+        id: table.id, tenant_id: table.tenantId, label: table.label, seats: table.seats,
+        status: table.status, active_order_id: table.activeOrderId,
+      },
+    );
+
+    const credit = source.creditTransactions[0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT id,tenant_id,customer_id,customer_name_snapshot,transaction_type,
+        amount_minor,balance_after_minor,payment_channel,order_id,order_display_id,note,recorded_by,created_at
+        FROM credit_transactions WHERE id=?`).get(credit.id) as Record<string, unknown>) },
+      {
+        id: credit.id, tenant_id: credit.tenantId, customer_id: credit.customerId,
+        customer_name_snapshot: credit.customerName, transaction_type: credit.type,
+        amount_minor: 50000, balance_after_minor: 50000, payment_channel: null,
+        order_id: credit.orderId, order_display_id: credit.orderDisplayId,
+        note: credit.note, recorded_by: credit.recordedBy, created_at: credit.createdAt,
+      },
+    );
+
+    const ledger = source.itemLedger[0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT id,tenant_id,product_id,product_title_snapshot,variant_id,
+        variant_title_snapshot,sku_snapshot,entry_type,quantity_delta,balance_after,
+        unit_cost_minor,unit_price_minor,reference_id,note,actor_name,created_at
+        FROM item_ledger WHERE id=?`).get(ledger.id) as Record<string, unknown>) },
+      {
+        id: ledger.id, tenant_id: ledger.tenantId, product_id: ledger.productId,
+        product_title_snapshot: ledger.productTitle, variant_id: ledger.variantId,
+        variant_title_snapshot: ledger.variantTitle, sku_snapshot: ledger.sku,
+        entry_type: ledger.type, quantity_delta: '12.5', balance_after: '12.5',
+        unit_cost_minor: 210000, unit_price_minor: 320000,
+        reference_id: ledger.referenceId, note: ledger.note,
+        actor_name: ledger.actorName, created_at: ledger.createdAt,
+      },
+    );
+  } finally {
+    db.close();
+  }
+});
