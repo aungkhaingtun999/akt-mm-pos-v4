@@ -147,3 +147,18 @@ Verification:
 - Both runs completed npm install, typecheck, build, all schema/compatibility/value suites and the expanded synthetic importer suite successfully.
 
 These tests remain synthetic-only. No customer JSON, customer SQLite database, runtime route, production Supabase object, or deployment was accessed or changed. The tests do not establish customer-file byte integrity or production backup/restore readiness.
+
+### Exact rounding boundaries and large-value checks — 2026-12-15
+
+The pure conversion contract suite now explicitly verifies:
+- MMK rounding immediately below, at, and above half-cent boundaries (0.0049, 0.0050, 0.0051; and 1.0049, 1.0050, 1.0051).
+- Negative half-up behavior at -0.0050.
+- The largest supported integer minor-unit value (Number.MAX_SAFE_INTEGER) and rejection of the next cent above that limit.
+- Large quantity decimal strings and very small fractional quantities remain exact canonical TEXT without conversion through JavaScript Number or SQLite REAL.
+
+Verification:
+- Commit 6c745d5ab35e98f3c6f996528ed6e31421c6ba13 added the boundary tests.
+- Push Run #125: PASS — https://github.com/aungkhaingtun999/akt-mm-pos-v4/actions/runs/49572945353.
+- Pull request Run #126: PASS — https://github.com/aungkhaingtun999/akt-mm-pos-v4/actions/runs/49572961553.
+
+These are synthetic conversion contracts only. They do not qualify production database backup/restore, customer-file integrity, runtime migration, or cloud synchronization.
