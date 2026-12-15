@@ -216,6 +216,17 @@ export class LocalSqliteOutboxPoc {
     }));
   }
 
+  markInFlight(operationId: string): boolean {
+    const result = this.database.prepare(`
+      UPDATE outbox_operations
+         SET status = 'in_flight',
+             attempts = attempts + 1,
+             updated_at = ?
+       WHERE operation_id = ? AND status IN ('pending', 'in_flight')
+    `).run(new Date().toISOString(), operationId);
+    return Number(result.changes) === 1;
+  }
+
   acknowledge(operationId: string, cloudReceipt: unknown): boolean {
     const receipt = canonicalJson(cloudReceipt);
     const result = this.database.prepare(`
