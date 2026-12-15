@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+import { hashPassword } from '../server/auth.ts';
+import { createInitialDatabase } from '../server/seed.ts';
+
+const port = 3317;
+const baseUrl = `http://127.0.0.1:${port}`;
+const password = 'Cashier-E2E-2026!';
+const email = 'ayechan@mingalarmart.mm';
+const cashierId = 'stf_mm_cashier';
+const tenantId = 'ten_mingalar_mart';
+const dataDir = await mkdtemp(path.join(os.tmpdir(), 'akt-mm-cashier-e2e-'));
+const db = createInitialDatabase();
+const template = db.orders.find((order) => order.tenantId === tenantId);
+assert.ok(template, 'Expected a seeded tenant order for the isolated E2E fixture.');
+const now = new Date().toISOString();
+const cashier = db.staff.find((member) => member.id === cashierId);
+assert.ok(cashier, 'Expected the seeded cashier account.');
+cashier.passwordHash = hashPassword(password);
+
+db.orders = [
+  { ...template, id: 'e2e-own-order', displayId: 'E2E-OWN-CASHIER', cashierId, cashierName: cashier.name, createdAt: now },
+  { ...template, id: 'e2e-other-order', displayId: 'E2E-OTHER-CASHIER', cashierId: 'stf_mm_other_cashier', cashierName: 'Other Cashier', createdAt: now },
+  { ...template, id: 'e2e-legacy-order', displayId: 'E2E-LEGACY-UNASSIGNED', cashierId: undefined, cashierName: 'Legacy Cashier', createdAt: now },
+];
+db.shifts = [
+  { id: 'e2e-own-shift', tenantId, cashierId, cashierName: cashier.name, status: 'closed', openedAt: now, closedAt: now, openingCashMmk: 0, cashSalesMmk: 1000, digitalSalesMmk: 0, expectedCashMmk: 1000, actualCashMmk: 1000, orderCount: 1 },
+  { id: 'e2e-other-shift', tenantId, cashierId: 'stf_mm_other_cashier', cashierName: 'Other Cashier', status: 'closed', openedAt: now, closedAt: now, openingCashMmk: 0, cashSalesMmk: 2000, digitalSalesMmk: 0, expectedCashMmk: 2000, actualCashMmk: 2000, orderCount: 1 },
+  { id: 'e2e-legacy-shift', tenantId, cashierId: undefined, cashierName: 'Legacy Cashier', status: 'closed', openedAt: now, closedAt: now, openingCashMmk: 0, cashSalesMmk: 3000, digitalSalesMmk: 0, expectedCashMmk: 3000, actualCashMmk: 3000, orderCount: 1 },
+];
+
+const dbFile = path.join(dataDir, 'kala-pos-db.json');
+await writeFile(dbFile, JSON.stringify(db), 'utf8');
+
+const env = {
+  ...process.env,
+  NODE_ENV: 'development',
+  AKT_MM_POS_TEST_MODE: '1',
+  AKT_MM_POS_DATA_DIR: dataDir,
+  AKT_MM_POS_PORT: String(port),
+  AKT_MM_POS_SUPABASE_REQUIRED: '0',
+  SUPABASE_URL: '',
+  SUPABASE_SECRET_KEY: '',
+  SUPABASE_SERVICE_ROLE_KEY: '',
+  SUPABASE_KEY: '',
+  SESSION_SECRET: 'isolated-e2e-session-secret-2026-12-16-do-not-use-in-production',
+};
+const server = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'dev'], {
+  cwd: process.cwd(),
+  env,
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+let serverOutput = '';
+server.stdout.on('data', (chunk) => { serverOutput += chunk.toString(); });
+server.stderr.on('data', (chunk) => { serverOutput += chunk.toString(); });
+
+let browser;
+try {
+  let ready = false;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (server.exitCode !== null) throw new Error(`Isolated server exited early.\n${serverOutput}`);
+    try {
+      const response = await fetch(`${baseUrl}/api/auth/status`);
+      if (response.ok) { ready = true; break; }
+    } catch {}
+    await delay(500);
+  }
+  assert.equal(ready, true, `Isolated server did not become ready.\n${serverOutput}`);
+
+  browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+  const page = await browser.newPage();
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await page.locator('input[type="email"]').fill(email);
+  await page.locator('input[type="password"]').fill(password);
+  const bootstrapPromise = page.waitForResponse((response) =>
+    response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
+  );
+  await page.getByRole('button', { name: 'Continue' }).click();
+  const bootstrapResponse = await bootstrapPromise;
+  assert.equal(bootstrapResponse.status(), 200, 'Cashier bootstrap should succeed.');
+  const bootstrap = await bootstrapResponse.json();
+
+  assert.deepEqual(
+    bootstrap.orders.map((order) => order.displayId),
+    ['E2E-OWN-CASHIER'],
+    'Server bootstrap must not send another cashier or legacy order to this cashier.',
+  );
+  assert.deepEqual(
+    bootstrap.shifts.map((shift) => shift.id),
+    ['e2e-own-shift'],
+    'Server bootstrap must not send another cashier or legacy shift to this cashier.',
+  );
+
+  await page.getByRole('button', { name: /Reports, Shifts & Expenses/ }).click();
+  await page.getByText(/My Sales/).waitFor({ timeout: 10000 });
+  await page.getByText('E2E-OWN-CASHIER', { exact: true }).waitFor({ timeout: 10000 });
+  assert.equal(await page.getByText('E2E-OTHER-CASHIER', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('E2E-LEGACY-UNASSIGNED', { exact: true }).count(), 0);
+  assert.deepEqual(pageErrors, [], `Browser runtime errors: ${pageErrors.join('; ')}`);
+
+  console.log('CASHIER BROWSER E2E PASS');
+  console.log('Verified: authenticated cashier sees own sales only; other-cashier and legacy orders/shifts are excluded server-side.');
+} finally {
+  if (browser) await browser.close();
+  server.kill('SIGTERM');
+  await delay(300);
+  await rm(dataDir, { recursive: true, force: true });
+}
