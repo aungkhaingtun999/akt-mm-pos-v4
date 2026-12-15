@@ -355,3 +355,120 @@ test('reusing a refund idempotency key with a different payload is rejected with
   assert.equal(ledgerAfterConflict, ledgerBeforeConflict);
   assert.equal(afterConflict.orders.find((item: any) => item.id === order.id).refundedItems.length, 1);
 });
+
+
+test('refund selects the exact sale line when one variant was sold with different modifiers and prices', async () => {
+  await resetDb();
+  const db = await readDb();
+  const product = db.products.find((item: any) => item.id === productId);
+  const variant = product.variants.find((item: any) => item.id === variantId);
+  const saleTimeCost = variant.costMmk;
+  product.modifiers = [
+    { id: 'refund_size', name: 'Serving', required: true, options: [
+      { id: 'refund_regular', label: 'Regular', extraMmk: 0 },
+    ] },
+    { id: 'refund_addon', name: 'Add-ons', required: false, options: [
+      { id: 'refund_oat', label: 'Oat Milk', extraMmk: 1500 },
+    ] },
+  ];
+  await writeDb(db);
+
+  const sale = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'f5000000-0000-4000-8000-000000000001',
+    tenantId,
+    customerName: 'Repeated Variant Different Modifiers',
+    paymentMethod: 'cash',
+    discountMmk: 0,
+    items: [
+      { productId, variantId, quantity: 1, modifiers: [
+        { groupName: 'Serving', optionLabel: 'Regular', extraMmk: 0 },
+      ] },
+      { productId, variantId, quantity: 1, modifiers: [
+        { groupName: 'Serving', optionLabel: 'Regular', extraMmk: 0 },
+        { groupName: 'Add-ons', optionLabel: 'Oat Milk', extraMmk: 1500 },
+      ] },
+    ],
+  });
+  assert.equal(sale.status, 201, JSON.stringify(sale.body));
+  const [baseLine, addonLine] = sale.body.order.items;
+  assert.notEqual(baseLine.id, addonLine.id);
+  assert.equal(baseLine.unitPriceMmk, 3200);
+  assert.equal(addonLine.unitPriceMmk, 4700);
+
+  const firstRefund = await api(`/api/orders/${sale.body.order.id}/refund`, ownerToken, 'POST', {
+    action: 'refund',
+    idempotencyKey: 'f5000000-0000-4000-8000-000000000002',
+    reason: 'Return add-on line only',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ orderLineId: addonLine.id, productId, variantId, quantity: 1 }],
+  });
+  assert.equal(firstRefund.status, 200, JSON.stringify(firstRefund.body));
+  assert.equal(firstRefund.body.refundAmountMmk, 4700);
+  assert.equal(firstRefund.body.order.status, 'partial_refund');
+  assert.equal(firstRefund.body.order.refundedItems[0].orderLineId, addonLine.id);
+  assert.equal(firstRefund.body.order.refundedItems[0].amountMmk, 4700);
+
+  const afterFirst = await readDb();
+  const firstLedger = afterFirst.itemLedger.filter((entry: any) =>
+    entry.referenceId === sale.body.order.displayId && entry.type === 'return_restock'
+  );
+  assert.equal(firstLedger.length, 1);
+  assert.equal(firstLedger[0].unitCostMmk, saleTimeCost);
+
+  const finalRefund = await api(`/api/orders/${sale.body.order.id}/refund`, ownerToken, 'POST', {
+    action: 'refund',
+    idempotencyKey: 'f5000000-0000-4000-8000-000000000003',
+    reason: 'Return base line',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ orderLineId: baseLine.id, productId, variantId, quantity: 1 }],
+  });
+  assert.equal(finalRefund.status, 200, JSON.stringify(finalRefund.body));
+  assert.equal(finalRefund.body.refundAmountMmk, 3200);
+  assert.equal(finalRefund.body.order.status, 'refunded');
+  assert.deepEqual(
+    finalRefund.body.order.refundedItems.map((item: any) => item.orderLineId).sort(),
+    [baseLine.id, addonLine.id].sort(),
+  );
+});
+
+test('legacy refund request without line identity is rejected when a variant has multiple sale lines', async () => {
+  await resetDb();
+  const db = await readDb();
+  const product = db.products.find((item: any) => item.id === productId);
+  product.modifiers = [
+    { id: 'legacy_size', name: 'Serving', required: true, options: [
+      { id: 'legacy_regular', label: 'Regular', extraMmk: 0 },
+    ] },
+    { id: 'legacy_addon', name: 'Add-ons', required: false, options: [
+      { id: 'legacy_oat', label: 'Oat Milk', extraMmk: 1500 },
+    ] },
+  ];
+  await writeDb(db);
+  const sale = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'f6000000-0000-4000-8000-000000000001',
+    tenantId,
+    customerName: 'Legacy Ambiguous Refund',
+    paymentMethod: 'cash',
+    discountMmk: 0,
+    items: [
+      { productId, variantId, quantity: 1, modifiers: [{ groupName: 'Serving', optionLabel: 'Regular', extraMmk: 0 }] },
+      { productId, variantId, quantity: 1, modifiers: [
+        { groupName: 'Serving', optionLabel: 'Regular', extraMmk: 0 },
+        { groupName: 'Add-ons', optionLabel: 'Oat Milk', extraMmk: 1500 },
+      ] },
+    ],
+  });
+  assert.equal(sale.status, 201, JSON.stringify(sale.body));
+  const result = await api(`/api/orders/${sale.body.order.id}/refund`, ownerToken, 'POST', {
+    action: 'refund',
+    idempotencyKey: 'f6000000-0000-4000-8000-000000000002',
+    reason: 'Legacy client cannot identify line',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ productId, variantId, quantity: 1 }],
+  });
+  assert.equal(result.status, 400);
+  assert.match(result.body.error, /exact sale line/);
+});
