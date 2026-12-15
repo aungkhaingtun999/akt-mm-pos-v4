@@ -3173,16 +3173,24 @@ export async function startServer() {
       }
 
       const modExtra = (reqItem.modifiers || []).reduce((acc, m) => acc + (m.extraMmk || 0), 0);
-      const pricing = calculatePriceFromRules({
-        rules: db.pricingRules || [],
-        tenantId: tenant.id,
-        productId: product.id,
-        variantId: variant.id,
-        customerId: pricingCustomerId,
-        retailPriceMmk: variant.priceMmk,
-        quantity: qty,
-        asOf: pricingAsOf,
-      });
+      let pricing;
+      try {
+        pricing = calculatePriceFromRules({
+          rules: db.pricingRules || [],
+          tenantId: tenant.id,
+          productId: product.id,
+          variantId: variant.id,
+          customerId: pricingCustomerId,
+          retailPriceMmk: variant.priceMmk,
+          quantity: qty,
+          asOf: pricingAsOf,
+        });
+      } catch (error) {
+        res.status(400).json({
+          error: error instanceof Error ? error.message : 'Unable to calculate an eligible selling price.',
+        });
+        return;
+      }
       const unitPriceMmk = pricing.unitPriceMmk + modExtra;
       const lineTotal = unitPriceMmk * qty;
       subtotalMmk += lineTotal;
