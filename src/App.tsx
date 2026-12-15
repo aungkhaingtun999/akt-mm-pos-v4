@@ -481,7 +481,7 @@ export default function App() {
       settlement: RefundSettlementMethod;
       restockItems: boolean;
       idempotencyKey: string;
-      items: Array<{ productId: string; variantId: string; quantity: number }>;
+      items: Array<{ orderLineId?: string; productId: string; variantId: string; quantity: number }>;
     }
   ) => {
     const res = await fetch(`/api/orders/${orderId}/refund`, {
