@@ -155,6 +155,7 @@ test('partial and final refund restock preserve sale-time cost after current pro
 
   const firstRefund = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
     action: 'refund',
+    idempotencyKey: '10000000-0000-4000-8000-000000000001',
     reason: 'Partial return runtime test',
     settlement: 'cash',
     restockItems: true,
@@ -175,6 +176,7 @@ test('partial and final refund restock preserve sale-time cost after current pro
 
   const finalRefund = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
     action: 'refund',
+    idempotencyKey: '10000000-0000-4000-8000-000000000002',
     reason: 'Final return runtime test',
     settlement: 'cash',
     restockItems: true,
@@ -213,6 +215,7 @@ test('damaged non-restocked refund ledger preserves sale-time cost after current
 
   const refund = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
     action: 'refund',
+    idempotencyKey: '10000000-0000-4000-8000-000000000003',
     reason: 'Damaged return runtime test',
     settlement: 'cash',
     restockItems: false,
@@ -247,6 +250,7 @@ test('legacy order without a sale-time cost snapshot falls back to current varia
 
   const refund = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
     action: 'refund',
+    idempotencyKey: '10000000-0000-4000-8000-000000000004',
     reason: 'Legacy order fallback runtime test',
     settlement: 'cash',
     restockItems: true,
@@ -261,4 +265,93 @@ test('legacy order without a sale-time cost snapshot falls back to current varia
   );
   assert.equal(fallbackEntries.length, 1);
   assert.equal(fallbackEntries[0].unitCostMmk, currentCost);
+});
+
+test('identical refund retry replays the original result without repeating stock, ledger, or settlement changes', async () => {
+  await resetDb();
+  const order = await createSale(1);
+  const idempotencyKey = '20000000-0000-4000-8000-000000000001';
+  const payload = {
+    action: 'refund',
+    idempotencyKey,
+    reason: 'Idempotent retry runtime test',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ productId, variantId, quantity: 1 }],
+  };
+
+  const first = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', payload);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.replayed, false);
+  assert.equal(first.body.order.status, 'refunded');
+
+  const dbAfterFirst = await readDb();
+  const firstVariant = dbAfterFirst.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId);
+  const firstLedgerCount = dbAfterFirst.itemLedger.filter((entry: any) =>
+    entry.referenceId === order.displayId && entry.type === 'return_restock'
+  ).length;
+  const firstShiftRefundTotal = dbAfterFirst.shifts.reduce((sum: number, shift: any) => sum + (shift.refundCashMmk || 0), 0);
+
+  const retry = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', payload);
+  assert.equal(retry.status, 200, JSON.stringify(retry.body));
+  assert.equal(retry.body.replayed, true);
+  assert.equal(retry.body.refundAmountMmk, first.body.refundAmountMmk);
+  assert.deepEqual(retry.body.order, first.body.order);
+
+  const dbAfterRetry = await readDb();
+  const retryVariant = dbAfterRetry.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId);
+  const retryLedgerCount = dbAfterRetry.itemLedger.filter((entry: any) =>
+    entry.referenceId === order.displayId && entry.type === 'return_restock'
+  ).length;
+  const retryShiftRefundTotal = dbAfterRetry.shifts.reduce((sum: number, shift: any) => sum + (shift.refundCashMmk || 0), 0);
+
+  assert.equal(retryVariant.inventoryQty, firstVariant.inventoryQty);
+  assert.equal(retryLedgerCount, firstLedgerCount);
+  assert.equal(retryShiftRefundTotal, firstShiftRefundTotal);
+  assert.equal(dbAfterRetry.refundIdempotencyRecords.filter((receipt: any) =>
+    receipt.orderId === order.id && receipt.requestId === idempotencyKey
+  ).length, 1);
+});
+
+test('reusing a refund idempotency key with a different payload is rejected without mutation', async () => {
+  await resetDb();
+  const order = await createSale(2);
+  const idempotencyKey = '20000000-0000-4000-8000-000000000002';
+  const firstPayload = {
+    action: 'refund',
+    idempotencyKey,
+    reason: 'First partial refund',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ productId, variantId, quantity: 1 }],
+  };
+  const first = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', firstPayload);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+
+  const beforeConflict = await readDb();
+  const stockBeforeConflict = beforeConflict.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  const ledgerBeforeConflict = beforeConflict.itemLedger.filter((entry: any) =>
+    entry.referenceId === order.displayId && entry.type === 'return_restock'
+  ).length;
+
+  const conflict = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    ...firstPayload,
+    reason: 'Changed payload must not reuse the key',
+    items: [{ productId, variantId, quantity: 1 }],
+  });
+  assert.equal(conflict.status, 409);
+  assert.match(conflict.body.error, /already used with a different request/);
+
+  const afterConflict = await readDb();
+  const stockAfterConflict = afterConflict.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  const ledgerAfterConflict = afterConflict.itemLedger.filter((entry: any) =>
+    entry.referenceId === order.displayId && entry.type === 'return_restock'
+  ).length;
+  assert.equal(stockAfterConflict, stockBeforeConflict);
+  assert.equal(ledgerAfterConflict, ledgerBeforeConflict);
+  assert.equal(afterConflict.orders.find((item: any) => item.id === order.id).refundedItems.length, 1);
 });
