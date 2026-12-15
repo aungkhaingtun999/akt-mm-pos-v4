@@ -438,14 +438,14 @@ begin
    );
 
   if exists (
-    select 1 from jsonb_array_elements(p_state->'planDefinitions') item
+    select 1 from jsonb_array_elements(p_state->'planDefinitions') as src(item)
     where jsonb_typeof(item) is distinct from 'object'
        or coalesce(item->>'tier', '') = ''
   ) then
     raise exception 'Akt_MM planDefinitions contains an invalid row' using errcode = '22023';
   end if;
   if exists (
-    select item->>'tier' from jsonb_array_elements(p_state->'planDefinitions') item
+    select item->>'tier' from jsonb_array_elements(p_state->'planDefinitions') as src(item)
     group by item->>'tier' having count(*) > 1
   ) then
     raise exception 'Akt_MM planDefinitions contains duplicate tiers' using errcode = '22023';
@@ -458,7 +458,7 @@ begin
   where not exists (select 1 from jsonb_array_elements(p_state->'planDefinitions') src(item) where src.item->>'tier' = target.tier);
 
   if exists (
-    select 1 from jsonb_array_elements(p_state->'refundIdempotencyRecords') item
+    select 1 from jsonb_array_elements(p_state->'refundIdempotencyRecords') as src(item)
     where jsonb_typeof(item) is distinct from 'object'
        or coalesce(item->>'tenantId', '') = ''
        or coalesce(item->>'requestId', '') = ''
@@ -503,17 +503,28 @@ commit;
   end if;
   if exists (
     select item->>'tenantId', item->>'requestId'
-    from jsonb_array_elements(p_state->'refundIdempotencyRecords') item
+    from jsonb_array_elements(p_state->'refundIdempotencyRecords') as src(item)
     group by item->>'tenantId', item->>'requestId' having count(*) > 1
   ) then
     raise exception 'Akt_MM refundIdempotencyRecords contains duplicate tenant/request ids' using errcode = '22023';
+  end if;
+  if exists (
+    select 1
+    from public.akt_mm_refund_receipts existing
+    join jsonb_array_elements(p_state->'refundIdempotencyRecords') as src(item)
+      on src.item->>'tenantId' = existing.tenant_id
+     and src.item->>'requestId' = existing.request_id
+    where existing.request_fingerprint is distinct from src.item->>'requestFingerprint'
+  ) then
+    raise exception 'AKT_MM_REFUND_IDEMPOTENCY_CONFLICT: request id already belongs to a different payload'
+      using errcode = '23505';
   end if;
   insert into public.akt_mm_refund_receipts
     (tenant_id, request_id, order_id, request_fingerprint, response_order, refund_amount_mmk, created_at)
   select item->>'tenantId', item->>'requestId', item->>'orderId',
          item->>'requestFingerprint', item->'responseOrder',
          (item->>'refundAmountMmk')::numeric(18,2), (item->>'createdAt')::timestamptz
-  from jsonb_array_elements(p_state->'refundIdempotencyRecords') item
+  from jsonb_array_elements(p_state->'refundIdempotencyRecords') as src(item)
   on conflict (tenant_id, request_id) do update
     set order_id = excluded.order_id, request_fingerprint = excluded.request_fingerprint,
         response_order = excluded.response_order, refund_amount_mmk = excluded.refund_amount_mmk,
