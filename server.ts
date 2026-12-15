@@ -63,6 +63,7 @@ import type {
   TenantStatus,
 } from './src/types/pos.ts';
 import { PLAN_CATALOG } from './src/types/pos.ts';
+import { validatePricingRuleDraft, validatePricingRuleIdentity, validatePricingRuleVersion } from './server/pricing-rule-guard.ts';
 import {
   createTotpProvisioningUri,
   decryptTotpSecret,
@@ -799,23 +800,29 @@ function applyInventoryApproval(
       const kind = payload.kind;
       const existingIndex = (db.pricingRules || []).findIndex((rule) => rule.id === ruleId && rule.tenantId === tenant.id);
       const existing = existingIndex >= 0 ? db.pricingRules![existingIndex] : undefined;
-      if (!ruleId || !Number.isSafeInteger(version) || version < 1) throw new Error('A stable ruleId and positive integer version are required.');
-      if (existing ? version !== existing.version + 1 : version !== 1) throw new Error('Pricing rule version is stale or does not start at version 1.');
-      if (existing && (!approval.beforeSnapshot || hasApprovalSnapshotConflict(existing, approval.beforeSnapshot))) throw new Error('Pricing rule changed after submission. Refresh and submit a new version.');
-      if (existing && (existing.productId !== payload.productId || existing.variantId !== payload.variantId || existing.kind !== kind)) throw new Error('Pricing rule identity fields cannot change across versions.');
+      const versionError = validatePricingRuleVersion(existing, ruleId, version);
+      if (versionError) throw new Error(versionError);
+      if (existing && (!approval.beforeSnapshot || hasApprovalSnapshotConflict(existing, approval.beforeSnapshot))) throw new Error('Pricing rule changed after the request was submitted. Refresh and submit a new version.');
+      const identityError = validatePricingRuleIdentity(existing, { productId: String(payload.productId), variantId: String(payload.variantId), kind });
+      if (identityError) throw new Error(identityError);
       if (!existing && approval.beforeSnapshot) throw new Error('Pricing rule snapshot is invalid.');
       if (kind === 'customer_special' && !db.customers.some((customer) => customer.id === payload.customerId && customer.tenantId === tenant.id)) throw new Error('Customer special price customer does not belong to this tenant.');
-      if (!['customer_special', 'promotion', 'wholesale', 'minimum'].includes(kind)) throw new Error('Unsupported pricing rule kind.');
       const variant = productById(payload.productId).variants.find((item) => item.id === payload.variantId);
       if (!variant) throw new Error('Pricing rule variant does not exist in this product.');
-      const from = payload.effectiveFrom ? Date.parse(String(payload.effectiveFrom)) : Number.NaN;
-      const to = payload.effectiveTo ? Date.parse(String(payload.effectiveTo)) : undefined;
-      if (!Number.isFinite(from) || (to !== undefined && (!Number.isFinite(to) || to < from))) throw new Error('Pricing rule effective dates are invalid.');
       const price = Number(payload.unitPriceMmk);
       const minimum = Number(payload.minimumSellingPriceMmk);
-      if (kind === 'minimum' ? (!Number.isFinite(minimum) || minimum < 0) : (!Number.isFinite(price) || price <= 0)) throw new Error('Pricing rule price must be a valid non-negative amount.');
-      if (kind === 'wholesale' && (!Number.isSafeInteger(Number(payload.minQuantity)) || Number(payload.minQuantity) < 1)) throw new Error('Wholesale minimum quantity must be a positive integer.');
-      if (kind === 'customer_special' && !String(payload.customerId || '').trim()) throw new Error('Customer special price requires a customerId.');
+      const draftError = validatePricingRuleDraft({
+        ruleId, version, kind, productId: String(payload.productId), variantId: String(payload.variantId),
+        ...(payload.unitPriceMmk !== undefined ? { unitPriceMmk: price } : {}),
+        ...(payload.minimumSellingPriceMmk !== undefined ? { minimumSellingPriceMmk: minimum } : {}),
+        ...(payload.minQuantity !== undefined ? { minQuantity: Number(payload.minQuantity) } : {}),
+        ...(payload.customerId !== undefined ? { customerId: String(payload.customerId) } : {}),
+        ...(payload.effectiveFrom !== undefined ? { effectiveFrom: String(payload.effectiveFrom) } : {}),
+        ...(payload.effectiveTo !== undefined ? { effectiveTo: String(payload.effectiveTo) } : {}),
+      });
+      if (draftError) throw new Error(draftError);
+      const from = Date.parse(String(payload.effectiveFrom));
+      const to = payload.effectiveTo ? Date.parse(String(payload.effectiveTo)) : undefined;
       const now = new Date().toISOString();
       const next: PricingRule = {
         id: ruleId, tenantId: tenant.id, productId: product.id, variantId: variant.id,
