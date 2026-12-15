@@ -930,3 +930,214 @@ test('synthetic JSON source bytes and SHA-256 remain unchanged during SQLite imp
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('synthetic importer handles multiple records and optional-field edge cases across collections', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    const baseStaff = source.staff[0];
+    source.staff.push({
+      ...baseStaff,
+      id: 'staff-B',
+      name: 'Inactive Manager',
+      email: 'manager@example.test',
+      role: 'manager',
+      passwordHash: undefined,
+      hasPassword: false,
+      active: false,
+      permissions: {
+        viewCostPrice: true, applyDiscount: true, processRefund: true, manageCatalog: true,
+        closeShift: false, editSettings: true,
+      },
+    });
+
+    source.shifts.push({
+      id: 'shift-B', tenantId: 't-A', cashierId: 'staff-B', cashierName: 'Inactive Manager',
+      status: 'closed', openedAt: '2026-12-14T01:00:00.000Z', closedAt: '2026-12-14T09:00:00.000Z',
+      openingCashMmk: 500, cashSalesMmk: 1000, digitalSalesMmk: 250, creditSalesMmk: 125,
+      refundCashMmk: 50, creditCollectedCashMmk: 75, expectedCashMmk: 1700,
+      actualCashMmk: 1650, varianceMmk: -50, orderCount: 3,
+    });
+    source.tables.push({
+      id: 'table-B', tenantId: 't-A', label: 'Table B', seats: 2, status: 'available',
+    });
+    source.creditTransactions.push({
+      id: 'credit-B', tenantId: 't-A', customerId: 'c-A', customerName: 'Customer A',
+      type: 'repayment', amountMmk: 125, balanceAfterMmk: 375,
+      paymentChannel: 'cash', note: 'Cash repayment', recordedBy: 'Manager',
+      createdAt: '2026-12-15T02:30:00.000Z',
+    });
+    source.itemLedger.push({
+      id: 'ledger-B', tenantId: 't-A', productId: 'p-A', productTitle: 'Tea',
+      variantId: 'v-A', variantTitle: 'Bottle', sku: 'TEA-1', type: 'damage_out',
+      qtyDelta: -0.25, balanceAfter: 12.25, referenceId: 'DAMAGE-1',
+      note: 'Damaged stock', actorName: 'Manager', createdAt: '2026-12-15T00:30:00.000Z',
+    });
+    source.inventoryApprovalRequests.push({
+      id: 'approval-B', tenantId: 't-A', action: 'pricing_rule_upsert', status: 'approved',
+      makerId: 'staff-A', makerName: 'Synthetic Cashier', makerRole: 'cashier',
+      summary: 'Approve pricing update', payload: { variantId: 'v-A', unitPriceMmk: 3100 },
+      beforeSnapshot: { unitPriceMmk: 3200 }, createdAt: '2026-12-15T03:30:00.000Z',
+      checkerId: 'staff-B', checkerName: 'Inactive Manager',
+      reviewedAt: '2026-12-15T03:45:00.000Z', reviewNote: 'Checked',
+      appliedAt: '2026-12-15T03:46:00.000Z',
+    });
+    source.pricingRules!.push({
+      id: 'pricing-B', tenantId: 't-A', productId: 'p-A', variantId: 'v-A',
+      kind: 'minimum', version: 2, minimumSellingPriceMmk: 2800,
+      customerId: 'c-A', minQuantity: 2.5, status: 'pending',
+      effectiveFrom: '2026-12-16T00:00:00.000Z',
+      effectiveTo: '2026-12-31T23:59:59.000Z',
+      createdAt: '2026-12-15T00:10:00.000Z', updatedAt: '2026-12-15T00:20:00.000Z',
+    });
+    source.expenses.push({
+      id: 'expense-B', tenantId: 't-A', category: 'rent', title: 'Shop rent',
+      amountMmk: 100000, paidFromCashDrawer: true, recordedBy: 'Owner',
+      createdAt: '2026-12-15T04:30:00.000Z',
+    });
+    source.heldTickets.push({
+      id: 'held-B', tenantId: 't-A', label: 'Walk-in', customerName: '',
+      discountMmk: 12.5, items: [], createdAt: '2026-12-15T05:30:00.000Z',
+    });
+    source.adminAuditLogs.push({
+      id: 'audit-B', actorName: 'Platform Admin', actorRole: 'super_admin',
+      tenantName: '', action: 'GLOBAL_TEST', detail: '',
+      createdAt: '2026-12-15T06:30:00.000Z',
+    });
+    source.rentalInvoices.push({
+      id: 'invoice-B', invoiceNumber: 'INV-B', tenantId: 't-A', tenantName: 'Synthetic Shop',
+      planTier: 'starter', billingCycle: 'yearly', amountMmk: 350000,
+      paymentChannel: 'bank_transfer', referenceNo: '', status: 'pending',
+      periodLabel: '2027', createdAt: '2026-12-15T07:30:00.000Z',
+    });
+    source.locations!.push({
+      id: 'location-B', tenantId: 't-A', name: 'Closed Branch', code: 'BR2',
+      address: 'No. 2 Road', phone: '0911111111', isActive: false,
+      createdAt: '2026-12-15T00:10:00.000Z',
+    });
+    source.planDefinitions!.push({
+      tier: 'pro', name: 'Pro', targetAudience: 'Growing stores',
+      monthlyFeeMmk: 75000, maxProducts: 500, maxStaff: 10, maxLocations: 3,
+      offlineSync: true, isActive: false,
+    });
+    source.refundIdempotencyRecords!.push({
+      ...source.refundIdempotencyRecords![0],
+      requestId: 'refund-request-B',
+      requestFingerprint: 'b'.repeat(64),
+      refundAmountMmk: 100,
+      createdAt: '2026-12-15T08:30:00.000Z',
+    });
+    source.platformConfig = {
+      ...source.platformConfig,
+      superAdminPasswordConfigured: true,
+      superAdminEnvControlled: false,
+      superAdminName: 'Local Platform Admin',
+      superAdminTotpEnabled: true,
+      superAdminTotpSecretIv: 'iv-local',
+      superAdminTotpSecretAuthTag: 'tag-local',
+      superAdminTotpLastCounter: 12345,
+      broadcastNotice: 'Synthetic notice',
+    };
+
+    importSyntheticCoreFixture(db, source);
+
+    const count = (table: string) =>
+      (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+    assert.equal(count('staff_members'), 2);
+    assert.equal(count('staff_permissions'), 2);
+    assert.equal(count('staff_local_credentials'), 2);
+    assert.equal(count('shift_sessions'), 2);
+    assert.equal(count('restaurant_tables'), 2);
+    assert.equal(count('credit_transactions'), 2);
+    assert.equal(count('item_ledger'), 2);
+    assert.equal(count('inventory_approval_requests'), 2);
+    assert.equal(count('pricing_rules'), 2);
+    assert.equal(count('expenses'), 2);
+    assert.equal(count('held_tickets'), 2);
+    assert.equal(count('admin_audit_logs'), 2);
+    assert.equal(count('rental_invoices'), 2);
+    assert.equal(count('branch_locations'), 2);
+    assert.equal(count('platform_plan_definitions'), 2);
+    assert.equal(count('refund_idempotency_receipts'), 2);
+
+    assert.deepEqual(
+      { ...(db.prepare('SELECT role,active FROM staff_members WHERE id=?').get('staff-B') as Record<string, unknown>) },
+      { role: 'manager', active: 0 },
+    );
+    assert.deepEqual(
+      { ...(db.prepare('SELECT password_hash,has_password FROM staff_local_credentials WHERE staff_id=?').get('staff-B') as Record<string, unknown>) },
+      { password_hash: null, has_password: 0 },
+    );
+    assert.deepEqual(
+      { ...(db.prepare('SELECT closed_at,credit_sales_minor,refund_cash_minor,credit_collected_cash_minor,actual_cash_minor,variance_minor FROM shift_sessions WHERE id=?').get('shift-B') as Record<string, unknown>) },
+      {
+        closed_at: '2026-12-14T09:00:00.000Z', credit_sales_minor: 12500,
+        refund_cash_minor: 5000, credit_collected_cash_minor: 7500,
+        actual_cash_minor: 165000, variance_minor: -5000,
+      },
+    );
+    assert.deepEqual(
+      { ...(db.prepare('SELECT payment_channel,order_id,order_display_id,amount_minor,balance_after_minor FROM credit_transactions WHERE id=?').get('credit-B') as Record<string, unknown>) },
+      { payment_channel: 'cash', order_id: null, order_display_id: null, amount_minor: 12500, balance_after_minor: 37500 },
+    );
+    assert.deepEqual(
+      { ...(db.prepare('SELECT quantity_delta,balance_after,unit_cost_minor,unit_price_minor FROM item_ledger WHERE id=?').get('ledger-B') as Record<string, unknown>) },
+      { quantity_delta: '-0.25', balance_after: '12.25', unit_cost_minor: null, unit_price_minor: null },
+    );
+    assert.deepEqual(
+      { ...(db.prepare('SELECT subject_key,before_snapshot_json,checker_id,reviewed_at,review_note,applied_at FROM inventory_approval_requests WHERE id=?').get('approval-B') as Record<string, unknown>) },
+      {
+        subject_key: 'v-A', before_snapshot_json: JSON.stringify({ unitPriceMmk: 3200 }),
+        checker_id: 'staff-B', reviewed_at: '2026-12-15T03:45:00.000Z',
+        review_note: 'Checked', applied_at: '2026-12-15T03:46:00.000Z',
+      },
+    );
+    assert.deepEqual(
+      { ...(db.prepare('SELECT unit_price_minor,minimum_selling_price_minor,customer_id,min_quantity,effective_from,effective_to FROM pricing_rules WHERE id=?').get('pricing-B') as Record<string, unknown>) },
+      {
+        unit_price_minor: null, minimum_selling_price_minor: 280000,
+        customer_id: 'c-A', min_quantity: '2.5',
+        effective_from: '2026-12-16T00:00:00.000Z', effective_to: '2026-12-31T23:59:59.000Z',
+      },
+    );
+    assert.deepEqual(
+      { ...(db.prepare('SELECT amount_minor,paid_from_cash_drawer FROM expenses WHERE id=?').get('expense-B') as Record<string, unknown>) },
+      { amount_minor: 10000000, paid_from_cash_drawer: 1 },
+    );
+    assert.deepEqual(
+      { ...(db.prepare('SELECT customer_phone,table_id,service_type,discount_minor FROM held_tickets WHERE id=?').get('held-B') as Record<string, unknown>) },
+      { customer_phone: null, table_id: null, service_type: null, discount_minor: 1250 },
+    );
+    assert.equal(
+      (db.prepare('SELECT tenant_id FROM admin_audit_logs WHERE id=?').get('audit-B') as { tenant_id: string | null }).tenant_id,
+      null,
+    );
+    assert.equal(
+      (db.prepare('SELECT paid_at FROM rental_invoices WHERE id=?').get('invoice-B') as { paid_at: string | null }).paid_at,
+      null,
+    );
+    assert.deepEqual(
+      { ...(db.prepare('SELECT address,phone,is_active FROM branch_locations WHERE id=?').get('location-B') as Record<string, unknown>) },
+      { address: 'No. 2 Road', phone: '0911111111', is_active: 0 },
+    );
+    assert.equal(
+      (db.prepare('SELECT offline_sync,is_active FROM platform_plan_definitions WHERE tier=?').get('pro') as { offline_sync: number; is_active: number }).offline_sync,
+      1,
+    );
+    assert.equal(
+      (db.prepare('SELECT is_active FROM platform_plan_definitions WHERE tier=?').get('pro') as { is_active: number }).is_active,
+      0,
+    );
+    assert.deepEqual(
+      { ...(db.prepare('SELECT super_admin_password_configured,super_admin_env_controlled,super_admin_name,super_admin_totp_enabled,super_admin_totp_secret_iv,super_admin_totp_secret_auth_tag,super_admin_totp_last_counter,broadcast_notice FROM local_platform_config WHERE singleton_id=1').get() as Record<string, unknown>) },
+      {
+        super_admin_password_configured: 1, super_admin_env_controlled: 0,
+        super_admin_name: 'Local Platform Admin', super_admin_totp_enabled: 1,
+        super_admin_totp_secret_iv: 'iv-local', super_admin_totp_secret_auth_tag: 'tag-local',
+        super_admin_totp_last_counter: 12345, broadcast_notice: 'Synthetic notice',
+      },
+    );
+  } finally {
+    db.close();
+  }
+});
