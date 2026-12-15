@@ -91,7 +91,9 @@ Verified commits and runs:
 - `ac511398c74d971287db57cfd40b467c7e3fe9c8` — Run #87 PASS: audit, invoice, location and plan catalog projections.
 - `292193f02693a306a020de251ee070146e1df28b` — Run #89 PASS: refund receipt and local platform config projections.
 
-This establishes field-by-field persistence mapping for the current synthetic fixture. It is **not yet a full canonical export/import equivalence proof**: the harness does not reconstruct every relational row into a canonical `PosDatabase` object, compare original customer JSON file bytes, or exercise a representative multi-record production-sized dataset. Those gates remain mandatory before any real migration.
+This establishes field-by-field persistence mapping for the current synthetic fixture. A test-only reconstruction now reads tenants, products/variants, customers, orders/items/modifiers back from SQLite and compares the canonical core projection against the source fixture after documented normalization. The test uses its own SQL mapping and does not call importer conversion helpers. A separate synthetic-file test hashes the serialized source fixture with SHA-256 and verifies the file bytes and length remain unchanged during import. Latest verified commit `8283da609e752b92bbe03e71dfeffaa34a1a6da1` (Run #93): core canonical reconstruction PASS. Latest verified commit `0ef7c06ee302da7687c5793c564fe0fad202f1bb` (Run #95): synthetic source byte/hash integrity test PASS.
+
+This is **not yet a full canonical export/import equivalence proof**: reconstruction currently covers only core collections, not every table/collection. The synthetic file hash test does not hash or touch any customer JSON file. Multi-record and edge-case fixtures, full collection reconstruction, and production backup/restore gates remain mandatory before any real migration.
 
 ### Remaining audit blockers
 
@@ -115,4 +117,4 @@ This establishes field-by-field persistence mapping for the current synthetic fi
 
 ## Decision gate
 
-Do not implement the importer until gaps 1–3 have an explicit schema/mapping decision. The additive schema proposal and synthetic importer contract harness now exist. The next safe action is to design and test canonical SQLite-to-PosDatabase reconstruction plus source-file hash verification, still using synthetic fixtures only. Do not wire the importer into runtime or process customer files until those gates and the offline-first recovery/outbox design are approved.
+Do not implement the importer until gaps 1–3 have an explicit schema/mapping decision. The additive schema proposal and synthetic importer contract harness now exist. The next safe action is to extend canonical SQLite-to-PosDatabase reconstruction to the remaining collections and add multi-record/edge-case synthetic fixtures. Source-file hash verification remains synthetic-only. Do not wire the importer into runtime or process customer files until those gates and the offline-first recovery/outbox design are approved.
