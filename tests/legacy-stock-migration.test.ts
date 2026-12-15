@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { migrateLegacyStockToSqlite } from '../server/legacy-stock-migration.ts';
@@ -40,8 +41,14 @@ function createDb(): DatabaseSync {
   return db;
 }
 
-function migrate(db: DatabaseSync, source = fixture(), sourceFileSha256 = SOURCE_HASH) {
-  return migrateLegacyStockToSqlite({ db: source, sqlite: db, sourceFileSha256, completedAt: COMPLETED_AT });
+function sourceBytes(source: PosDatabase = fixture(), pretty = false): Uint8Array {
+  return Buffer.from(JSON.stringify(source, null, pretty ? 2 : undefined), 'utf8');
+}
+
+function migrate(db: DatabaseSync, source = fixture(), pretty = false) {
+  const bytes = sourceBytes(source, pretty);
+  const backupSha256 = createHash('sha256').update(bytes).digest('hex');
+  return migrateLegacyStockToSqlite({ sqlite: db, sourceJsonBytes: bytes, backupSha256, completedAt: COMPLETED_AT });
 }
 
 test('migrates tenant-scoped opening balances and immutable movements with one receipt', () => {
@@ -78,7 +85,7 @@ test('different source file hash or logical source is rejected after a receipt e
   const db = createDb();
   try {
     migrate(db);
-    assert.throws(() => migrate(db, fixture(), 'b'.repeat(64)), /different source/);
+    assert.throws(() => migrate(db, fixture(), true), /different source/);
     const changed = fixture();
     changed.products[0].variants[0].inventoryQty = 5;
     assert.throws(() => migrate(db, changed), /different source/);
@@ -134,18 +141,34 @@ test('failure partway through the rows rolls back all rows and the receipt', () 
 test('invalid source hash and timestamp are rejected before migration', () => {
   const db = createDb();
   try {
-    assert.throws(() => migrateLegacyStockToSqlite({ db: fixture(), sqlite: db, sourceFileSha256: 'bad', completedAt: COMPLETED_AT }), /64 hexadecimal/);
-    assert.throws(() => migrateLegacyStockToSqlite({ db: fixture(), sqlite: db, sourceFileSha256: SOURCE_HASH, completedAt: 'bad' }), /valid migration completion timestamp/);
+    const bytes = sourceBytes();
+    assert.throws(() => migrateLegacyStockToSqlite({ sqlite: db, sourceJsonBytes: bytes, backupSha256: 'bad', completedAt: COMPLETED_AT }), /64 hexadecimal/);
+    assert.throws(() => migrateLegacyStockToSqlite({ sqlite: db, sourceJsonBytes: bytes, backupSha256: SOURCE_HASH, completedAt: 'bad' }), /valid migration completion timestamp/);
+    assert.throws(() => migrateLegacyStockToSqlite({ sqlite: db, sourceJsonBytes: bytes, backupSha256: 'b'.repeat(64), completedAt: COMPLETED_AT }), /does not match/);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM branch_stock_balances').get()?.count, 0);
   } finally { db.close(); }
 });
 
-test('migration leaves the supplied legacy source object unchanged', () => {
+test('migration leaves the source snapshot bytes unchanged', () => {
   const db = createDb();
-  const source = fixture();
-  const before = structuredClone(source);
+  const bytes = sourceBytes();
+  const before = Buffer.from(bytes);
   try {
-    migrate(db, source);
-    assert.deepEqual(source, before);
+    migrateLegacyStockToSqlite({ sqlite: db, sourceJsonBytes: bytes, backupSha256: createHash('sha256').update(bytes).digest('hex'), completedAt: COMPLETED_AT });
+    assert.deepEqual(bytes, before);
+  } finally { db.close(); }
+});
+
+
+test('malformed or non-object source JSON is rejected before SQLite writes', () => {
+  const db = createDb();
+  try {
+    const malformed = Buffer.from('{not-json', 'utf8');
+    const malformedHash = createHash('sha256').update(malformed).digest('hex');
+    assert.throws(() => migrateLegacyStockToSqlite({ sqlite: db, sourceJsonBytes: malformed, backupSha256: malformedHash, completedAt: COMPLETED_AT }), /malformed/);
+    const array = Buffer.from('[]', 'utf8');
+    const arrayHash = createHash('sha256').update(array).digest('hex');
+    assert.throws(() => migrateLegacyStockToSqlite({ sqlite: db, sourceJsonBytes: array, backupSha256: arrayHash, completedAt: COMPLETED_AT }), /top-level database object/);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM branch_stock_balances').get()?.count, 0);
   } finally { db.close(); }
 });
