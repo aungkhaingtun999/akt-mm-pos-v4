@@ -47,6 +47,8 @@ The custom app migration history table contains `202612140001` and `202612140002
 - Migration checks private refund receipt key uniqueness and fingerprint conflict protection.
 - Migration contract ensures the existing checkout unique index is not dropped.
 - Migration contract asserts exactly four new tables are created and that the existing migration-history table is not recreated.
+- A disposable PostgreSQL 17 integration script tests save/load round-trip, legacy-client omission preservation, refund fingerprint conflict, RLS, privileges, and checkout-index retention.
+- A GitHub Actions workflow now runs typecheck, build, all Node tests, and the PostgreSQL 17 integration script for this PR.
 
 These are source-level contract tests. They do not replace PostgreSQL execution tests.
 
@@ -54,8 +56,8 @@ These are source-level contract tests. They do not replace PostgreSQL execution 
 
 The environment used for this change does not have local `psql` or Docker, and the Free Supabase plan did not provide an isolated development branch for this project. Therefore:
 
-1. Run TypeScript typecheck and the Node test suite in the repository CI or a trusted local environment.
-2. Run this SQL migration against disposable PostgreSQL 17 using the exact live schema baseline.
+1. Await the new GitHub Actions jobs; they have not yet been observed running at the time of this update.
+2. The PostgreSQL 17 CI job uses migration 001 plus a fixture for the live checkout unique index. It is a controlled integration baseline, not a full reproduction of the missing custom migration 002 source.
 3. Verify save/load round trips with non-empty rows in all four collections.
 4. Verify refund key replay, mismatched fingerprint rejection, tenant isolation, and rollback on invalid payload.
 5. Verify the checkout request unique index remains intact.
