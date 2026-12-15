@@ -153,6 +153,60 @@ test('Checker approval activates the rule and records the Checker', async () => 
   assert.equal(active.status, 'approved');
 });
 
+test('duplicate pending submission for the same pricing rule is rejected with 409', async () => {
+  const ruleId = 'runtime-duplicate-pending';
+  const first = await submitRule(ruleId, 1, 2450);
+  assert.equal(first.status, 201);
+  assert.equal(first.body.request.status, 'pending');
+
+  const duplicate = await submitRule(ruleId, 1, 2450);
+  assert.equal(duplicate.status, 409);
+  assert.match(duplicate.body.error, /already pending Checker review/);
+
+  const db = await readDb();
+  const matchingRequests = db.inventoryApprovalRequests.filter((item: any) =>
+    item.tenantId === tenantId && item.action === 'pricing_rule_upsert' &&
+    String(item.payload?.ruleId || '') === ruleId && item.status === 'pending'
+  );
+  assert.equal(matchingRequests.length, 1);
+  assert.equal(db.pricingRules.some((rule: any) => rule.id === ruleId), false);
+});
+
+test('a new pricing-rule version can be submitted after Checker approval, but activates only after approval', async () => {
+  const ruleId = 'runtime-next-version';
+  const first = await submitRule(ruleId, 1, 2450);
+  assert.equal(first.status, 201);
+
+  const firstApproval = await api(
+    `/api/inventory-approvals/${first.body.request.id}/review`,
+    checkerToken, 'POST', { decision: 'approve', note: 'Approve version 1' },
+  );
+  assert.equal(firstApproval.status, 200);
+  assert.equal(firstApproval.body.request.status, 'approved');
+
+  const second = await submitRule(ruleId, 2, 2350);
+  assert.equal(second.status, 201);
+  assert.equal(second.body.request.status, 'pending');
+  assert.equal(second.body.request.beforeSnapshot.version, 1);
+
+  let active = (await readDb()).pricingRules.find((rule: any) => rule.id === ruleId);
+  assert.equal(active.version, 1);
+  assert.equal(active.unitPriceMmk, 2450);
+
+  const secondApproval = await api(
+    `/api/inventory-approvals/${second.body.request.id}/review`,
+    checkerToken, 'POST', { decision: 'approve', note: 'Approve version 2' },
+  );
+  assert.equal(secondApproval.status, 200);
+  assert.equal(secondApproval.body.request.status, 'approved');
+  assert.equal(secondApproval.body.request.checkerId, checkerId);
+
+  active = (await readDb()).pricingRules.find((rule: any) => rule.id === ruleId);
+  assert.equal(active.version, 2);
+  assert.equal(active.unitPriceMmk, 2350);
+  assert.equal(active.status, 'approved');
+});
+
 test('rejected pricing-rule request never becomes active', async () => {
   const submitted = await submitRule('runtime-rejected');
   const result = await api(`/api/inventory-approvals/${submitted.body.request.id}/review`, checkerToken, 'POST', { decision: 'reject', note: 'Not authorized by store policy' });
