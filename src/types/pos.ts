@@ -403,6 +403,30 @@ export interface PlatformConfig {
   broadcastNotice?: string;
 }
 
+/**
+ * Persisted, tenant-scoped pricing rule. Rules are versioned and only approved
+ * records may be consumed by the pricing engine. Timestamps are ISO-8601.
+ */
+export type PricingRuleKind = 'customer_special' | 'promotion' | 'wholesale' | 'minimum';
+
+export interface PricingRule {
+  id: string;
+  tenantId: string;
+  productId: string;
+  variantId: string;
+  kind: PricingRuleKind;
+  version: number;
+  unitPriceMmk?: number;
+  minimumSellingPriceMmk?: number;
+  customerId?: string;
+  minQuantity?: number;
+  status: InventoryApprovalStatus;
+  effectiveFrom?: string;
+  effectiveTo?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type InventoryApprovalAction =
   | 'product_create'
   | 'product_update'
@@ -456,6 +480,8 @@ export interface PosDatabase {
   creditTransactions: CreditTransaction[];
   itemLedger: ItemLedgerEntry[];
   inventoryApprovalRequests: InventoryApprovalRequest[];
+  /** Optional for legacy JSON databases; initialized to [] during load. */
+  pricingRules?: PricingRule[];
   expenses: ExpenseRecord[];
   heldTickets: HeldTicket[];
   adminAuditLogs: AdminAuditLog[];
