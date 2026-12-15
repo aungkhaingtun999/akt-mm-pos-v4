@@ -3,6 +3,7 @@ import type { PosDatabase } from '../src/types/pos';
 
 export type LegacyStockIssueCode =
   | 'SOURCE_COLLECTION_INVALID'
+  | 'INVALID_VARIANTS_COLLECTION'
   | 'INVALID_PRODUCT_ID'
   | 'INVALID_VARIANT_ID'
   | 'DUPLICATE_TENANT_ID'
@@ -178,6 +179,12 @@ export function buildLegacyStockPreflightReport(db: PosDatabase): LegacyStockPre
       });
     }
     const locationId = tenantExists ? (resolvedLocationByTenant.get(tenantId) ?? null) : null;
+    if (!Array.isArray(product?.variants)) {
+      issues.push({
+        code: 'INVALID_VARIANTS_COLLECTION', severity: 'BLOCKER', tenantId, productId,
+        message: 'Product variants collection is missing or invalid; stock rows cannot be fully audited.',
+      });
+    }
     const variants = Array.isArray(product?.variants) ? product.variants : [];
 
     for (const variant of variants) {
