@@ -295,3 +295,63 @@ test('synthetic importer allows documented dynamic maps and bootstrap-only assig
     db.close();
   }
 });
+
+
+test('synthetic importer verifies every collection row count and JSON snapshot round-trip', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    importSyntheticCoreFixture(db, source);
+    const expectedCounts: Record<string, number> = {
+      tenants: source.tenants.length,
+      products: source.products.length,
+      product_variants: source.products.reduce((n, row) => n + row.variants.length, 0),
+      customers: source.customers.length,
+      orders: source.orders.length,
+      order_items: source.orders.reduce((n, row) => n + row.items.length, 0),
+      order_item_modifiers: source.orders.reduce((n, row) => n + row.items.reduce((m, item) => m + item.modifiers.length, 0), 0),
+      staff_members: source.staff.length,
+      staff_permissions: source.staff.length,
+      staff_local_credentials: source.staff.length,
+      shift_sessions: source.shifts.length,
+      restaurant_tables: source.tables.length,
+      credit_transactions: source.creditTransactions.length,
+      item_ledger: source.itemLedger.length,
+      inventory_approval_requests: source.inventoryApprovalRequests.length,
+      pricing_rules: source.pricingRules?.length ?? 0,
+      expenses: source.expenses.length,
+      held_tickets: source.heldTickets.length,
+      admin_audit_logs: source.adminAuditLogs.length,
+      rental_invoices: source.rentalInvoices.length,
+      branch_locations: source.locations?.length ?? 0,
+      platform_plan_definitions: source.planDefinitions?.length ?? 0,
+      refund_idempotency_receipts: source.refundIdempotencyRecords?.length ?? 0,
+      local_platform_config: 1,
+    };
+    for (const [table, expected] of Object.entries(expectedCounts)) {
+      const actual = (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+      assert.equal(actual, expected, `${table} row count must match its source collection`);
+    }
+
+    const product = db.prepare('SELECT modifiers_json FROM products WHERE id = ?').get('p-A') as { modifiers_json: string };
+    assert.deepEqual(JSON.parse(product.modifiers_json), source.products[0].modifiers);
+    const variant = db.prepare('SELECT options_json FROM product_variants WHERE id = ?').get('v-A') as { options_json: string };
+    assert.deepEqual(JSON.parse(variant.options_json), source.products[0].variants[0].options);
+    const approval = db.prepare('SELECT payload_json, before_snapshot_json FROM inventory_approval_requests WHERE id = ?').get('approval-A') as { payload_json: string; before_snapshot_json: string | null };
+    assert.deepEqual(JSON.parse(approval.payload_json), source.inventoryApprovalRequests[0].payload);
+    assert.equal(approval.before_snapshot_json, null);
+    const held = db.prepare('SELECT items_json FROM held_tickets WHERE id = ?').get('held-A') as { items_json: string };
+    assert.deepEqual(JSON.parse(held.items_json), source.heldTickets[0].items);
+    const refund = db.prepare('SELECT response_json FROM refund_idempotency_receipts WHERE request_id = ?').get('refund-request-A') as { response_json: string };
+    assert.deepEqual(JSON.parse(refund.response_json), source.refundIdempotencyRecords![0].responseOrder);
+
+    const localCredential = db.prepare('SELECT password_hash FROM staff_local_credentials WHERE staff_id = ?').get('staff-A') as { password_hash: string };
+    assert.equal(localCredential.password_hash, source.staff[0].passwordHash);
+    const platformSecret = db.prepare('SELECT super_admin_password_hash, super_admin_totp_secret_encrypted FROM local_platform_config WHERE singleton_id = 1').get() as { super_admin_password_hash: string; super_admin_totp_secret_encrypted: string };
+    assert.equal(platformSecret.super_admin_password_hash, source.platformConfig.superAdminPasswordHash);
+    assert.equal(platformSecret.super_admin_totp_secret_encrypted, source.platformConfig.superAdminTotpSecretEncrypted);
+    assert.equal(JSON.stringify(source), JSON.stringify(fixture()), 'verification must not mutate the source object');
+  } finally {
+    db.close();
+  }
+});
