@@ -472,6 +472,16 @@ export interface BranchLocation {
   createdAt: string;
 }
 
+export interface RefundIdempotencyRecord {
+  tenantId: string;
+  orderId: string;
+  requestId: string;
+  requestFingerprint: string;
+  responseOrder: Order;
+  refundAmountMmk: number;
+  createdAt: string;
+}
+
 export interface PosDatabase {
   tenants: Tenant[];
   locations?: BranchLocation[];
@@ -487,6 +497,8 @@ export interface PosDatabase {
   inventoryApprovalRequests: InventoryApprovalRequest[];
   /** Optional for legacy JSON databases; initialized to [] during load. */
   pricingRules?: PricingRule[];
+  /** Private server-side replay receipts; never included in user bootstrap payloads. */
+  refundIdempotencyRecords?: RefundIdempotencyRecord[];
   expenses: ExpenseRecord[];
   heldTickets: HeldTicket[];
   adminAuditLogs: AdminAuditLog[];
