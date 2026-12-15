@@ -116,10 +116,12 @@ try {
   );
   assert.ok(saleProduct, 'Expected an in-stock product for the isolated cashier sale.');
   const saleVariant = saleProduct.variants.find((variant) => variant.inventoryQty > 0 && variant.priceMmk > 0);
-  const saleResponse = await page.evaluate(async ({ tenantId, productId, variantId }) => {
+  const authorization = bootstrapResponse.request().headers()['authorization'];
+  assert.match(authorization || '', /^Bearer\\s+\\S+$/, 'Authenticated bootstrap request must carry a bearer token.');
+  const saleResponse = await page.evaluate(async ({ tenantId, productId, variantId, authorization }) => {
     const response = await fetch('/api/orders', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: authorization },
       body: JSON.stringify({
         checkoutRequestId: crypto.randomUUID(),
         tenantId,
@@ -130,7 +132,7 @@ try {
       }),
     });
     return { status: response.status, body: await response.json() };
-  }, { tenantId, productId: saleProduct.id, variantId: saleVariant.id });
+  }, { tenantId, productId: saleProduct.id, variantId: saleVariant.id, authorization });
   assert.equal(saleResponse.status, 201, `Cashier checkout should create a sale: ${JSON.stringify(saleResponse.body)}`);
   const createdOrder = saleResponse.body.order;
   assert.ok(createdOrder?.id, 'Checkout response must contain the created order.');
