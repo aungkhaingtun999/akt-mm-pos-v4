@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import type { OperatorRole } from '../types/pos';
+import { matchesCashierSalesFilter, resolveCashierSalesFilter } from '../lib/cashier-sales';
 import {
   BarChart3,
   BookOpen,
@@ -30,6 +32,7 @@ interface ShiftsReportsViewProps {
   tenant: Tenant;
   currentCashierId: string;
   currentCashierName: string;
+  currentCashierRole: OperatorRole;
   orders: Order[];
   products: Product[];
   customers: Customer[];
@@ -59,6 +62,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   tenant,
   currentCashierId,
   currentCashierName,
+  currentCashierRole,
   orders,
   products,
   customers,
@@ -87,6 +91,8 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   const [customTo, setCustomTo] = useState(() => new Date().toISOString().slice(0, 10));
   const [reportTab, setReportTab] = useState<ReportTab>('sales');
   const [cashierFilter, setCashierFilter] = useState('all');
+  const isCashierView = currentCashierRole === 'cashier';
+  const effectiveCashierFilter = resolveCashierSalesFilter(currentCashierRole, currentCashierId, cashierFilter);
   const [paymentFilter, setPaymentFilter] = useState('all');
   const [orderSearch, setOrderSearch] = useState('');
   const [busy, setBusy] = useState(false);
@@ -136,8 +142,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   const salesOrders = useMemo(() => {
     const query = orderSearch.trim().toLowerCase();
     return scopedOrders.filter((order) => {
-      const cashierKey = order.cashierId || (order.cashierName ? `legacy-name:${order.cashierName}` : 'unassigned');
-      if (cashierFilter !== 'all' && cashierKey !== cashierFilter) return false;
+      if (!matchesCashierSalesFilter(order, effectiveCashierFilter)) return false;
       if (paymentFilter !== 'all' && order.paymentMethod !== paymentFilter) return false;
       if (!query) return true;
       return order.displayId.toLowerCase().includes(query) ||
@@ -145,7 +150,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
         (order.cashierName || 'unassigned').toLowerCase().includes(query) ||
         order.items.some((item) => item.title.toLowerCase().includes(query) || item.sku.toLowerCase().includes(query));
     });
-  }, [scopedOrders, cashierFilter, paymentFilter, orderSearch]);
+  }, [scopedOrders, effectiveCashierFilter, paymentFilter, orderSearch]);
 
   const salesSummary = useMemo(() => {
     const byCashier = new Map<string, { key: string; name: string; orders: number; gross: number; discounts: number; refunds: number; net: number; cash: number; digital: number; credit: number }>();
@@ -758,11 +763,19 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       {reportTab === 'sales' && (
         <div className="space-y-5">
           <div className="no-print flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-4">
-            <label className="text-xs font-medium text-slate-600">Cashier</label>
-            <select value={cashierFilter} onChange={(e) => setCashierFilter(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
-              <option value="all">All Cashiers</option>
-              {cashierOptions.map((cashier) => <option key={cashier.id} value={cashier.id}>{cashier.name}</option>)}
-            </select>
+            {isCashierView ? (
+              <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800" aria-label="My Sales filter">
+                My Sales · {currentCashierName || 'Signed-in cashier'}
+              </div>
+            ) : (
+              <>
+                <label className="text-xs font-medium text-slate-600">Cashier</label>
+                <select value={cashierFilter} onChange={(e) => setCashierFilter(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+                  <option value="all">All Cashiers</option>
+                  {cashierOptions.map((cashier) => <option key={cashier.id} value={cashier.id}>{cashier.name}</option>)}
+                </select>
+              </>
+            )}
             <label className="text-xs font-medium text-slate-600">Payment</label>
             <select value={paymentFilter} onChange={(e) => setPaymentFilter(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
               <option value="all">All Methods</option>
