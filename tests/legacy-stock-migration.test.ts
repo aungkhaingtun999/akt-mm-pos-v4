@@ -6,7 +6,6 @@ import { migrateLegacyStockToSqlite } from '../server/legacy-stock-migration.ts'
 import { initializeSqliteStockSchema } from '../server/sqlite-stock-store.ts';
 import type { PosDatabase } from '../src/types/pos';
 
-const SOURCE_HASH = 'a'.repeat(64);
 const COMPLETED_AT = '2026-12-15T12:00:00.000Z';
 
 function fixture(): PosDatabase {
@@ -143,7 +142,7 @@ test('invalid source hash and timestamp are rejected before migration', () => {
   try {
     const bytes = sourceBytes();
     assert.throws(() => migrateLegacyStockToSqlite({ sqlite: db, sourceJsonBytes: bytes, backupSha256: 'bad', completedAt: COMPLETED_AT }), /64 hexadecimal/);
-    assert.throws(() => migrateLegacyStockToSqlite({ sqlite: db, sourceJsonBytes: bytes, backupSha256: SOURCE_HASH, completedAt: 'bad' }), /valid migration completion timestamp/);
+    assert.throws(() => migrateLegacyStockToSqlite({ sqlite: db, sourceJsonBytes: bytes, backupSha256: createHash('sha256').update(bytes).digest('hex'), completedAt: 'bad' }), /valid migration completion timestamp/);
     assert.throws(() => migrateLegacyStockToSqlite({ sqlite: db, sourceJsonBytes: bytes, backupSha256: 'b'.repeat(64), completedAt: COMPLETED_AT }), /does not match/);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM branch_stock_balances').get()?.count, 0);
   } finally { db.close(); }
