@@ -685,3 +685,59 @@ test('synthetic importer canonical relational projections match audit, invoices,
     db.close();
   }
 });
+
+test('synthetic importer canonical relational projections match refund receipts and local platform config', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    importSyntheticCoreFixture(db, source);
+
+    const receipt = source.refundIdempotencyRecords![0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT tenant_id,request_id,order_id,request_fingerprint,response_json,
+        refund_amount_minor,created_at FROM refund_idempotency_receipts WHERE request_id=?`)
+        .get(receipt.requestId) as Record<string, unknown>) },
+      {
+        tenant_id: receipt.tenantId, request_id: receipt.requestId, order_id: receipt.orderId,
+        request_fingerprint: receipt.requestFingerprint,
+        response_json: JSON.stringify(receipt.responseOrder),
+        refund_amount_minor: 320000, created_at: receipt.createdAt,
+      },
+    );
+    assert.deepEqual(
+      JSON.parse((db.prepare('SELECT response_json FROM refund_idempotency_receipts WHERE request_id=?')
+        .get(receipt.requestId) as { response_json: string }).response_json),
+      receipt.responseOrder,
+    );
+
+    const config = source.platformConfig;
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT singleton_id,default_trial_days,enforce_plan_limits,maintenance_read_only,
+        super_admin_password_hash,super_admin_password_configured,super_admin_env_controlled,
+        super_admin_name,super_admin_totp_enabled,super_admin_totp_secret_encrypted,
+        super_admin_totp_secret_iv,super_admin_totp_secret_auth_tag,super_admin_totp_last_counter,
+        super_admin_recovery_code_hashes_json,broadcast_notice
+        FROM local_platform_config WHERE singleton_id=1`).get() as Record<string, unknown>) },
+      {
+        singleton_id: 1, default_trial_days: config.defaultTrialDays,
+        enforce_plan_limits: 1, maintenance_read_only: 0,
+        super_admin_password_hash: config.superAdminPasswordHash,
+        super_admin_password_configured: null, super_admin_env_controlled: null,
+        super_admin_name: null, super_admin_totp_enabled: null,
+        super_admin_totp_secret_encrypted: config.superAdminTotpSecretEncrypted,
+        super_admin_totp_secret_iv: null, super_admin_totp_secret_auth_tag: null,
+        super_admin_totp_last_counter: null,
+        super_admin_recovery_code_hashes_json: JSON.stringify(config.superAdminRecoveryCodeHashes),
+        broadcast_notice: null,
+      },
+    );
+    assert.equal(
+      (db.prepare('SELECT super_admin_password_hash FROM local_platform_config WHERE singleton_id=1')
+        .get() as { super_admin_password_hash: string }).super_admin_password_hash,
+      config.superAdminPasswordHash,
+      'platform credentials remain in the local-only config table',
+    );
+  } finally {
+    db.close();
+  }
+});
