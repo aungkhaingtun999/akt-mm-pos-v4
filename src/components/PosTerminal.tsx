@@ -28,9 +28,11 @@ import type {
   SelectedModifier,
   ShiftSession,
   Tenant,
+  PricingRule,
 } from '../types/pos';
 import type { CopyDict } from '../lib/i18n';
 import { formatMmk, formatTimeShort } from '../lib/format';
+import { calculatePriceFromRules } from '../core/pricing-rules';
 import BarcodeCameraScanner from './BarcodeCameraScanner';
 
 interface PosTerminalProps {
@@ -38,6 +40,7 @@ interface PosTerminalProps {
   products: Product[];
   tables: RestaurantTable[];
   customers: Customer[];
+  pricingRules: PricingRule[];
   heldTickets: HeldTicket[];
   activeShift: ShiftSession | undefined;
   copy: CopyDict;
@@ -88,6 +91,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   products,
   tables,
   customers,
+  pricingRules,
   heldTickets,
   activeShift,
   copy,
@@ -291,18 +295,28 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     );
   };
 
-  const subtotalMmk = useMemo(
-    () => cart.reduce((sum, item) => sum + item.unitPriceMmk * item.quantity, 0),
-    [cart]
-  );
-  const exemptSubtotalMmk = useMemo(
-    () =>
-      cart.reduce((sum, item) => {
-        const prod = products.find((p) => p.id === item.productId);
-        return prod?.taxExempt ? sum + item.unitPriceMmk * item.quantity : sum;
-      }, 0),
-    [cart, products]
-  );
+  const pricedCart = useMemo(() => cart.map((item) => {
+    const product = products.find((p) => p.id === item.productId);
+    const variant = product?.variants.find((v) => v.id === item.variantId);
+    if (!product || !variant) return { ...item, previewError: 'Product is no longer available.' };
+    try {
+      const pricing = calculatePriceFromRules({
+        rules: pricingRules, tenantId: tenant.id, productId: product.id, variantId: variant.id,
+        customerId: selectedCustomer?.id, retailPriceMmk: variant.priceMmk, quantity: item.quantity,
+        asOf: new Date().toISOString(),
+      });
+      const modifierExtra = item.modifiers.reduce((sum, modifier) => sum + modifier.extraMmk, 0);
+      return { ...item, unitPriceMmk: pricing.unitPriceMmk + modifierExtra, pricingSource: pricing.source, previewError: undefined as string | undefined };
+    } catch (error) {
+      return { ...item, previewError: error instanceof Error ? error.message : 'Unable to calculate price.' };
+    }
+  }), [cart, products, pricingRules, tenant.id, selectedCustomer?.id]);
+  const pricingError = pricedCart.find((item) => item.previewError)?.previewError;
+  const subtotalMmk = useMemo(() => pricedCart.reduce((sum, item) => sum + item.unitPriceMmk * item.quantity, 0), [pricedCart]);
+  const exemptSubtotalMmk = useMemo(() => pricedCart.reduce((sum, item) => {
+    const prod = products.find((p) => p.id === item.productId);
+    return prod?.taxExempt ? sum + item.unitPriceMmk * item.quantity : sum;
+  }, 0), [pricedCart, products]);
   const discountMmk = Math.min(subtotalMmk, Math.max(0, Number(discountInput) || 0));
   const netAfterDiscount = Math.max(0, subtotalMmk - discountMmk);
   const taxable = Math.max(0, netAfterDiscount - exemptSubtotalMmk);
@@ -339,6 +353,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
   const handleCheckout = async () => {
     if (cart.length === 0 || isSuspended) return;
+    if (pricingError) { setFeedback({ type: 'error', message: pricingError }); return; }
     if (paymentMethod === 'credit' && !creditCustomerValid) {
       setFeedback({
         type: 'error',
@@ -359,7 +374,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       const order = await onCompleteOrder({
         checkoutRequestId,
         tenantId: tenant.id,
-        customerId: selectedCustomerId || undefined,
+        customerId: selectedCustomer?.id || undefined,
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim() || undefined,
         customerAddress: customerAddress.trim() || selectedCustomer?.address || undefined,
@@ -847,7 +862,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
               </div>
             ) : (
               <div className="max-h-[260px] divide-y divide-slate-100 overflow-y-auto pr-1">
-                {cart.map((item) => (
+                {pricedCart.map((item) => (
                   <div key={item.cartKey} className="py-2.5 space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
