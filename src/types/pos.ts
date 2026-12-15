@@ -140,6 +140,8 @@ export interface OrderLineItem {
 }
 
 export interface RefundedItemRecord {
+  /** Original sale line identity; absent on legacy refund records. */
+  orderLineId?: string;
   productId: string;
   variantId: string;
   title: string;
