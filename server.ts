@@ -3165,6 +3165,7 @@ export async function startServer() {
     const lineItems = [];
     let subtotalMmk = 0;
     let exemptSubtotalMmk = 0;
+    let maximumDiscountMinorUnits = 0;
     const pricingAsOf = new Date().toISOString();
     const pricingCustomerId = body.customerId && db.customers.some(
       (customer) => customer.id === body.customerId && customer.tenantId === tenant.id
@@ -3203,6 +3204,8 @@ export async function startServer() {
         return;
       }
       const unitPriceMmk = pricing.unitPriceMmk + modExtra;
+      const minimumUnitPriceMmk = pricing.minimumSellingPriceMmk ?? 0;
+      maximumDiscountMinorUnits += Math.max(0, Math.round((unitPriceMmk - minimumUnitPriceMmk) * 100)) * qty;
       const lineTotal = unitPriceMmk * qty;
       subtotalMmk += lineTotal;
       if (product.taxExempt) exemptSubtotalMmk += lineTotal;
@@ -3229,6 +3232,10 @@ export async function startServer() {
     }
 
     const discountMmk = Math.min(subtotalMmk, Math.max(0, Math.round(body.discountMmk || 0)));
+    if (Math.round(discountMmk * 100) > maximumDiscountMinorUnits) {
+      res.status(400).json({ error: 'Order discount would reduce the total below the combined minimum selling price floors.' });
+      return;
+    }
     const netTotalAfterDiscount = Math.max(0, subtotalMmk - discountMmk);
     const taxablePortion = Math.max(0, netTotalAfterDiscount - exemptSubtotalMmk);
     const taxMmk = Math.round((taxablePortion * tenant.taxRatePercent) / 100);
