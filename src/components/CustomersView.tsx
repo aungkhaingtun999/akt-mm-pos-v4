@@ -25,6 +25,7 @@ interface CustomersViewProps {
     tenantId: string;
     name: string;
     phone: string;
+    address?: string;
     email?: string;
     notes?: string;
     creditBalanceMmk?: number;
@@ -68,6 +69,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const [showAdd, setShowAdd] = useState(false);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState('');
   const [email, setEmail] = useState('');
   const [credit, setCredit] = useState('0');
   const [creditLimit, setCreditLimit] = useState('');
@@ -184,6 +186,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
       [
         'Name',
         'Phone',
+        'Address',
         'Email',
         'Visits',
         'Loyalty Points',
@@ -195,6 +198,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
       filtered.map((c) => [
         c.name,
         c.phone,
+        c.address || '',
         c.email || '',
         c.visitCount,
         c.loyaltyPoints,
@@ -970,6 +974,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                     tenantId: tenant.id,
                     name,
                     phone,
+                    address: address.trim() || undefined,
                     email: email || undefined,
                     notes: notes || undefined,
                     creditBalanceMmk: Number(credit) || 0,
@@ -977,6 +982,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   });
                   setName('');
                   setPhone('');
+                  setAddress('');
                   setEmail('');
                   setNotes('');
                   setCredit('0');
@@ -1022,6 +1028,10 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                     className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono tabular-nums"
                   />
                 </div>
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Address (Optional)</label>
+                <textarea rows={2} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Customer address" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900" />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1109,6 +1119,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   await onUpdateCustomer(editing.id, {
                     name: editing.name,
                     phone: editing.phone,
+                    address: editing.address,
                     email: editing.email,
                     loyaltyPoints: editing.loyaltyPoints,
                     creditBalanceMmk: editing.creditBalanceMmk,
@@ -1133,6 +1144,10 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   onChange={(e) => setEditing({ ...editing, name: e.target.value })}
                   className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900"
                 />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-slate-700">Address</label>
+                <textarea rows={2} value={editing.address || ''} onChange={(e) => setEditing({ ...editing, address: e.target.value })} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900" />
               </div>
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
