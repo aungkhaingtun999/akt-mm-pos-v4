@@ -31,7 +31,12 @@ export const PricingRulesPanel: React.FC<PricingRulesPanelProps> = ({
   const variant = product?.variants.find((item) => item.id === variantId);
   const current = useMemo(() => rules.filter((rule) => rule.productId === productId && rule.variantId === variantId)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), [rules, productId, variantId]);
-  const matching = current.find((rule) => rule.kind === kind);
+  const matching = current.find((rule) => {
+    if (rule.kind !== kind) return false;
+    if (kind === 'wholesale') return rule.minQuantity === Number(minQuantity);
+    if (kind === 'customer_special') return rule.customerId === customerId;
+    return true;
+  });
   const changeProduct = (id: string) => {
     setProductId(id);
     setVariantId(products.find((item) => item.id === id)?.variants[0]?.id || '');
