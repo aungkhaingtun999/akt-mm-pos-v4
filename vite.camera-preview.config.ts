@@ -14,7 +14,9 @@ export default defineConfig({
     outDir: 'dist-camera-preview',
     emptyOutDir: true,
     rollupOptions: {
-      input: path.resolve(__dirname, 'camera-preview.html'),
+      input: {
+        index: path.resolve(__dirname, 'camera-preview.html'),
+      },
     },
   },
 });
