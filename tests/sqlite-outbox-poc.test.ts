@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -113,5 +114,34 @@ test('SQLite durability diagnostics confirm WAL, FULL sync and integrity', () =>
     assert.equal(info.foreignKeys, 1);
     assert.equal(info.integrity, 'ok');
     assert.equal(info.schemaVersion, 1);
+  });
+});
+
+
+test('non-JSON payloads are rejected before a local commit', () => {
+  withStore((store) => {
+    assert.throws(
+      () => store.commitMutation({ value: 1 }, { ...operation('bad-payload'), payload: undefined }),
+      /JSON-serializable/u,
+    );
+    assert.equal(store.getState(), null);
+    assert.equal(store.listOutbox().length, 0);
+  });
+});
+
+test('state and outbox checksums detect persisted content tampering', () => {
+  withStore((store, databasePath) => {
+    store.commitMutation({ safe: true }, operation('integrity-op'));
+    const tamper = new DatabaseSync(databasePath);
+    try {
+      tamper.prepare("UPDATE local_state SET state_json = ? WHERE id = 'primary'").run('{"safe":false}');
+      assert.throws(() => store.getState(), /state checksum mismatch/u);
+      tamper.prepare("UPDATE local_state SET state_json = ? WHERE id = 'primary'").run('{"safe":true}');
+      tamper.prepare("UPDATE outbox_operations SET payload_json = ? WHERE operation_id = ?")
+        .run('{"orderId":"tampered"}', 'integrity-op');
+      assert.throws(() => store.listOutbox(), /payload checksum mismatch/u);
+    } finally {
+      tamper.close();
+    }
   });
 });
