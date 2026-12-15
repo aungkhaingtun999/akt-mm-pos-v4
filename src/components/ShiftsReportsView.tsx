@@ -97,6 +97,10 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   const [expTitle, setExpTitle] = useState('');
   const [expAmount, setExpAmount] = useState('10000');
   const [expFromDrawer, setExpFromDrawer] = useState(false);
+  const [expenseDeleteTarget, setExpenseDeleteTarget] = useState<ExpenseRecord | null>(null);
+  const [expenseDeleteText, setExpenseDeleteText] = useState('');
+  const [expenseDeleteBusy, setExpenseDeleteBusy] = useState(false);
+  const [expenseDeleteError, setExpenseDeleteError] = useState<string | null>(null);
 
   const inRange = (iso: string): boolean => {
     if (dateRange === 'all') return true;
@@ -144,8 +148,8 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   }, [scopedOrders, cashierFilter, paymentFilter, orderSearch]);
 
   const salesSummary = useMemo(() => {
-    const byCashier = new Map<string, { key: string; name: string; orders: number; gross: number; refunds: number; net: number; cash: number; digital: number; credit: number }>();
-    const byDay = new Map<string, { day: string; orders: number; gross: number; refunds: number; net: number }>();
+    const byCashier = new Map<string, { key: string; name: string; orders: number; gross: number; discounts: number; refunds: number; net: number; cash: number; digital: number; credit: number }>();
+    const byDay = new Map<string, { day: string; orders: number; gross: number; discounts: number; refunds: number; net: number }>();
     const paymentTotals: Record<PaymentMethod, number> = { cash: 0, kbzpay: 0, wavepay: 0, card: 0, split: 0, credit: 0 };
     let gross = 0;
     let discounts = 0;
@@ -176,9 +180,10 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       } else digitalGross += net;
       const key = order.cashierId || (order.cashierName ? `legacy-name:${order.cashierName}` : 'unassigned');
       const name = order.cashierName || 'Unassigned (legacy)';
-      const cashier = byCashier.get(key) || { key, name, orders: 0, gross: 0, refunds: 0, net: 0, cash: 0, digital: 0, credit: 0 };
+      const cashier = byCashier.get(key) || { key, name, orders: 0, gross: 0, discounts: 0, refunds: 0, net: 0, cash: 0, digital: 0, credit: 0 };
       cashier.orders += 1;
       cashier.gross += order.totalMmk;
+      cashier.discounts += order.discountMmk || 0;
       cashier.refunds += refunded;
       cashier.net += net;
       if (order.paymentMethod === 'cash') cashier.cash += net;
@@ -193,9 +198,10 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       } else cashier.digital += net;
       byCashier.set(key, cashier);
       const day = order.createdAt.slice(0, 10);
-      const daily = byDay.get(day) || { day, orders: 0, gross: 0, refunds: 0, net: 0 };
+      const daily = byDay.get(day) || { day, orders: 0, gross: 0, discounts: 0, refunds: 0, net: 0 };
       daily.orders += 1;
       daily.gross += order.totalMmk;
+      daily.discounts += order.discountMmk || 0;
       daily.refunds += refunded;
       daily.net += net;
       byDay.set(day, daily);
@@ -789,10 +795,10 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
               <h3 className="text-sm font-semibold text-slate-900">Sales by Cashier</h3>
               <div className="mt-3 overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-500"><tr><th className="p-2">Cashier</th><th className="p-2 text-right">Orders</th><th className="p-2 text-right">Gross</th><th className="p-2 text-right">Refunds</th><th className="p-2 text-right">Net Sales</th></tr></thead>
+                  <thead className="bg-slate-50 text-slate-500"><tr><th className="p-2">Cashier</th><th className="p-2 text-right">Orders</th><th className="p-2 text-right">Gross</th><th className="p-2 text-right">Discount</th><th className="p-2 text-right">Refunds</th><th className="p-2 text-right">Net Sales</th></tr></thead>
                   <tbody className="divide-y divide-slate-100">
-                    {salesSummary.byCashier.length === 0 ? <tr><td colSpan={5} className="p-6 text-center text-slate-500">No sales in selected period.</td></tr> : salesSummary.byCashier.map((row) => (
-                      <tr key={row.key}><td className="p-2 font-medium">{row.name}</td><td className="p-2 text-right tabular-nums">{row.orders}</td><td className="p-2 text-right tabular-nums">{formatMmk(row.gross)}</td><td className="p-2 text-right tabular-nums text-red-600">{formatMmk(row.refunds)}</td><td className="p-2 text-right font-semibold tabular-nums">{formatMmk(row.net)}</td></tr>
+                    {salesSummary.byCashier.length === 0 ? <tr><td colSpan={6} className="p-6 text-center text-slate-500">No sales in selected period.</td></tr> : salesSummary.byCashier.map((row) => (
+                      <tr key={row.key}><td className="p-2 font-medium">{row.name}</td><td className="p-2 text-right tabular-nums">{row.orders}</td><td className="p-2 text-right tabular-nums">{formatMmk(row.gross)}</td><td className="p-2 text-right tabular-nums">{formatMmk(row.discounts)}</td><td className="p-2 text-right tabular-nums text-red-600">{formatMmk(row.refunds)}</td><td className="p-2 text-right font-semibold tabular-nums">{formatMmk(row.net)}</td></tr>
                     ))}
                   </tbody>
                 </table>
@@ -804,7 +810,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
               <div className="mt-3 space-y-2">
                 {salesSummary.byDay.slice(-14).map((row) => {
                   const width = salesSummary.net > 0 ? Math.max(2, row.net / Math.max(...salesSummary.byDay.map((d) => d.net), 1) * 100) : 0;
-                  return <div key={row.day} className="grid grid-cols-[84px_1fr_auto] items-center gap-2 text-xs"><span className="text-slate-500">{row.day}</span><div className="h-2 overflow-hidden rounded bg-slate-100"><div className="h-full rounded bg-blue-700" style={{ width: `${width}%` }} /></div><span className="font-mono tabular-nums">{formatMmk(row.net)}</span></div>;
+                  return <div key={row.day} className="grid grid-cols-[84px_1fr_auto] items-center gap-2 text-xs"><span className="text-slate-500">{row.day}</span><div className="h-2 overflow-hidden rounded bg-slate-100"><div className="h-full rounded bg-blue-700" style={{ width: `${width}%` }} /></div><span className="text-right"><span className="block font-mono tabular-nums">{formatMmk(row.net)}</span><span className="block text-[10px] text-amber-700">Discount {formatMmk(row.discounts)}</span></span></div>;
                 })}
                 {salesSummary.byDay.length === 0 && <p className="text-xs text-slate-500">No sales in selected period.</p>}
               </div>
@@ -839,6 +845,13 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
               <div className="mt-1 text-[11px] text-slate-500">
                 {metrics.orderCount} orders · Refunds {formatMmk(metrics.totalRefunds)}
               </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="text-xs text-slate-500">Discounts Given</div>
+              <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-700">
+                {formatMmk(scopedOrders.reduce((sum, order) => sum + (order.discountMmk || 0), 0))}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">Total discounts on sales in selected period</div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <div className="text-xs text-slate-500">Tax Collected (After Refunds)</div>
@@ -1128,7 +1141,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
                           <td className="px-4 py-3 text-right">
                             <button
                               type="button"
-                              onClick={() => onDeleteExpense(exp.id)}
+                              onClick={() => { setExpenseDeleteTarget(exp); setExpenseDeleteText(''); setExpenseDeleteError(null); }}
                               className="rounded border border-slate-200 p-1 text-slate-400 hover:text-red-600"
                               aria-label="Delete expense"
                             >
@@ -1742,6 +1755,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (!window.confirm(`Record expense "${expTitle}" for ${formatMmk(Number(expAmount) || 0)}? Funding source: ${expFromDrawer ? 'active cash drawer' : 'bank / petty cash'}. This will be included in expense and cash reporting.`)) return;
                 setBusy(true);
                 try {
                   await onCreateExpense({
@@ -1828,6 +1842,53 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Destructive action confirmation: expense deletion */}
+      {expenseDeleteTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4" role="dialog" aria-modal="true" aria-labelledby="expense-delete-title">
+          <form
+            className="w-full max-w-md space-y-4 rounded-xl border border-red-200 bg-white p-5 shadow-2xl"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (expenseDeleteText.trim() !== 'DELETE' || expenseDeleteBusy) return;
+              setExpenseDeleteBusy(true);
+              setExpenseDeleteError(null);
+              try {
+                await onDeleteExpense(expenseDeleteTarget.id);
+                setExpenseDeleteTarget(null);
+                setExpenseDeleteText('');
+              } catch (error) {
+                setExpenseDeleteError(error instanceof Error ? error.message : 'Expense could not be deleted. Please try again.');
+              } finally {
+                setExpenseDeleteBusy(false);
+              }
+            }}
+          >
+            <div className="flex items-start gap-3">
+              <div className="rounded-full bg-red-100 p-2 text-red-700"><Trash2 className="h-5 w-5" /></div>
+              <div>
+                <h3 id="expense-delete-title" className="text-base font-semibold text-red-800">Delete expense record?</h3>
+                <p className="mt-1 text-sm text-slate-600">This is a destructive, audited action. Confirm the exact record before continuing.</p>
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
+              <div className="font-semibold text-slate-900">{expenseDeleteTarget.title}</div>
+              <div className="mt-1 text-slate-600">{expenseDeleteTarget.category} · {expenseDeleteTarget.recordedBy}</div>
+              <div className="mt-1 font-mono font-semibold text-red-700">-{formatMmk(expenseDeleteTarget.amountMmk)}</div>
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">Type DELETE to confirm</label>
+              <input autoFocus value={expenseDeleteText} onChange={(e) => setExpenseDeleteText(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" placeholder="DELETE" autoComplete="off" />
+            </div>
+            {expenseDeleteError && <p role="alert" className="text-sm text-red-700">{expenseDeleteError}</p>}
+            <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+              <button type="button" disabled={expenseDeleteBusy} onClick={() => { setExpenseDeleteTarget(null); setExpenseDeleteText(''); setExpenseDeleteError(null); }} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 disabled:opacity-50">Cancel</button>
+              <button type="submit" disabled={expenseDeleteText.trim() !== 'DELETE' || expenseDeleteBusy} className="rounded-lg bg-red-700 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40">{expenseDeleteBusy ? 'Deleting…' : 'Confirm Delete'}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
     </div>
   );
 };

@@ -596,6 +596,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingProduct) return;
+    if (!window.confirm(`Submit changes to ${editingProduct.title} for Checker approval? Product data will not change until the Checker approves.`)) return;
     setEditError(null);
     setSaving(true);
     try {
@@ -1607,6 +1608,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
                   type="button"
                   disabled={saving}
                   onClick={async () => {
+                    if (!window.confirm(`Submit ${editingProduct.title} for deletion? A Checker must approve this request before product data changes.`)) return;
                     setSaving(true);
                     try {
                       setApprovalNotice(null);

@@ -86,6 +86,11 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
       taxRatePercent: Number(taxRatePercent) || 0,
       receiptFooter,
     };
+    const changeSummary = describeTenantChanges(tenant, payload);
+    if (changeSummary.length === 0) {
+      setSavedMsg('No store setting changes to save.');
+      return;
+    }
     if (isApplicationOwner) {
       setSettingsDraft(payload);
       setSettingsConfirmError(null);
@@ -93,6 +98,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
       return;
     }
 
+    if (!window.confirm(`Save these store settings for ${tenant.name}?\n\n${changeSummary.map((item) => `• ${item}`).join('\n')}`)) return;
     setSaving(true);
     try {
       await onSaveSettings(tenant.id, payload);
@@ -129,7 +135,10 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
             <p className="mt-1 text-xs text-slate-500">Platform-wide controls. Only the Application Owner can rename the application or export/restore the complete multi-tenant database.</p>
           </div>
           <form className="flex flex-wrap items-end gap-2" onSubmit={async (e) => {
-            e.preventDefault(); setAppNameBusy(true); setBackupMessage(null);
+            e.preventDefault();
+            const nextName = appNameDraft.trim();
+            if (nextName !== appName && !window.confirm(`Change the application-wide name from "${appName}" to "${nextName}"? This affects the branding shown across the app.`)) return;
+            setAppNameBusy(true); setBackupMessage(null);
             try { await onSaveAppName(appNameDraft.trim()); setBackupMessage('Application name saved.'); }
             catch (err) { setBackupMessage(err instanceof Error ? err.message : 'Unable to save application name.'); }
             finally { setAppNameBusy(false); }
@@ -571,7 +580,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                 {t.status === 'available' && (
                   <button
                     type="button"
-                    onClick={() => onDeleteTable(t.id)}
+                    onClick={() => { if (window.confirm(`Delete ${t.label}? This table will be removed from the store layout.`)) void onDeleteTable(t.id); }}
                     className="rounded p-1 text-slate-400 hover:text-red-600"
                     aria-label="Delete table"
                   >

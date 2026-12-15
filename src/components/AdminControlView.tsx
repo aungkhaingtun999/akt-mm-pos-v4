@@ -141,6 +141,9 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
   const [showSuperPassword, setShowSuperPassword] = useState(false);
   const [platformSaved, setPlatformSaved] = useState<string | null>(null);
   const [platformError, setPlatformError] = useState<string | null>(null);
+  const [platformEnforcePlanLimits, setPlatformEnforcePlanLimits] = useState(platformConfig.enforcePlanLimits);
+  const [platformMaintenanceReadOnly, setPlatformMaintenanceReadOnly] = useState(platformConfig.maintenanceReadOnly);
+  const [platformBusy, setPlatformBusy] = useState(false);
 
   const [auditSearch, setAuditSearch] = useState('');
 
@@ -194,6 +197,12 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
   const saveStaffChanges = async (member: StaffMember) => {
     const draft = staffDrafts[member.id];
     if (!draft) return;
+    const changeSummary = [
+      draft.role ? `role: ${member.role} → ${draft.role}` : '',
+      draft.active !== undefined ? `account: ${draft.active ? 'enable' : 'disable'}` : '',
+      draft.permissions ? `permissions: ${Object.entries(draft.permissions).filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${value ? 'ON' : 'OFF'}`).join(', ')}` : '',
+    ].filter(Boolean).join('; ');
+    if (!window.confirm(`Save staff changes for ${member.name}? ${changeSummary}. These changes affect this staff member's access immediately.`)) return;
     setStaffError(null);
     setSaving(true);
     try {
@@ -577,8 +586,8 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                 </div>
                 <input
                   type="checkbox"
-                  checked={platformConfig.enforcePlanLimits}
-                  onChange={(e) => onUpdatePlatform({ enforcePlanLimits: e.target.checked })}
+                  checked={platformEnforcePlanLimits}
+                  onChange={(e) => setPlatformEnforcePlanLimits(e.target.checked)}
                   className="h-4 w-4 rounded border-slate-300 text-blue-700"
                 />
               </label>
@@ -592,12 +601,16 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                 </div>
                 <input
                   type="checkbox"
-                  checked={platformConfig.maintenanceReadOnly}
-                  onChange={(e) => onUpdatePlatform({ maintenanceReadOnly: e.target.checked })}
+                  checked={platformMaintenanceReadOnly}
+                  onChange={(e) => setPlatformMaintenanceReadOnly(e.target.checked)}
                   className="h-4 w-4 rounded border-slate-300 text-red-600"
                 />
               </label>
             </div>
+
+            {(platformEnforcePlanLimits !== platformConfig.enforcePlanLimits || platformMaintenanceReadOnly !== platformConfig.maintenanceReadOnly) && (
+              <p className="text-[11px] font-semibold text-amber-700">Unsaved platform policy changes — click Save Platform Policy to apply.</p>
+            )}
 
             {platformError && (
               <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
@@ -611,15 +624,41 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
               </div>
             )}
 
-            <div className="flex justify-end">
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={platformBusy}
+                onClick={() => {
+                  setPlatformEnforcePlanLimits(platformConfig.enforcePlanLimits);
+                  setPlatformMaintenanceReadOnly(platformConfig.maintenanceReadOnly);
+                  setTrialDays(String(platformConfig.defaultTrialDays));
+                  setSuperPassword('');
+                  setPlatformError(null);
+                  setPlatformSaved(null);
+                }}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Discard Changes
+              </button>
+              <button
+                type="button"
+                disabled={platformBusy}
                 onClick={async () => {
+                  const changes = [
+                    platformEnforcePlanLimits !== platformConfig.enforcePlanLimits ? `quota enforcement ${platformEnforcePlanLimits ? 'ON' : 'OFF'}` : '',
+                    platformMaintenanceReadOnly !== platformConfig.maintenanceReadOnly ? `GLOBAL READ-ONLY LOCK ${platformMaintenanceReadOnly ? 'ENABLE' : 'DISABLE'}` : '',
+                    `default trial length ${Number(trialDays) || 14} days`,
+                    superPassword.trim() ? 'Super Admin password change' : '',
+                  ].filter(Boolean).join('; ');
+                  if (!window.confirm(`Apply these platform-wide changes? ${changes}. The maintenance lock can pause checkout and catalog writes for every tenant.`)) return;
+                  setPlatformBusy(true);
                   setPlatformSaved(null);
                   setPlatformError(null);
                   try {
                     await onUpdatePlatform({
                       defaultTrialDays: Number(trialDays) || 14,
+                      enforcePlanLimits: platformEnforcePlanLimits,
+                      maintenanceReadOnly: platformMaintenanceReadOnly,
                       ...(superPassword.trim() ? { superAdminPassword: superPassword.trim() } : {}),
                     });
                     setSuperPassword('');
@@ -628,11 +667,13 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                     setPlatformError(
                       err instanceof Error ? err.message : 'Unable to save platform policy.'
                     );
+                  } finally {
+                    setPlatformBusy(false);
                   }
                 }}
-                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
-                Save Platform Policy
+                {platformBusy ? 'Saving...' : 'Save Platform Policy'}
               </button>
             </div>
           </div>
