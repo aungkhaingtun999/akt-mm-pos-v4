@@ -366,7 +366,9 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
         tableId: tenant.businessMode === 'restaurant' && serviceType === 'dine_in' ? selectedTableId || undefined : undefined,
         serviceType: tenant.businessMode === 'restaurant' ? serviceType : undefined,
         paymentMethod,
-        paymentReferenceNo: paymentReferenceNo.trim() || undefined,
+        paymentReferenceNo: ['kbzpay', 'wavepay', 'card', 'split'].includes(paymentMethod)
+          ? paymentReferenceNo.trim() || undefined
+          : undefined,
         cashTenderedMmk: paymentMethod === 'cash' ? cashTenderedMmk : undefined,
         splitCashMmk: paymentMethod === 'split' ? Number(splitCashInput) || Math.round(totalMmk / 2) : undefined,
         splitDigitalMmk:
