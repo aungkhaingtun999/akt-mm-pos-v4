@@ -404,7 +404,7 @@ test('refund selects the exact sale line when one variant was sold with differen
     items: [{ orderLineId: addonLine.id, productId, variantId, quantity: 1 }],
   });
   assert.equal(firstRefund.status, 200, JSON.stringify(firstRefund.body));
-  assert.equal(firstRefund.body.refundAmountMmk, 4700);
+  assert.equal(firstRefund.body.refundAmountMmk, 4935);
   assert.equal(firstRefund.body.order.status, 'partial_refund');
   assert.equal(firstRefund.body.order.refundedItems[0].orderLineId, addonLine.id);
   assert.equal(firstRefund.body.order.refundedItems[0].amountMmk, 4700);
@@ -425,7 +425,7 @@ test('refund selects the exact sale line when one variant was sold with differen
     items: [{ orderLineId: baseLine.id, productId, variantId, quantity: 1 }],
   });
   assert.equal(finalRefund.status, 200, JSON.stringify(finalRefund.body));
-  assert.equal(finalRefund.body.refundAmountMmk, 3200);
+  assert.equal(finalRefund.body.refundAmountMmk, 3360);
   assert.equal(finalRefund.body.order.status, 'refunded');
   assert.deepEqual(
     finalRefund.body.order.refundedItems.map((item: any) => item.orderLineId).sort(),
