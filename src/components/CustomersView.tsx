@@ -962,6 +962,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (Number(credit) > 0 && !window.confirm(`Create ${name} with an opening credit balance of ${formatMmk(Number(credit))}? This creates an initial customer receivable.`)) return;
                 setBusy(true);
                 setErr(null);
                 try {
