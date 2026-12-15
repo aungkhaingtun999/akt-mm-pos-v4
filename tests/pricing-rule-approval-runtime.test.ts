@@ -498,6 +498,70 @@ test('checkout rejects fractional or non-positive quantities before applying who
     .find((item: any) => item.id === variantId).inventoryQty, stockBefore);
 });
 
+test('checkout validates modifier selections and prices against the product configuration', async () => {
+  await resetDb();
+  const db = await readDb();
+  const product = db.products.find((item: any) => item.id === productId);
+  product.modifiers = [
+    { id: 'mod_size', name: 'Serving', required: true, options: [
+      { id: 'serving_regular', label: 'Regular', extraMmk: 0 },
+    ] },
+    { id: 'mod_addon', name: 'Add-ons', required: false, options: [
+      { id: 'addon_oat', label: 'Oat Milk', extraMmk: 1500 },
+    ] },
+  ];
+  await writeDb(db);
+  const stockBefore = product.variants.find((item: any) => item.id === variantId).inventoryQty;
+  const ordersBefore = db.orders.length;
+
+  const forgedPrice = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'e3000000-0000-4000-8000-000000000001',
+    tenantId, customerName: 'Forged Modifier Price', paymentMethod: 'cash', discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [
+      { groupName: 'Serving', optionLabel: 'Regular', extraMmk: 0 },
+      { groupName: 'Add-ons', optionLabel: 'Oat Milk', extraMmk: 1 },
+    ] }],
+  });
+  assert.equal(forgedPrice.status, 400);
+  assert.match(forgedPrice.body.error, /modifier selections are invalid|prices have changed/i);
+
+  const unknownOption = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'e3000000-0000-4000-8000-000000000002',
+    tenantId, customerName: 'Unknown Modifier Option', paymentMethod: 'cash', discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [
+      { groupName: 'Serving', optionLabel: 'Regular', extraMmk: 0 },
+      { groupName: 'Add-ons', optionLabel: 'Free Premium', extraMmk: 0 },
+    ] }],
+  });
+  assert.equal(unknownOption.status, 400);
+
+  const missingRequired = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'e3000000-0000-4000-8000-000000000003',
+    tenantId, customerName: 'Missing Required Modifier', paymentMethod: 'cash', discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [
+      { groupName: 'Add-ons', optionLabel: 'Oat Milk', extraMmk: 1500 },
+    ] }],
+  });
+  assert.equal(missingRequired.status, 400);
+  assert.match(missingRequired.body.error, /required modifier group/i);
+
+  const valid = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'e3000000-0000-4000-8000-000000000004',
+    tenantId, customerName: 'Valid Modifier Price', paymentMethod: 'cash', discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [
+      { groupName: 'Serving', optionLabel: 'Regular', extraMmk: 0 },
+      { groupName: 'Add-ons', optionLabel: 'Oat Milk', extraMmk: 1500 },
+    ] }],
+  });
+  assert.equal(valid.status, 201, JSON.stringify(valid.body));
+  assert.equal(valid.body.order.items[0].unitPriceMmk, 4700);
+
+  const after = await readDb();
+  assert.equal(after.orders.length, ordersBefore + 1);
+  assert.equal(after.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty, stockBefore - 1);
+});
+
 test('checkout rejects invalid discount and modifier amounts without changing stock or orders', async () => {
   await resetDb();
   const before = await readDb();
