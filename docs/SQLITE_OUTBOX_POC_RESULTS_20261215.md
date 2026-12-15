@@ -8,7 +8,7 @@ This is an isolated proof of concept, not a production database migration. It is
 
 - Built-in Node `node:sqlite` via `DatabaseSync`.
 - File-backed SQLite with WAL journal mode, synchronous=FULL, foreign keys enabled, and a 5-second busy timeout.
-- A single `BEGIN IMMEDIATE` transaction writes the local state snapshot and a durable outbox operation.
+- A single `BEGIN IMMEDIATE` transaction writes a JSON state envelope and a durable outbox operation. This envelope is only a transaction-boundary POC; it is not the final normalized SQLite schema for every POS collection.
 - Each device has its own monotonic local sequence.
 - Operation IDs are primary keys; duplicate IDs cause the entire transaction, including state update and sequence increment, to roll back.
 - Canonical JSON and SHA-256 payload hash are persisted.
@@ -29,6 +29,11 @@ This is an isolated proof of concept, not a production database migration. It is
 The POC pins Node 24.19.0. Official Node.js documentation lists `node:sqlite` as a release candidate beginning in Node 24.15.0, not a fully stable API. This must remain an evaluation until API stability and the exact Windows runtime/package distribution are approved.
 
 Official reference: https://nodejs.org/download/release/v24.20.0/docs/api/sqlite.html
+
+## Validation status
+
+- Source and tests are committed in the isolated draft PR.
+- GitHub Actions execution has not yet been observed for this draft PR; typecheck/runtime results remain pending.
 
 ## Not yet proven
 
