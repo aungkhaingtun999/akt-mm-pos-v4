@@ -472,3 +472,65 @@ test('legacy refund request without line identity is rejected when a variant has
   assert.equal(result.status, 400);
   assert.match(result.body.error, /exact sale line/);
 });
+
+
+test('refund rejects empty, mismatched, fractional, and excessive sale-line requests without mutation', async () => {
+  await resetDb();
+  const order = await createSale(2);
+  const before = await readDb();
+  const stockBefore = before.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  const ledgerBefore = before.itemLedger.filter((entry: any) =>
+    entry.referenceId === order.displayId && ['return_restock', 'damage_out'].includes(entry.type)
+  ).length;
+
+  const base = {
+    action: 'refund',
+    reason: 'Invalid request safety test',
+    settlement: 'cash',
+    restockItems: true,
+  };
+  const empty = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    ...base,
+    idempotencyKey: 'f7000000-0000-4000-8000-000000000001',
+    items: [],
+  });
+  assert.equal(empty.status, 400);
+  assert.match(empty.body.error, /select at least one/i);
+
+  const mismatched = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    ...base,
+    idempotencyKey: 'f7000000-0000-4000-8000-000000000002',
+    items: [{ orderLineId: 'line-from-another-order', productId, variantId, quantity: 1 }],
+  });
+  assert.equal(mismatched.status, 400);
+  assert.match(mismatched.body.error, /does not belong to this order/i);
+
+  const fractional = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    ...base,
+    idempotencyKey: 'f7000000-0000-4000-8000-000000000003',
+    items: [{ orderLineId: order.items[0].id, productId, variantId, quantity: 1.5 }],
+  });
+  assert.equal(fractional.status, 400);
+  assert.match(fractional.body.error, /positive whole quantity/i);
+
+  const excessive = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    ...base,
+    idempotencyKey: 'f7000000-0000-4000-8000-000000000004',
+    items: [{ orderLineId: order.items[0].id, productId, variantId, quantity: 3 }],
+  });
+  assert.equal(excessive.status, 409);
+  assert.match(excessive.body.error, /exceeds the remaining quantity/i);
+
+  const after = await readDb();
+  const stockAfter = after.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  const ledgerAfter = after.itemLedger.filter((entry: any) =>
+    entry.referenceId === order.displayId && ['return_restock', 'damage_out'].includes(entry.type)
+  ).length;
+  const storedOrder = after.orders.find((item: any) => item.id === order.id);
+  assert.equal(stockAfter, stockBefore);
+  assert.equal(ledgerAfter, ledgerBefore);
+  assert.equal(storedOrder.refundedItems?.length || 0, 0);
+  assert.equal(storedOrder.refundedAmountMmk || 0, 0);
+});
