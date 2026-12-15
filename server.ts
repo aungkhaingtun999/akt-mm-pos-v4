@@ -54,6 +54,7 @@ import type {
   ProductVariant,
   PricingRule,
   RefundSettlementMethod,
+  RefundIdempotencyRecord,
   RentalInvoice,
   RestaurantTable,
   StaffMember,
@@ -3461,18 +3462,20 @@ export async function startServer() {
       res.status(403).json({ error: 'Platform is in global maintenance read-only mode.' });
       return;
     }
-    if (order.status === 'refunded' || order.status === 'exchanged') {
-      res.status(400).json({ error: `Order ${order.displayId} is already ${order.status}.` });
-      return;
-    }
-
     const body = req.body as {
       action?: 'refund' | 'exchange';
       reason?: string;
       settlement?: RefundSettlementMethod;
       restockItems?: boolean;
+      idempotencyKey?: string;
       items?: Array<{ productId: string; variantId: string; quantity: number }>;
     };
+
+    const idempotencyKey = body.idempotencyKey?.trim() || '';
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+      res.status(400).json({ error: 'A valid refund idempotency key is required.' });
+      return;
+    }
 
     const action = body.action === 'exchange' ? 'exchange' : 'refund';
     const reason =
@@ -3484,6 +3487,45 @@ export async function startServer() {
         : order.paymentMethod === 'credit'
         ? 'credit_offset'
         : 'cash';
+
+    const normalizedItems = (Array.isArray(body.items) ? body.items : [])
+      .map((item) => ({
+        productId: String(item.productId || ''),
+        variantId: String(item.variantId || ''),
+        quantity: Number(item.quantity || 0),
+      }))
+      .sort((a, b) => a.productId.localeCompare(b.productId) || a.variantId.localeCompare(b.variantId));
+    const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+      actorId: auth.id,
+      action,
+      reason,
+      settlement,
+      restockItems,
+      items: normalizedItems,
+    })).digest('hex');
+    if (!Array.isArray(db.refundIdempotencyRecords)) db.refundIdempotencyRecords = [];
+    const previousReceipt = db.refundIdempotencyRecords.find((receipt) =>
+      receipt.tenantId === order.tenantId &&
+      receipt.orderId === order.id &&
+      receipt.requestId === idempotencyKey
+    );
+    if (previousReceipt) {
+      if (previousReceipt.requestFingerprint !== requestFingerprint) {
+        res.status(409).json({ error: 'This refund idempotency key was already used with a different request. Start a new refund request.' });
+        return;
+      }
+      res.json({
+        order: structuredClone(previousReceipt.responseOrder),
+        refundAmountMmk: previousReceipt.refundAmountMmk,
+        replayed: true,
+      });
+      return;
+    }
+
+    if (order.status === 'refunded' || order.status === 'exchanged') {
+      res.status(400).json({ error: `Order ${order.displayId} is already ${order.status}.` });
+      return;
+    }
 
     const prevRefundQtyMap = new Map<string, number>();
     for (const r of order.refundedItems || []) {
@@ -3658,8 +3700,19 @@ export async function startServer() {
       detail: `${order.displayId} ${action}: ${refundAmountMmk.toLocaleString()} Ks via ${settlement} (${reason})`,
     });
 
+    const receipt: RefundIdempotencyRecord = {
+      tenantId: order.tenantId,
+      orderId: order.id,
+      requestId: idempotencyKey,
+      requestFingerprint,
+      responseOrder: structuredClone(order),
+      refundAmountMmk,
+      createdAt: new Date().toISOString(),
+    };
+    db.refundIdempotencyRecords.push(receipt);
+
     saveDb(db);
-    res.json({ order, refundAmountMmk });
+    res.json({ order, refundAmountMmk, replayed: false });
   });
 
   app.patch('/api/orders/:id/status', (req: AuthenticatedRequest, res) => {
