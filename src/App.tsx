@@ -1436,6 +1436,8 @@ export default function App() {
             {activeSection === 'shifts' && (
               <ShiftsReportsView
                 tenant={activeTenant}
+                currentCashierId={operatorId}
+                currentCashierName={operatorName}
                 orders={tenantOrders}
                 products={tenantProducts}
                 customers={tenantCustomers}
