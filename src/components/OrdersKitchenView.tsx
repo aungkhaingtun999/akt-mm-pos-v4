@@ -65,6 +65,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
   const [refundBusy, setRefundBusy] = useState(false);
   const [refundErr, setRefundErr] = useState<string | null>(null);
   const [refundIdempotencyKey, setRefundIdempotencyKey] = useState<string | null>(null);
+  const [refundLocked, setRefundLocked] = useState(false);
 
   const openRefundModal = (order: Order) => {
     const prevMap = new Map<string, number>();
@@ -83,7 +84,6 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
     setRefundReason('Customer changed mind');
     setRestockItems(true);
     setRefundErr(null);
-    setRefundIdempotencyKey(null);
     setRefundTarget(order);
   };
 
@@ -480,7 +480,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => { setRefundTarget(null); setRefundIdempotencyKey(null); }}
+                onClick={() => setRefundTarget(null)}
                 className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
               >
                 <X className="h-4 w-4" />
@@ -491,6 +491,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  disabled={refundLocked}
                   onClick={() => { setRefundAction('refund'); setRefundIdempotencyKey(null); }}
                   className={`rounded-lg border py-2 font-semibold ${
                     refundAction === 'refund'
@@ -502,6 +503,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={refundLocked}
                   onClick={() => { setRefundAction('exchange'); setRefundIdempotencyKey(null); }}
                   className={`rounded-lg border py-2 font-semibold ${
                     refundAction === 'exchange'
@@ -534,6 +536,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
+                            disabled={refundLocked}
                             onClick={() =>
                               { setRefundIdempotencyKey(null); setReturnQtyMap((prev) => ({
                                 ...prev,
@@ -549,6 +552,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                           </span>
                           <button
                             type="button"
+                            disabled={refundLocked}
                             onClick={() =>
                               { setRefundIdempotencyKey(null); setReturnQtyMap((prev) => ({
                                 ...prev,
@@ -571,6 +575,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                   <label className="mb-1 block font-medium text-slate-700">Refund Settlement Channel</label>
                   <select
                     value={refundSettlement}
+                    disabled={refundLocked}
                     onChange={(e) => { setRefundSettlement(e.target.value as RefundSettlementMethod); setRefundIdempotencyKey(null); }}
                     className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-900"
                   >
@@ -584,6 +589,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                   <label className="mb-1 block font-medium text-slate-700">Return Reason</label>
                   <select
                     value={REASON_PRESETS.includes(refundReason) ? refundReason : 'custom'}
+                    disabled={refundLocked}
                     onChange={(e) => {
                       if (e.target.value !== 'custom') { setRefundReason(e.target.value); setRefundIdempotencyKey(null); }
                     }}
@@ -604,6 +610,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                 <input
                   type="text"
                   value={refundReason}
+                  disabled={refundLocked}
                   onChange={(e) => { setRefundReason(e.target.value); setRefundIdempotencyKey(null); }}
                   className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900"
                 />
@@ -613,6 +620,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                 <input
                   type="checkbox"
                   checked={restockItems}
+                  disabled={refundLocked}
                   onChange={(e) => { setRestockItems(e.target.checked); setRefundIdempotencyKey(null); }}
                   className="h-4 w-4 rounded border-slate-300 text-blue-700"
                 />
@@ -646,6 +654,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
               <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
                 <button
                   type="button"
+                  disabled={refundLocked}
                   onClick={() => setRefundTarget(null)}
                   className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
                 >
@@ -656,6 +665,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                   disabled={refundBusy || refundPreview.totalCount === 0}
                   onClick={async () => {
                     setRefundBusy(true);
+                    setRefundLocked(true);
                     setRefundErr(null);
                     try {
                       const items = Object.entries(returnQtyMap)
@@ -676,7 +686,13 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                       });
                       setRefundTarget(null);
                       setRefundIdempotencyKey(null);
+                      setRefundLocked(false);
                     } catch (err) {
+                      const status = typeof err === 'object' && err !== null && 'status' in err ? Number(err.status) : 0;
+                      if (status >= 400 && status < 500) {
+                        setRefundIdempotencyKey(null);
+                        setRefundLocked(false);
+                      }
                       setRefundErr(err instanceof Error ? err.message : 'Refund failed.');
                     } finally {
                       setRefundBusy(false);
@@ -684,7 +700,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                   }}
                   className="rounded-lg bg-red-600 px-4 py-2 font-semibold text-white hover:bg-red-700 disabled:bg-slate-300"
                 >
-                  {refundBusy ? 'Processing...' : `Confirm ${refundAction === 'exchange' ? 'Exchange' : 'Refund'}`}
+                  {refundBusy ? 'Processing...' : refundLocked ? 'Retry same request' : `Confirm ${refundAction === 'exchange' ? 'Exchange' : 'Refund'}`}
                 </button>
               </div>
             </div>
