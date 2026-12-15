@@ -231,3 +231,34 @@ test('damaged non-restocked refund ledger preserves sale-time cost after current
   assert.equal(damageEntries.length, 1);
   assert.equal(damageEntries[0].unitCostMmk, saleTimeCost);
 });
+
+test('legacy order without a sale-time cost snapshot falls back to current variant cost', async () => {
+  await resetDb();
+  const order = await createSale(1);
+  const currentCost = 9876.5;
+
+  const dbBeforeRefund = await readDb();
+  const storedOrder = dbBeforeRefund.orders.find((item: any) => item.id === order.id);
+  delete storedOrder.items[0].unitCostMmk;
+  const variant = dbBeforeRefund.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId);
+  variant.costMmk = currentCost;
+  await writeDb(dbBeforeRefund);
+
+  const refund = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    action: 'refund',
+    reason: 'Legacy order fallback runtime test',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ productId, variantId, quantity: 1 }],
+  });
+  assert.equal(refund.status, 200, JSON.stringify(refund.body));
+  assert.equal(refund.body.order.status, 'refunded');
+
+  const dbAfterRefund = await readDb();
+  const fallbackEntries = dbAfterRefund.itemLedger.filter((entry: any) =>
+    entry.referenceId === order.displayId && entry.type === 'return_restock'
+  );
+  assert.equal(fallbackEntries.length, 1);
+  assert.equal(fallbackEntries[0].unitCostMmk, currentCost);
+});
