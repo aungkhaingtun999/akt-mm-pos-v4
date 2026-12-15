@@ -53,3 +53,13 @@ test('catalog reports pending approval rather than claiming the data changed', (
 test('catalog UI no longer calls direct manual mutation endpoints', () => {
   assert.doesNotMatch(app, /fetch\(['"]\/api\/products(?:\/|['"])/u);
 });
+
+
+test('pricing rule approvals show a before/after comparison for Checker review', () => {
+  assert.match(queue, /Pricing Rule Comparison/u);
+  assert.match(queue, /Previous approved rule/u);
+  assert.match(queue, /Proposed rule/u);
+  assert.match(queue, /Price change:/u);
+  assert.match(queue, /effectiveFrom/u);
+  assert.match(queue, /beforeSnapshot/u);
+});
