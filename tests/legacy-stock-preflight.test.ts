@@ -147,3 +147,12 @@ test('file audit rejects malformed JSON without modifying the source', async () 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+
+test('blocks malformed product variants instead of silently omitting stock rows', () => {
+  const db = fixture();
+  (db.products[0] as { variants?: unknown }).variants = null;
+  const report = buildLegacyStockPreflightReport(db);
+  assert.equal(report.status, 'BLOCKED');
+  assert.ok(report.issues.some((issue) => issue.code === 'INVALID_VARIANTS_COLLECTION'));
+});
