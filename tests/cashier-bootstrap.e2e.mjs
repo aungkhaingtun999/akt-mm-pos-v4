@@ -52,7 +52,7 @@ const env = {
   SUPABASE_KEY: '',
   SESSION_SECRET: 'isolated-e2e-session-secret-2026-12-16-do-not-use-in-production',
 };
-const server = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'dev'], {
+const server = spawn(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'server.ts'], {
   cwd: process.cwd(),
   env,
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -76,16 +76,22 @@ try {
 
   browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
   const page = await browser.newPage();
+  page.setDefaultTimeout(12000);
+  page.setDefaultNavigationTimeout(15000);
   const pageErrors = [];
+  page.on('console', (message) => { if (message.type() === 'error') pageErrors.push(message.text()); });
   page.on('pageerror', (error) => pageErrors.push(error.message));
 
-  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await page.goto(baseUrl, { waitUntil: 'commit', timeout: 15000 });
+  await page.locator('input[type="email"]').waitFor({ timeout: 15000 });
+  console.log('E2E: staff login screen loaded');
   await page.locator('input[type="email"]').fill(email);
   await page.locator('input[type="password"]').fill(password);
   const bootstrapPromise = page.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
   );
   await page.getByRole('button', { name: 'Continue' }).click();
+  console.log('E2E: staff login submitted; waiting for authenticated bootstrap');
   const bootstrapResponse = await bootstrapPromise;
   assert.equal(bootstrapResponse.status(), 200, 'Cashier bootstrap should succeed.');
   const bootstrap = await bootstrapResponse.json();
@@ -101,6 +107,7 @@ try {
     'Server bootstrap must not send another cashier or legacy shift to this cashier.',
   );
 
+  console.log('E2E: server bootstrap data scope verified');
   await page.getByRole('button', { name: /Reports, Shifts & Expenses/ }).click();
   await page.getByText(/My Sales/).waitFor({ timeout: 10000 });
   await page.getByText('E2E-OWN-CASHIER', { exact: true }).waitFor({ timeout: 10000 });
@@ -110,9 +117,12 @@ try {
 
   console.log('CASHIER BROWSER E2E PASS');
   console.log('Verified: authenticated cashier sees own sales only; other-cashier and legacy orders/shifts are excluded server-side.');
+} catch (error) {
+  console.error('CASHIER E2E DIAGNOSTICS:', serverOutput);
+  throw error;
 } finally {
   if (browser) await browser.close();
   server.kill('SIGTERM');
-  await delay(300);
+  await Promise.race([new Promise((resolve) => server.once('exit', resolve)), delay(3000)]);
   await rm(dataDir, { recursive: true, force: true });
 }
