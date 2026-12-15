@@ -9,7 +9,7 @@ The current live Supabase RPC contract was confirmed not to include four optiona
 - `planDefinitions`
 - `refundIdempotencyRecords`
 
-The draft migration `202612150001_akt_mm_state_roundtrip.sql` adds dedicated persistence for all four.
+The draft migration `202612150001_akt_mm_state_roundtrip.sql` adds dedicated persistence for all four. A source review caught and corrected an earlier draft that repeated the full base migration; the current draft is strictly additive and creates only the four new tables before replacing the three existing RPC definitions.
 
 ### Storage ownership
 
@@ -46,6 +46,7 @@ The custom app migration history table contains `202612140001` and `202612140002
 - Migration contract checks all four storage tables and load/save collection names.
 - Migration checks private refund receipt key uniqueness and fingerprint conflict protection.
 - Migration contract ensures the existing checkout unique index is not dropped.
+- Migration contract asserts exactly four new tables are created and that the existing migration-history table is not recreated.
 
 These are source-level contract tests. They do not replace PostgreSQL execution tests.
 
