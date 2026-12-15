@@ -3178,7 +3178,11 @@ export async function startServer() {
         res.status(400).json({ error: 'One or more cart items are no longer available.' });
         return;
       }
-      const qty = Math.max(1, Math.round(reqItem.quantity));
+      if (!Number.isSafeInteger(reqItem.quantity) || reqItem.quantity <= 0) {
+        res.status(400).json({ error: 'Item quantity must be a positive whole number.' });
+        return;
+      }
+      const qty = reqItem.quantity;
       if (variant.inventoryQty < qty) {
         res.status(400).json({ error: `Insufficient stock for ${product.title} (${variant.title}).` });
         return;
