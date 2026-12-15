@@ -20,6 +20,7 @@ on:
       - 'tests/sqlite-json-migration-compatibility.test.ts'
       - 'tests/sqlite-json-migration-values.test.ts'
       - 'tests/sqlite-synthetic-core-importer.test.ts'
+      - 'tests/sqlite-wal-backup-rehearsal.test.ts'
       - '.github/workflows/sqlite-core-schema.yml'
 
 permissions:
@@ -44,3 +45,4 @@ jobs:
       - run: node --experimental-strip-types --test tests/sqlite-json-migration-compatibility.test.ts
       - run: node --experimental-strip-types --test tests/sqlite-json-migration-values.test.ts
       - run: node --experimental-strip-types --test tests/sqlite-synthetic-core-importer.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-wal-backup-rehearsal.test.ts
