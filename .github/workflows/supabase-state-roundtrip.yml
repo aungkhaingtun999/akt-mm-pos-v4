@@ -1,0 +1,69 @@
+name: Supabase State Round-Trip
+
+on:
+  pull_request:
+    paths:
+      - 'server/supabase-store.ts'
+      - 'supabase/migrations/**'
+      - 'tests/supabase-*.test.ts'
+      - 'tests/supabase-state-roundtrip.integration.sql'
+      - '.github/workflows/supabase-state-roundtrip.yml'
+  push:
+    branches:
+      - 'feature/supabase-state-roundtrip-20261215'
+
+permissions:
+  contents: read
+
+jobs:
+  app-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: node --experimental-strip-types --test tests/*.test.ts
+
+  postgres-17-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: akt_mm_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d akt_mm_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: akt_mm_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create server-only roles
+        run: |
+          psql -v ON_ERROR_STOP=1 -c "CREATE ROLE anon NOLOGIN;"
+          psql -v ON_ERROR_STOP=1 -c "CREATE ROLE authenticated NOLOGIN;"
+          psql -v ON_ERROR_STOP=1 -c "CREATE ROLE service_role NOLOGIN BYPASSRLS;"
+      - name: Apply baseline migration to disposable PostgreSQL 17
+        run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/202612140001_akt_mm_database.sql
+      - name: Recreate verified live checkout unique index fixture
+        run: |
+          psql -v ON_ERROR_STOP=1 -c "CREATE UNIQUE INDEX akt_mm_orders_tenant_checkout_request_uidx ON public.akt_mm_orders USING btree (tenant_id, ((data ->> 'checkoutRequestId'))) WHERE (NULLIF((data ->> 'checkoutRequestId'), ''::text) IS NOT NULL);"
+      - name: Apply additive state round-trip migration
+        run: psql -v ON_ERROR_STOP=1 -f supabase/migrations/202612150001_akt_mm_state_roundtrip.sql
+      - name: Verify save/load, old-client preservation, refund replay guard, RLS and index
+        run: psql -v ON_ERROR_STOP=1 -f tests/supabase-state-roundtrip.integration.sql
