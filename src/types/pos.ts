@@ -150,6 +150,9 @@ export interface Order {
   displayId: string;
   tenantId: string;
   salesChannelId: string;
+  cashierId?: string;
+  cashierName?: string;
+  shiftId?: string;
   customerId?: string;
   customerName: string;
   customerPhone?: string;
@@ -283,6 +286,7 @@ export interface RestaurantTable {
 export interface ShiftSession {
   id: string;
   tenantId: string;
+  cashierId?: string;
   cashierName: string;
   status: 'open' | 'closed';
   openedAt: string;
