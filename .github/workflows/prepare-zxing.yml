@@ -1,9 +1,10 @@
 name: Prepare ZXing dependency (one-time)
 
 on:
-  push:
+  pull_request:
     branches:
-      - feature/barcode-scan-hardening-20261215
+      - main
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
