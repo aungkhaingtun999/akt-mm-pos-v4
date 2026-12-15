@@ -57,6 +57,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 Order {order.displayId}
                 {order.tableLabel ? ` · ${order.tableLabel}` : ''}
               </div>
+              {order.customerName !== 'Walk-in Customer' && (
+                <div className="mt-1 text-[10px] text-slate-600">
+                  Customer: {order.customerName}{order.customerPhone ? ` · ${order.customerPhone}` : ''}{order.customerAddress ? ` · ${order.customerAddress}` : ''}
+                </div>
+              )}
             </div>
 
             <div className="border-b border-dashed border-slate-300 py-3 space-y-2">
@@ -112,6 +117,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <span>Payment</span>
                 <span className="uppercase font-medium text-slate-900">{order.paymentMethod}</span>
               </div>
+              {order.paymentReferenceNo && (
+                <div className="flex justify-between gap-2">
+                  <span>Transaction Ref</span>
+                  <span className="break-all text-right font-medium text-slate-900">{order.paymentReferenceNo}</span>
+                </div>
+              )}
               {order.paymentMethod === 'credit' && (
                 <>
                   <div className="flex justify-between">
