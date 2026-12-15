@@ -84,7 +84,7 @@ test('pricing approval queue resolves product, variant and customer names from t
 const ordersUi = readFileSync(new URL('../src/components/OrdersKitchenView.tsx', import.meta.url), 'utf8');
 
 test('refund modal identifies each sale line by ID and modifier selection', () => {
-  assert.match(ordersUi, /li\\.id \\? `Sale line \\${li\\.id\\.slice\\(0, 8\\)}` : `Legacy sale line \\${index \\+ 1} \\(ID unavailable\\)`/u);
+  assert.ok(ordersUi.includes("li.id ? `Sale line ${li.id.slice(0, 8)}` : `Legacy sale line ${index + 1} (ID unavailable)`"));
   assert.match(ordersUi, /modifier\.groupName.*modifier\.optionLabel/u);
   assert.match(ordersUi, /Previous refund records do not identify the original sale line/u);
   assert.match(ordersUi, /Ask an Owner to reconcile the legacy refund/u);
