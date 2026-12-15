@@ -802,7 +802,9 @@ function applyInventoryApproval(
       if (!ruleId || !Number.isSafeInteger(version) || version < 1) throw new Error('A stable ruleId and positive integer version are required.');
       if (existing ? version !== existing.version + 1 : version !== 1) throw new Error('Pricing rule version is stale or does not start at version 1.');
       if (existing && (!approval.beforeSnapshot || hasApprovalSnapshotConflict(existing, approval.beforeSnapshot))) throw new Error('Pricing rule changed after submission. Refresh and submit a new version.');
+      if (existing && (existing.productId !== payload.productId || existing.variantId !== payload.variantId || existing.kind !== kind)) throw new Error('Pricing rule identity fields cannot change across versions.');
       if (!existing && approval.beforeSnapshot) throw new Error('Pricing rule snapshot is invalid.');
+      if (kind === 'customer_special' && !db.customers.some((customer) => customer.id === payload.customerId && customer.tenantId === tenant.id)) throw new Error('Customer special price customer does not belong to this tenant.');
       if (!['customer_special', 'promotion', 'wholesale', 'minimum'].includes(kind)) throw new Error('Unsupported pricing rule kind.');
       const variant = productById(payload.productId).variants.find((item) => item.id === payload.variantId);
       if (!variant) throw new Error('Pricing rule variant does not exist in this product.');
@@ -2299,6 +2301,9 @@ export async function startServer() {
       if (existingRule ? version !== existingRule.version + 1 : version !== 1) { res.status(409).json({ error: 'Pricing rule version is stale or does not start at version 1.' }); return; }
       const variant = product?.variants.find((item) => item.id === payload.variantId);
       if (!variant) { res.status(400).json({ error: 'Pricing rule requires a valid variantId belonging to productId.' }); return; }
+      if (!['customer_special', 'promotion', 'wholesale', 'minimum'].includes(String(payload.kind))) { res.status(400).json({ error: 'Unsupported pricing rule kind.' }); return; }
+      if (existingRule && (existingRule.productId !== product!.id || existingRule.variantId !== variant.id || existingRule.kind !== payload.kind)) { res.status(409).json({ error: 'Pricing rule identity fields cannot change across versions.' }); return; }
+      if (payload.kind === 'customer_special' && !db.customers.some((customer) => customer.id === payload.customerId && customer.tenantId === tenant.id)) { res.status(400).json({ error: 'Customer special price requires a customerId belonging to this tenant.' }); return; }
       request.beforeSnapshot = existingRule ? cloneForApproval(existingRule) as unknown as Record<string, unknown> : undefined;
     }
     if (body.action === 'bulk_import') {
