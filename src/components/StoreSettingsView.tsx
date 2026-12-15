@@ -86,6 +86,11 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
       taxRatePercent: Number(taxRatePercent) || 0,
       receiptFooter,
     };
+    const changeSummary = describeTenantChanges(tenant, payload);
+    if (changeSummary.length === 0) {
+      setSavedMsg('No store setting changes to save.');
+      return;
+    }
     if (isApplicationOwner) {
       setSettingsDraft(payload);
       setSettingsConfirmError(null);
@@ -93,6 +98,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
       return;
     }
 
+    if (!window.confirm(`Save these store settings for ${tenant.name}?\n\n${changeSummary.map((item) => `• ${item}`).join('\n')}`)) return;
     setSaving(true);
     try {
       await onSaveSettings(tenant.id, payload);
