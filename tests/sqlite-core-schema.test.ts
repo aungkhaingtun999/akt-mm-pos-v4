@@ -115,7 +115,7 @@ test('order items retain sale-time price and cost snapshots', () => {
 
     const row = db.prepare('SELECT unit_price_minor, unit_cost_minor, total_minor FROM order_items WHERE id = ?')
       .get('item-A') as { unit_price_minor: number; unit_cost_minor: number; total_minor: number };
-    assert.deepEqual(row, { unit_price_minor: 12500, unit_cost_minor: 7000, total_minor: 25000 });
+    assert.deepEqual({ ...row }, { unit_price_minor: 12500, unit_cost_minor: 7000, total_minor: 25000 });
   } finally {
     db.close();
   }
