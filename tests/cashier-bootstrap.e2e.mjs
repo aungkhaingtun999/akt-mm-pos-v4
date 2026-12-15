@@ -109,46 +109,32 @@ try {
 
   console.log('E2E: server bootstrap data scope verified');
 
-  // Complete a fresh cashier sale through the authenticated browser session.
+  // Complete a sale through the actual POS UI (catalog card -> cart -> payment -> checkout).
   const saleProduct = bootstrap.products.find((product) =>
     product.tenantId === tenantId &&
-    product.variants.some((variant) => variant.inventoryQty > 0 && variant.priceMmk > 0)
+    product.variants[0]?.inventoryQty > 0 &&
+    product.variants[0]?.priceMmk > 0
   );
-  assert.ok(saleProduct, 'Expected an in-stock product for the isolated cashier sale.');
-  const saleVariant = saleProduct.variants.find((variant) => variant.inventoryQty > 0 && variant.priceMmk > 0);
-  const authorization = bootstrapResponse.request().headers()['authorization'];
-  assert.match(authorization || '', /^Bearer\s+\S+$/, 'Authenticated bootstrap request must carry a bearer token.');
-  const saleResponse = await page.evaluate(async ({ tenantId, productId, variantId, authorization }) => {
-    const response = await fetch('/api/orders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: authorization },
-      body: JSON.stringify({
-        checkoutRequestId: crypto.randomUUID(),
-        tenantId,
-        customerName: 'Cashier E2E Walk-in',
-        paymentMethod: 'cash',
-        discountMmk: 0,
-        items: [{ productId, variantId, quantity: 1, modifiers: [] }],
-      }),
-    });
-    return { status: response.status, body: await response.json() };
-  }, { tenantId, productId: saleProduct.id, variantId: saleVariant.id, authorization });
-  assert.equal(saleResponse.status, 201, `Cashier checkout should create a sale: ${JSON.stringify(saleResponse.body)}`);
-  const createdOrder = saleResponse.body.order;
-  assert.ok(createdOrder?.id, 'Checkout response must contain the created order.');
+  assert.ok(saleProduct, 'Expected a first-variant in-stock product for the isolated POS UI sale.');
+  await page.getByPlaceholder('Search item name or SKU...').fill(saleProduct.title);
+  const productCard = page.getByRole('button').filter({ hasText: saleProduct.title }).first();
+  await productCard.waitFor({ state: 'visible' });
+  await productCard.click();
+  await page.getByText(saleProduct.title, { exact: true }).last().waitFor({ state: 'visible' });
+
+  const checkoutResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith('/api/orders') && response.request().method() === 'POST'
+  );
+  await page.getByRole('button', { name: 'Complete Sale', exact: true }).click();
+  const checkoutResponse = await checkoutResponsePromise;
+  assert.equal(checkoutResponse.status(), 201, 'POS UI checkout should create the sale.');
+  const checkoutBody = await checkoutResponse.json();
+  const createdOrder = checkoutBody.order;
+  assert.ok(createdOrder?.id, 'POS checkout response must contain the created order.');
   assert.equal(createdOrder.cashierId, cashierId, 'New order cashierId must equal the authenticated staff ID.');
   assert.equal(createdOrder.cashierName, cashier.name, 'New order cashierName must equal the authenticated staff name.');
-
-  const refreshedBootstrap = await page.evaluate(async (authorization) => {
-    const response = await fetch('/api/bootstrap', { headers: { Authorization: authorization } });
-    if (!response.ok) throw new Error(`Bootstrap refresh failed: ${response.status}`);
-    return response.json();
-  }, authorization);
-  const persistedOrder = refreshedBootstrap.orders.find((order) => order.id === createdOrder.id);
-  assert.ok(persistedOrder, 'Newly created sale must be present in the authenticated cashier bootstrap.');
-  assert.equal(persistedOrder.cashierId, cashierId, 'Persisted bootstrap order must retain authenticated cashierId.');
-  assert.equal(persistedOrder.cashierName, cashier.name, 'Persisted bootstrap order must retain authenticated cashierName.');
-  console.log(`E2E: new sale ${createdOrder.displayId} persisted under authenticated cashier ID`);
+  await page.getByText(`Order ${createdOrder.displayId} completed.`, { exact: true }).waitFor({ state: 'visible' });
+  console.log(`E2E: POS UI created sale ${createdOrder.displayId} under authenticated cashier ID`);
 
   // Reload to prove the saved sale returns through a fresh authenticated browser bootstrap.
   await page.reload({ waitUntil: 'commit' });
