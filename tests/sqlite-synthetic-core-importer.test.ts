@@ -1266,3 +1266,105 @@ test('synthetic SQLite reconstructs canonical staff, shift, table, credit and le
     db.close();
   }
 });
+
+test('synthetic SQLite reconstructs canonical Maker-Checker approval and pricing-rule projections', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    source.inventoryApprovalRequests.push({
+      id: 'approval-reviewed', tenantId: 't-A', action: 'pricing_rule_upsert',
+      status: 'approved', makerId: 'staff-A', makerName: 'Synthetic Cashier',
+      makerRole: 'cashier', summary: 'Apply approved price',
+      payload: { variantId: 'v-A', unitPriceMmk: 3050, metadata: { source: 'synthetic' } },
+      beforeSnapshot: { unitPriceMmk: 3200, revision: 1 },
+      createdAt: '2026-12-15T09:00:00.000Z', checkerId: 'staff-B',
+      checkerName: 'Synthetic Checker', reviewedAt: '2026-12-15T09:05:00.000Z',
+      reviewNote: 'Approved after review', appliedAt: '2026-12-15T09:06:00.000Z',
+    });
+    source.staff.push({
+      id: 'staff-B', tenantId: 't-A', name: 'Synthetic Checker', email: 'checker@example.test',
+      role: 'manager', active: true, hasPassword: false,
+      permissions: {
+        viewCostPrice: true, applyDiscount: true, processRefund: true, manageCatalog: true,
+        requestCatalogChanges: false, approveCatalogChanges: true,
+        closeShift: true, editSettings: false,
+      },
+      createdAt: '2026-12-15T08:00:00.000Z',
+    });
+    source.pricingRules!.push(
+      {
+        id: 'pricing-customer', tenantId: 't-A', productId: 'p-A', variantId: 'v-A',
+        kind: 'customer_special', version: 3, unitPriceMmk: 2999.995,
+        customerId: 'c-A', minQuantity: 1.25, status: 'approved',
+        effectiveFrom: '2026-12-15T00:00:00.000Z',
+        effectiveTo: '2026-12-20T23:59:59.000Z',
+        createdAt: '2026-12-14T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+      },
+      {
+        id: 'pricing-wholesale', tenantId: 't-A', productId: 'p-A', variantId: 'v-A',
+        kind: 'wholesale', version: 2, unitPriceMmk: 2750,
+        minQuantity: 6, status: 'rejected',
+        createdAt: '2026-12-13T00:00:00.000Z', updatedAt: '2026-12-14T00:00:00.000Z',
+      },
+    );
+    importSyntheticCoreFixture(db, source);
+
+    const approvalRows = db.prepare(`SELECT id,tenant_id,action,status,maker_id,maker_name,maker_role,
+      summary,subject_key,payload_json,before_snapshot_json,created_at,checker_id,checker_name,
+      reviewed_at,review_note,applied_at
+      FROM inventory_approval_requests ORDER BY id`).all().map((raw) => {
+        const r = { ...(raw as Record<string, unknown>) };
+        return {
+          id: r.id, tenantId: r.tenant_id, action: r.action, status: r.status,
+          makerId: r.maker_id, makerName: r.maker_name, makerRole: r.maker_role,
+          summary: r.summary, subjectKey: r.subject_key,
+          payload: JSON.parse(r.payload_json as string),
+          beforeSnapshot: r.before_snapshot_json === null ? undefined : JSON.parse(r.before_snapshot_json as string),
+          createdAt: r.created_at, checkerId: r.checker_id ?? undefined,
+          checkerName: r.checker_name ?? undefined, reviewedAt: r.reviewed_at ?? undefined,
+          reviewNote: r.review_note ?? undefined, appliedAt: r.applied_at ?? undefined,
+        };
+      });
+    const expectedApprovals = source.inventoryApprovalRequests.map((a) => ({
+      id: a.id, tenantId: a.tenantId, action: a.action, status: a.status,
+      makerId: a.makerId, makerName: a.makerName, makerRole: a.makerRole,
+      summary: a.summary,
+      subjectKey: typeof a.payload.productId === 'string' ? a.payload.productId
+        : typeof a.payload.variantId === 'string' ? a.payload.variantId : a.id,
+      payload: a.payload, beforeSnapshot: a.beforeSnapshot,
+      createdAt: a.createdAt, checkerId: a.checkerId, checkerName: a.checkerName,
+      reviewedAt: a.reviewedAt, reviewNote: a.reviewNote, appliedAt: a.appliedAt,
+    })).sort((a, b) => a.id.localeCompare(b.id));
+    assert.deepEqual(approvalRows, expectedApprovals);
+
+    const pricingRows = db.prepare(`SELECT id,tenant_id,product_id,variant_id,kind,version,
+      unit_price_minor,minimum_selling_price_minor,customer_id,min_quantity,status,
+      effective_from,effective_to,created_at,updated_at
+      FROM pricing_rules ORDER BY id`).all().map((raw) => {
+        const r = { ...(raw as Record<string, unknown>) };
+        return {
+          id: r.id, tenantId: r.tenant_id, productId: r.product_id, variantId: r.variant_id,
+          kind: r.kind, version: r.version,
+          unitPriceMmk: r.unit_price_minor === null ? undefined : Number(r.unit_price_minor) / 100,
+          minimumSellingPriceMmk: r.minimum_selling_price_minor === null
+            ? undefined : Number(r.minimum_selling_price_minor) / 100,
+          customerId: r.customer_id ?? undefined,
+          minQuantity: r.min_quantity === null ? undefined : Number(r.min_quantity),
+          status: r.status, effectiveFrom: r.effective_from ?? undefined,
+          effectiveTo: r.effective_to ?? undefined, createdAt: r.created_at, updatedAt: r.updated_at,
+        };
+      });
+    const expectedPricing = source.pricingRules!.map((p) => ({
+      id: p.id, tenantId: p.tenantId, productId: p.productId, variantId: p.variantId,
+      kind: p.kind, version: p.version, unitPriceMmk: p.unitPriceMmk === undefined
+        ? undefined : Math.round(p.unitPriceMmk * 100) / 100,
+      minimumSellingPriceMmk: p.minimumSellingPriceMmk,
+      customerId: p.customerId, minQuantity: p.minQuantity,
+      status: p.status, effectiveFrom: p.effectiveFrom, effectiveTo: p.effectiveTo,
+      createdAt: p.createdAt, updatedAt: p.updatedAt,
+    })).sort((a, b) => a.id.localeCompare(b.id));
+    assert.deepEqual(pricingRows, expectedPricing);
+  } finally {
+    db.close();
+  }
+});
