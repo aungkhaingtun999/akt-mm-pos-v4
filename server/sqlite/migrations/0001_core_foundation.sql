@@ -301,3 +301,16 @@ CREATE TABLE IF NOT EXISTS refund_idempotency_receipts (
   FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT
 ) STRICT;
+
+
+CREATE TRIGGER IF NOT EXISTS refund_receipts_no_update
+BEFORE UPDATE ON refund_idempotency_receipts
+BEGIN
+  SELECT RAISE(ABORT, 'refund idempotency receipts are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS refund_receipts_no_delete
+BEFORE DELETE ON refund_idempotency_receipts
+BEGIN
+  SELECT RAISE(ABORT, 'refund idempotency receipts are immutable');
+END;
