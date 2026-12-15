@@ -91,11 +91,16 @@ function validatePosDatabaseShape(source: unknown): asserts source is PosDatabas
       ['id','title','sku','barcode','priceMmk','costMmk','inventoryQty','lowStockThreshold','options']);
     for (const [index, variant] of (product.variants as unknown[]).entries()) {
       const v = variant as Record<string, unknown>;
-      assertKnownKeys(v.options, `${path}.variants[${index}].options`, Object.keys((v.options ?? {}) as object));
-      if (v.options !== null && typeof v.options !== 'object') throw new Error(`${path}.variants[${index}].options must be an object`);
+      if (v.options === null || typeof v.options !== 'object' || Array.isArray(v.options)) {
+        throw new Error(`${path}.variants[${index}].options must be an object`);
+      }
+      for (const [key, optionValue] of Object.entries(v.options as Record<string, unknown>)) {
+        if (typeof optionValue !== 'string') throw new Error(`${path}.variants[${index}].options.${key} must be a string`);
+      }
     }
   });
-  validateArray(root.orders, 'orders', [], (order, path) => validateOrder(order, path));
+  if (!Array.isArray(root.orders)) throw new Error('orders must be an array');
+  root.orders.forEach((order, index) => validateOrder(order, `orders[${index}]`));
   validateArray(root.tables, 'tables', ['id','tenantId','label','seats','status','activeOrderId']);
   validateArray(root.shifts, 'shifts', [
     'id','tenantId','cashierId','cashierName','status','openedAt','closedAt','openingCashMmk','cashSalesMmk',
