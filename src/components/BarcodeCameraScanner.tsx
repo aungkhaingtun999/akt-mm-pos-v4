@@ -54,14 +54,24 @@ export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
       }
 
       try {
-        const supported = await Detector.getSupportedFormats?.() ?? [];
         const preferred = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf', 'qr_code', 'data_matrix', 'pdf417', 'aztec'];
-        const formats = preferred.filter((format) => supported.includes(format));
-        if (!formats.length) {
-          setError('This browser cannot decode common retail barcode formats. Please use a supported browser or a USB/Bluetooth scanner.');
-          return;
+        let formats: string[] | undefined;
+        if (typeof Detector.getSupportedFormats === 'function') {
+          try {
+            const supported = await Detector.getSupportedFormats();
+            formats = preferred.filter((format) => supported.includes(format));
+          } catch {
+            // Some implementations expose the API but fail to enumerate formats.
+            // Fall back to the browser's default detector configuration.
+          }
         }
-        detector = new Detector({ formats });
+
+        try {
+          detector = formats?.length ? new Detector({ formats }) : new Detector();
+        } catch {
+          // Retry with browser defaults if its advertised format list is incomplete.
+          detector = new Detector();
+        }
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: false,
           video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
