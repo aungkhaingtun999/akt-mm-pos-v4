@@ -2307,6 +2307,11 @@ export async function startServer() {
       const version = Number(payload.version);
       if (!ruleId || !Number.isSafeInteger(version) || version < 1) { res.status(400).json({ error: 'A stable ruleId and positive integer version are required.' }); return; }
       const existingRule = (db.pricingRules || []).find((rule) => rule.id === ruleId && rule.tenantId === tenant.id);
+      const pendingVersionRequest = (db.inventoryApprovalRequests || []).find((item) =>
+        item.tenantId === tenant.id && item.action === 'pricing_rule_upsert' && item.status === 'pending'
+        && String(item.payload?.ruleId || '') === ruleId
+      );
+      if (pendingVersionRequest) { res.status(409).json({ error: 'A pricing rule change is already pending Checker review. Wait for the decision before submitting another version.' }); return; }
       if (existingRule ? version !== existingRule.version + 1 : version !== 1) { res.status(409).json({ error: 'Pricing rule version is stale or does not start at version 1.' }); return; }
       const variant = product?.variants.find((item) => item.id === payload.variantId);
       if (!variant) { res.status(400).json({ error: 'Pricing rule requires a valid variantId belonging to productId.' }); return; }
