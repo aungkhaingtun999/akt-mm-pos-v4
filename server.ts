@@ -273,7 +273,7 @@ function ensureDb(): PosDatabase {
     const seed = createInitialDatabase();
 
     // Migrate & strip any legacy plaintext PIN fields
-    let dirty = !Array.isArray(parsed.inventoryApprovalRequests) || !Array.isArray(parsed.pricingRules);
+    let dirty = !Array.isArray(parsed.inventoryApprovalRequests) || !Array.isArray(parsed.pricingRules) || !Array.isArray(parsed.refundIdempotencyRecords);
     const staff = (parsed.staff || seed.staff).map((member) => {
       const legacy = member as StaffMember & { pin?: string };
       const permissions = {
@@ -346,6 +346,7 @@ function ensureDb(): PosDatabase {
       itemLedger,
       inventoryApprovalRequests: Array.isArray(parsed.inventoryApprovalRequests) ? parsed.inventoryApprovalRequests : [],
       pricingRules: Array.isArray(parsed.pricingRules) ? parsed.pricingRules : [],
+      refundIdempotencyRecords: Array.isArray(parsed.refundIdempotencyRecords) ? parsed.refundIdempotencyRecords : [],
       locations: Array.isArray(parsed.locations) ? parsed.locations : [],
       expenses: parsed.expenses || seed.expenses,
       heldTickets: parsed.heldTickets || seed.heldTickets,
