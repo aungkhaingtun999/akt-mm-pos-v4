@@ -64,6 +64,7 @@ import type {
 } from './src/types/pos.ts';
 import { PLAN_CATALOG } from './src/types/pos.ts';
 import { validatePricingRuleDraft, validatePricingRuleIdentity, validatePricingRuleVersion } from './server/pricing-rule-guard.ts';
+import { calculatePriceFromRules } from './src/core/pricing-rules.ts';
 import {
   createTotpProvisioningUri,
   decryptTotpSecret,
@@ -3153,6 +3154,10 @@ export async function startServer() {
     const lineItems = [];
     let subtotalMmk = 0;
     let exemptSubtotalMmk = 0;
+    const pricingAsOf = new Date().toISOString();
+    const pricingCustomerId = body.customerId && db.customers.some(
+      (customer) => customer.id === body.customerId && customer.tenantId === tenant.id
+    ) ? body.customerId : undefined;
 
     for (const reqItem of body.items) {
       const product = db.products.find((p) => p.id === reqItem.productId && p.tenantId === tenant.id);
@@ -3168,7 +3173,17 @@ export async function startServer() {
       }
 
       const modExtra = (reqItem.modifiers || []).reduce((acc, m) => acc + (m.extraMmk || 0), 0);
-      const unitPriceMmk = variant.priceMmk + modExtra;
+      const pricing = calculatePriceFromRules({
+        rules: db.pricingRules || [],
+        tenantId: tenant.id,
+        productId: product.id,
+        variantId: variant.id,
+        customerId: pricingCustomerId,
+        retailPriceMmk: variant.priceMmk,
+        quantity: qty,
+        asOf: pricingAsOf,
+      });
+      const unitPriceMmk = pricing.unitPriceMmk + modExtra;
       const lineTotal = unitPriceMmk * qty;
       subtotalMmk += lineTotal;
       if (product.taxExempt) exemptSubtotalMmk += lineTotal;
@@ -3182,6 +3197,11 @@ export async function startServer() {
         sku: variant.sku,
         quantity: qty,
         unitPriceMmk,
+        ...(pricing.appliedRuleId ? {
+          appliedPricingRuleId: pricing.appliedRuleId,
+          appliedPricingRuleVersion: pricing.appliedRuleVersion,
+          pricingSource: pricing.source,
+        } : { pricingSource: 'retail' as const }),
         unitCostMmk: variant.costMmk,
         totalMmk: lineTotal,
         modifiers: reqItem.modifiers || [],
