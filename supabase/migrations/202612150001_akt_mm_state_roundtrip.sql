@@ -1,119 +1,9 @@
--- Akt_MM PostgreSQL state round-trip extension (version 2).
--- Draft migration: do not apply to production until isolated PostgreSQL 17 validation and migration-history reconciliation pass.
--- The Express server is the only data client; browser roles receive no table access.
+-- Akt_MM additive Supabase state round-trip migration (2026-12-15).
+-- DRAFT ONLY: validate on isolated PostgreSQL 17 before any production rollout.
+-- Creates only four missing collection tables and replaces the three existing RPC
+-- definitions to extend their state contract. Does not recreate existing tables
+-- or alter existing indexes.
 begin;
-
--- Additive state-schema extension. Test against PostgreSQL 17 before any live rollout.
-
-create table if not exists public.akt_mm_schema_migrations (
-  version text primary key,
-  applied_at timestamptz not null default now()
-);
-
-create table if not exists public.akt_mm_database_meta (
-  id text primary key check (id = 'primary'),
-  revision bigint not null default 0 check (revision >= 0),
-  app_name text not null default 'Akt_MM_+959267772367' check (length(app_name) between 1 and 48),
-  updated_at timestamptz not null default now()
-);
-
-create table if not exists public.akt_mm_tenants (
-  id text primary key,
-  tenant_id text,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id)
-);
-
-create table if not exists public.akt_mm_products (
-  id text primary key,
-  tenant_id text not null references public.akt_mm_tenants(id) on delete cascade,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
-
-create table if not exists public.akt_mm_orders (
-  id text primary key,
-  tenant_id text not null references public.akt_mm_tenants(id) on delete cascade,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
-
-create table if not exists public.akt_mm_tables (
-  id text primary key,
-  tenant_id text not null references public.akt_mm_tenants(id) on delete cascade,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
-
-create table if not exists public.akt_mm_shifts (
-  id text primary key,
-  tenant_id text not null references public.akt_mm_tenants(id) on delete cascade,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
-
-create table if not exists public.akt_mm_staff (
-  id text primary key,
-  tenant_id text not null references public.akt_mm_tenants(id) on delete cascade,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
-
-create table if not exists public.akt_mm_customers (
-  id text primary key,
-  tenant_id text not null references public.akt_mm_tenants(id) on delete cascade,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
-
-create table if not exists public.akt_mm_credit_transactions (
-  id text primary key,
-  tenant_id text not null references public.akt_mm_tenants(id) on delete cascade,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
-
-create table if not exists public.akt_mm_item_ledger (
-  id text primary key,
-  tenant_id text not null references public.akt_mm_tenants(id) on delete cascade,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
-
-create table if not exists public.akt_mm_inventory_approval_requests (
-  id text primary key,
-  tenant_id text not null references public.akt_mm_tenants(id) on delete cascade,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
-
-create table if not exists public.akt_mm_expenses (
-  id text primary key,
-  tenant_id text not null references public.akt_mm_tenants(id) on delete cascade,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
-
-create table if not exists public.akt_mm_held_tickets (
-  id text primary key,
-  tenant_id text not null references public.akt_mm_tenants(id) on delete cascade,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
-
-create table if not exists public.akt_mm_admin_audit_logs (
-  id text primary key,
-  tenant_id text,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and nullif(data->>'tenantId', '') is not distinct from tenant_id)
-);
-
-create table if not exists public.akt_mm_rental_invoices (
-  id text primary key,
-  tenant_id text not null,
-  position integer not null check (position >= 0),
-  data jsonb not null check (jsonb_typeof(data) = 'object' and data->>'id' = id and data->>'tenantId' = tenant_id)
-);
 
 create table if not exists public.akt_mm_locations (
   id text primary key,
@@ -146,54 +36,16 @@ create table if not exists public.akt_mm_refund_receipts (
   primary key (tenant_id, request_id)
 );
 
-create table if not exists public.akt_mm_platform_config (
-  id text primary key check (id = 'primary'),
-  data jsonb not null check (jsonb_typeof(data) = 'object'),
-  updated_at timestamptz not null default now()
-);
-
 create index if not exists akt_mm_locations_tenant_position_idx on public.akt_mm_locations (tenant_id, position);
 create index if not exists akt_mm_pricing_rules_tenant_position_idx on public.akt_mm_pricing_rules (tenant_id, position);
-create index if not exists akt_mm_products_tenant_position_idx on public.akt_mm_products (tenant_id, position);
-create index if not exists akt_mm_orders_tenant_position_idx on public.akt_mm_orders (tenant_id, position);
-create index if not exists akt_mm_tables_tenant_position_idx on public.akt_mm_tables (tenant_id, position);
-create index if not exists akt_mm_shifts_tenant_position_idx on public.akt_mm_shifts (tenant_id, position);
-create index if not exists akt_mm_staff_tenant_position_idx on public.akt_mm_staff (tenant_id, position);
-create index if not exists akt_mm_customers_tenant_position_idx on public.akt_mm_customers (tenant_id, position);
-create index if not exists akt_mm_credit_transactions_tenant_position_idx on public.akt_mm_credit_transactions (tenant_id, position);
-create index if not exists akt_mm_item_ledger_tenant_position_idx on public.akt_mm_item_ledger (tenant_id, position);
-create index if not exists akt_mm_inventory_approval_tenant_position_idx on public.akt_mm_inventory_approval_requests (tenant_id, position);
-create index if not exists akt_mm_expenses_tenant_position_idx on public.akt_mm_expenses (tenant_id, position);
-create index if not exists akt_mm_held_tickets_tenant_position_idx on public.akt_mm_held_tickets (tenant_id, position);
 
--- RLS is enabled on every exposed application table. Only the server's service key
--- can read/write them; browser anon/authenticated roles have no table grants.
-do $rls$
+do $new_tables$
 declare
   table_name text;
 begin
   foreach table_name in array array[
-    'akt_mm_schema_migrations',
-    'akt_mm_database_meta',
-    'akt_mm_tenants',
-    'akt_mm_products',
-    'akt_mm_orders',
-    'akt_mm_tables',
-    'akt_mm_shifts',
-    'akt_mm_staff',
-    'akt_mm_customers',
-    'akt_mm_credit_transactions',
-    'akt_mm_item_ledger',
-    'akt_mm_inventory_approval_requests',
-    'akt_mm_expenses',
-    'akt_mm_held_tickets',
-    'akt_mm_admin_audit_logs',
-    'akt_mm_rental_invoices',
-    'akt_mm_platform_config',
-    'akt_mm_locations',
-    'akt_mm_pricing_rules',
-    'akt_mm_plan_definitions',
-    'akt_mm_refund_receipts'
+    'akt_mm_locations', 'akt_mm_pricing_rules',
+    'akt_mm_plan_definitions', 'akt_mm_refund_receipts'
   ]
   loop
     execute format('alter table public.%I enable row level security', table_name);
@@ -201,12 +53,9 @@ begin
     execute format('grant select, insert, update, delete on table public.%I to service_role', table_name);
   end loop;
 end
-$rls$;
+$new_tables$;
 
-grant usage on schema public to service_role;
 
--- Whitelisted collection synchronizer. Dynamic SQL only accepts table names
--- explicitly listed here; every payload row is validated before it is written.
 create or replace function public.akt_mm_sync_collection(
   p_table_name text,
   p_rows jsonb,
@@ -429,7 +278,7 @@ begin
   perform public.akt_mm_sync_collection('akt_mm_locations', p_state->'locations', true);
   perform public.akt_mm_sync_collection('akt_mm_pricing_rules', p_state->'pricingRules', true);
 
-  -- Platform plan definitions are global, not tenant-owned.
+  -- Platform plan definitions are global and are not tenant-scoped.
   if exists (
     select 1 from jsonb_array_elements(p_state->'planDefinitions') as src(item)
     where jsonb_typeof(src.item) is distinct from 'object'
@@ -454,7 +303,7 @@ begin
     where src.item->>'tier' = target.tier
   );
 
-  -- Refund replay receipts are private and uniquely scoped by tenant + request id.
+  -- Refund replay receipts are private, keyed by tenant and idempotency request.
   if exists (
     select 1 from jsonb_array_elements(p_state->'refundIdempotencyRecords') as src(item)
     where jsonb_typeof(src.item) is distinct from 'object'
@@ -530,11 +379,9 @@ begin
 end;
 $function$;
 
--- No browser role can execute the RPCs or access the underlying rows.
 revoke all on function public.akt_mm_sync_collection(text, jsonb, boolean) from public, anon, authenticated;
 revoke all on function public.akt_mm_load_state() from public, anon, authenticated;
 revoke all on function public.akt_mm_save_state(jsonb, bigint) from public, anon, authenticated;
-
 grant execute on function public.akt_mm_sync_collection(text, jsonb, boolean) to service_role;
 grant execute on function public.akt_mm_load_state() to service_role;
 grant execute on function public.akt_mm_save_state(jsonb, bigint) to service_role;
