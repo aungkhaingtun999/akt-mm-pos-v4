@@ -48,7 +48,9 @@ async function writeDb(db: any): Promise<void> {
 }
 
 async function resetDb(): Promise<void> {
-  await writeDb(createInitialDatabase());
+  const db = createInitialDatabase() as any;
+  db.pricingRules ??= [];
+  await writeDb(db);
 }
 
 async function api(route: string, token: string, method = 'GET', body?: unknown) {
