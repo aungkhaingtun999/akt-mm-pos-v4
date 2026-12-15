@@ -22,6 +22,12 @@ const now = new Date().toISOString();
 const cashier = db.staff.find((member) => member.id === cashierId);
 assert.ok(cashier, 'Expected the seeded cashier account.');
 cashier.passwordHash = hashPassword(password);
+const manager = db.staff.find((member) => member.id === 'stf_mm_mgr');
+const owner = db.staff.find((member) => member.id === 'stf_mm_owner');
+assert.ok(manager, 'Expected the seeded manager account.');
+assert.ok(owner, 'Expected the seeded Store Owner account.');
+manager.passwordHash = hashPassword(password);
+owner.passwordHash = hashPassword(password);
 // Keep the first-run Super Admin setup screen out of this staff-login-only test.
 db.platformConfig.superAdminPasswordHash = hashPassword('Test-Only-SuperAdmin-2026!');
 
@@ -163,6 +169,41 @@ try {
 
   console.log('CASHIER BROWSER E2E PASS');
   console.log('Verified: authenticated cashier sees own sales only; other-cashier and legacy orders/shifts are excluded server-side.');
+
+  // Manager and Store Owner must retain tenant-wide visibility in both bootstrap and Reports UI.
+  for (const account of [
+    { id: manager.id, email: manager.email, role: 'manager' },
+    { id: owner.id, email: owner.email, role: 'store_owner' },
+  ]) {
+    const context = await browser.newContext();
+    const rolePage = await context.newPage();
+    rolePage.setDefaultTimeout(12000);
+    await rolePage.goto(baseUrl, { waitUntil: 'commit' });
+    await rolePage.locator('input[type="email"]').waitFor({ timeout: 15000 });
+    await rolePage.locator('input[type="email"]').fill(account.email);
+    await rolePage.locator('input[type="password"]').fill(password);
+    const roleBootstrapPromise = rolePage.waitForResponse((response) =>
+      response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
+    );
+    await rolePage.getByRole('button', { name: 'Continue' }).click();
+    const roleBootstrapResponse = await roleBootstrapPromise;
+    assert.equal(roleBootstrapResponse.status(), 200, `${account.role} bootstrap should succeed.`);
+    const roleBootstrap = await roleBootstrapResponse.json();
+    assert.ok(roleBootstrap.orders.some((order) => order.displayId === 'E2E-OWN-CASHIER'), `${account.role} should receive the first cashier order.`);
+    assert.ok(roleBootstrap.orders.some((order) => order.displayId === 'E2E-OTHER-CASHIER'), `${account.role} should receive peer-cashier orders.`);
+    assert.ok(roleBootstrap.orders.some((order) => order.displayId === 'E2E-LEGACY-UNASSIGNED'), `${account.role} should receive legacy orders.`);
+    assert.deepEqual(
+      roleBootstrap.shifts.map((shift) => shift.id).sort(),
+      ['e2e-legacy-shift', 'e2e-other-shift', 'e2e-own-shift'],
+      `${account.role} should receive all tenant shifts.`,
+    );
+    await rolePage.getByRole('button', { name: /Reports, Shifts & Expenses/ }).click();
+    await rolePage.getByText('E2E-OTHER-CASHIER', { exact: true }).waitFor({ timeout: 10000 });
+    await rolePage.getByText('E2E-LEGACY-UNASSIGNED', { exact: true }).waitFor({ timeout: 10000 });
+    await context.close();
+    console.log(`E2E: ${account.role} tenant-wide orders and shifts verified`);
+  }
+  console.log('MANAGER AND OWNER BROWSER E2E PASS');
 } catch (error) {
   console.error('CASHIER E2E DIAGNOSTICS:', serverOutput);
   throw error;
