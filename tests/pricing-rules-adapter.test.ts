@@ -54,6 +54,7 @@ test('highest effective minimum price is enforced', () => {
   const min1: PricingRule = { ...base, id: 'min-1', kind: 'minimum', minimumSellingPriceMmk: 800 };
   const min2: PricingRule = { ...base, id: 'min-2', kind: 'minimum', minimumSellingPriceMmk: 950 };
   assert.throws(() => calculate([base, min1, min2]), /below the minimum selling price/);
+  assert.equal(calculate([min1, min2]).minimumSellingPriceMmk, 950);
 });
 
 test('latest effective start wins for overlapping promotions', () => {
