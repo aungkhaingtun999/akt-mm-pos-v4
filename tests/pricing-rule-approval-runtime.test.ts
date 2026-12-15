@@ -474,6 +474,35 @@ test('checkout rejects fractional or non-positive quantities before applying who
     .find((item: any) => item.id === variantId).inventoryQty, stockBefore);
 });
 
+test('checkout rejects invalid discount and modifier amounts without changing stock or orders', async () => {
+  await resetDb();
+  const before = await readDb();
+  const stockBefore = before.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  const ordersBefore = before.orders.length;
+
+  const badDiscount = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'd1000000-0000-4000-8000-000000000001',
+    tenantId, customerName: 'Pricing Input Guard', paymentMethod: 'cash', discountMmk: null,
+    items: [{ productId, variantId, quantity: 1, modifiers: [] }],
+  });
+  assert.equal(badDiscount.status, 400);
+  assert.match(badDiscount.body.error, /discount must be a finite non-negative amount/);
+
+  const badModifier = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'd1000000-0000-4000-8000-000000000002',
+    tenantId, customerName: 'Pricing Input Guard', paymentMethod: 'cash', discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [{ groupName: 'Test', optionLabel: 'Invalid', extraMmk: null }] }],
+  });
+  assert.equal(badModifier.status, 400);
+  assert.match(badModifier.body.error, /Modifier price adjustments must be finite/);
+
+  const after = await readDb();
+  assert.equal(after.orders.length, ordersBefore);
+  assert.equal(after.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty, stockBefore);
+});
+
 test('Checker can approve multiple wholesale tiers and customer-specific prices for one variant', async () => {
   const requests = [
     { ruleId: 'runtime-tier-6', kind: 'wholesale', minQuantity: 6, unitPriceMmk: 3000 },
