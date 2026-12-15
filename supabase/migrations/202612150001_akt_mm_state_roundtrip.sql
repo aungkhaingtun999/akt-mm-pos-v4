@@ -317,6 +317,19 @@ begin
   ) then
     raise exception 'Akt_MM refundIdempotencyRecords contains an invalid row' using errcode = '22023';
   end if;
+
+  if exists (
+    select 1
+    from jsonb_array_elements(p_state->'refundIdempotencyRecords') as receipt(item)
+    where not exists (
+      select 1
+      from jsonb_array_elements(p_state->'orders') as order_row(item)
+      where order_row.item->>'id' = receipt.item->>'orderId'
+        and order_row.item->>'tenantId' = receipt.item->>'tenantId'
+    )
+  ) then
+    raise exception 'Akt_MM refund receipt must reference an order in the same tenant' using errcode = '23503';
+  end if;
   if exists (
     select src.item->>'tenantId', src.item->>'requestId'
     from jsonb_array_elements(p_state->'refundIdempotencyRecords') as src(item)
