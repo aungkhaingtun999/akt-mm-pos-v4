@@ -204,7 +204,7 @@ export class LocalSqliteOutboxPoc {
           ORDER BY tenant_id, device_id, local_sequence
         `).all(status)
       : this.database.prepare(`
-          SELECT * FROM outbox_operations ORDER BY device_id, local_sequence
+          SELECT * FROM outbox_operations ORDER BY tenant_id, device_id, local_sequence
         `).all();
     return (rows as Array<Record<string, unknown>>).map((row) => {
       const payloadJson = String(row.payload_json);
