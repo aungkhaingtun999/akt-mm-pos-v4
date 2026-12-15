@@ -80,6 +80,16 @@ test('exact retry returns the original receipt and never duplicates balances or 
   } finally { db.close(); }
 });
 
+test('exact retry fails closed if a committed opening movement is missing', () => {
+  const db = createDb();
+  try {
+    migrate(db);
+    db.prepare("DELETE FROM stock_movements WHERE variant_id = 'var-a'").run();
+    assert.throws(() => migrate(db), /opening movement is missing or inconsistent/);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM branch_stock_balances').get()?.count, 3);
+  } finally { db.close(); }
+});
+
 test('different source file hash or logical source is rejected after a receipt exists', () => {
   const db = createDb();
   try {
