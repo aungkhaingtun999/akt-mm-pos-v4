@@ -231,11 +231,7 @@ begin
     'expenses',
     'heldTickets',
     'adminAuditLogs',
-    'rentalInvoices',
-    'locations',
-    'pricingRules',
-    'planDefinitions',
-    'refundIdempotencyRecords'
+    'rentalInvoices'
   ]
   loop
     if jsonb_typeof(p_state->v_collection) is distinct from 'array' then
@@ -275,10 +271,26 @@ begin
   perform public.akt_mm_sync_collection('akt_mm_held_tickets', p_state->'heldTickets', true);
   perform public.akt_mm_sync_collection('akt_mm_admin_audit_logs', p_state->'adminAuditLogs', true);
   perform public.akt_mm_sync_collection('akt_mm_rental_invoices', p_state->'rentalInvoices', true);
-  perform public.akt_mm_sync_collection('akt_mm_locations', p_state->'locations', true);
-  perform public.akt_mm_sync_collection('akt_mm_pricing_rules', p_state->'pricingRules', true);
+  -- Older application versions omit these optional keys. Preserve their cloud rows
+  -- when a key is absent; an explicit [] from a current client means clear the collection.
+  if p_state ? 'locations' then
+    if jsonb_typeof(p_state->'locations') is distinct from 'array' then
+      raise exception 'Akt_MM locations must be a JSON array when supplied' using errcode = '22023';
+    end if;
+    perform public.akt_mm_sync_collection('akt_mm_locations', p_state->'locations', true);
+  end if;
+  if p_state ? 'pricingRules' then
+    if jsonb_typeof(p_state->'pricingRules') is distinct from 'array' then
+      raise exception 'Akt_MM pricingRules must be a JSON array when supplied' using errcode = '22023';
+    end if;
+    perform public.akt_mm_sync_collection('akt_mm_pricing_rules', p_state->'pricingRules', true);
+  end if;
 
-  -- Platform plan definitions are global and are not tenant-scoped.
+  -- Platform plan definitions are global and are optional for older app versions.
+  if p_state ? 'planDefinitions' then
+    if jsonb_typeof(p_state->'planDefinitions') is distinct from 'array' then
+      raise exception 'Akt_MM planDefinitions must be a JSON array when supplied' using errcode = '22023';
+    end if;
   if exists (
     select 1 from jsonb_array_elements(p_state->'planDefinitions') as src(item)
     where jsonb_typeof(src.item) is distinct from 'object'
@@ -303,7 +315,13 @@ begin
     where src.item->>'tier' = target.tier
   );
 
-  -- Refund replay receipts are private, keyed by tenant and idempotency request.
+  end if;
+
+  -- Refund replay receipts are private; missing keys from older clients must not prune them.
+  if p_state ? 'refundIdempotencyRecords' then
+    if jsonb_typeof(p_state->'refundIdempotencyRecords') is distinct from 'array' then
+      raise exception 'Akt_MM refundIdempotencyRecords must be a JSON array when supplied' using errcode = '22023';
+    end if;
   if exists (
     select 1 from jsonb_array_elements(p_state->'refundIdempotencyRecords') as src(item)
     where jsonb_typeof(src.item) is distinct from 'object'
@@ -366,6 +384,8 @@ begin
     where src.item->>'tenantId' = target.tenant_id
       and src.item->>'requestId' = target.request_id
   );
+
+  end if;
 
   -- Parent pruning happens last, after all child rows have been removed or updated.
   delete from public.akt_mm_tenants as target
