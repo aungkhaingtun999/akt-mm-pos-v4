@@ -99,9 +99,43 @@ test('refund modal submits only selected quantities with exact sale line identit
 const pricingPanel = readFileSync(new URL('../src/components/PricingRulesPanel.tsx', import.meta.url), 'utf8');
 
 test('pricing rule effective-from default uses the local calendar date, not UTC date slicing', () => {
-  assert.match(pricingPanel, /date\.getFullYear\(\)/u);
-  assert.match(pricingPanel, /date\.getMonth\(\) \+ 1/u);
-  assert.match(pricingPanel, /date\.getDate\(\)/u);
-  assert.match(pricingPanel, /useState\(getLocalDateInputValue\)/u);
+  assert.match(pricingPanel, /now\.getFullYear\(\)/u);
+  assert.match(pricingPanel, /now\.getMonth\(\) \+ 1/u);
+  assert.match(pricingPanel, /now\.getDate\(\)/u);
+  assert.match(pricingPanel, /useState\(localDateInputValue\)/u);
   assert.doesNotMatch(pricingPanel, /new Date\(\)\.toISOString\(\)\.slice\(0, 10\)/u);
+});
+
+test('pricing form resets stale product, variant and customer selections when tenant data changes', () => {
+  assert.match(pricingPanel, /Tenant switches can replace the available products\/customers/u);
+  assert.match(pricingPanel, /products\.find\(\(item\) => item\.id === productId\)/u);
+  assert.match(pricingPanel, /customers\.some\(\(item\) => item\.id === customerId\)/u);
+});
+
+test('pricing form uses the local calendar date and validates effective date ranges', () => {
+  assert.match(pricingPanel, /getFullYear\(\)/u);
+  assert.match(pricingPanel, /getMonth\(\)/u);
+  assert.match(pricingPanel, /getDate\(\)/u);
+  assert.match(pricingPanel, /Enter a valid effective date range/u);
+});
+
+test('pricing form handles empty product and customer lists without submitting invalid rules', () => {
+  assert.match(pricingPanel, /Add a product and variant to this store/u);
+  assert.match(pricingPanel, /Add a customer to this store/u);
+  assert.match(pricingPanel, /customers\.length === 0/u);
+});
+
+test('approved pricing rules distinguish scheduled, effective and expired rules', () => {
+  assert.match(pricingPanel, /Scheduled/u);
+  assert.match(pricingPanel, /Expired/u);
+  assert.match(pricingPanel, /Effective/u);
+  assert.match(pricingPanel, /Approved rules for selected variant/u);
+});
+
+test('minimum selling price UI accepts zero consistently with server validation', () => {
+  assert.match(pricingPanel, /min="0" step="0\.01" value=\{minimum\}/u);
+});
+
+test('pricing form discards unsent drafts when the active tenant changes', () => {
+  assert.match(pricingPanel, /setKind\('promotion'\)[\s\S]*setPrice\(''\)[\s\S]*setMinimum\(''\)[\s\S]*setMinQuantity\('6'\)[\s\S]*setFrom\(localDateInputValue\(\)\)[\s\S]*setTo\(''\)[\s\S]*\}, \[tenantId\]\)/u);
 });
