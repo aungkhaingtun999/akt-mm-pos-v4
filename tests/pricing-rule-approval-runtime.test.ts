@@ -226,3 +226,107 @@ test('checkout applies approved promotion and persists the applied rule and cost
   assert.equal(stockAfterReplay, stockAfterFirst);
   assert.equal(afterReplay.orders.filter((order: any) => order.checkoutRequestId === checkoutRequestId).length, 1);
 });
+
+
+test('checkout applies a matching customer special before promotion and wholesale', async () => {
+  const db = await readDb();
+  db.pricingRules = db.pricingRules.filter((rule: any) =>
+    !(rule.tenantId === tenantId && rule.productId === productId && rule.variantId === variantId)
+  );
+  db.pricingRules.push(
+    {
+      id: 'checkout-special', tenantId, productId, variantId, kind: 'customer_special', version: 1,
+      customerId: 'cust_mm_1', unitPriceMmk: 2700, status: 'approved',
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+    },
+    {
+      id: 'checkout-wholesale', tenantId, productId, variantId, kind: 'wholesale', version: 1,
+      minQuantity: 6, unitPriceMmk: 2800, status: 'approved',
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+    },
+  );
+  await writeDb(db);
+
+  const special = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'c1c5f5f4-891d-48cc-9e15-6a1c03d1a901',
+    tenantId, customerId: 'cust_mm_1', customerName: 'Daw Khin Mar Yee',
+    paymentMethod: 'cash', discountMmk: 0,
+    items: [{ productId, variantId, quantity: 6, modifiers: [] }],
+  });
+  assert.equal(special.status, 201);
+  assert.equal(special.body.order.items[0].unitPriceMmk, 2700);
+  assert.equal(special.body.order.items[0].appliedPricingRuleId, 'checkout-special');
+  assert.equal(special.body.order.items[0].pricingSource, 'customer_special');
+});
+
+test('checkout applies the highest eligible wholesale tier for a walk-in customer', async () => {
+  const db = await readDb();
+  db.pricingRules = db.pricingRules.filter((rule: any) =>
+    !(rule.tenantId === tenantId && rule.productId === productId && rule.variantId === variantId)
+  );
+  db.pricingRules.push(
+    {
+      id: 'checkout-wholesale-6', tenantId, productId, variantId, kind: 'wholesale', version: 1,
+      minQuantity: 6, unitPriceMmk: 3000, status: 'approved',
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+    },
+    {
+      id: 'checkout-wholesale-12', tenantId, productId, variantId, kind: 'wholesale', version: 1,
+      minQuantity: 12, unitPriceMmk: 2800, status: 'approved',
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+    },
+  );
+  await writeDb(db);
+
+  const result = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'b7a0e7a1-3ec1-42f2-a10b-5a8c25b5a901',
+    tenantId, customerName: 'Walk-in Customer', paymentMethod: 'cash', discountMmk: 0,
+    items: [{ productId, variantId, quantity: 12, modifiers: [] }],
+  });
+  assert.equal(result.status, 201);
+  assert.equal(result.body.order.items[0].unitPriceMmk, 2800);
+  assert.equal(result.body.order.items[0].appliedPricingRuleId, 'checkout-wholesale-12');
+  assert.equal(result.body.order.items[0].pricingSource, 'wholesale');
+});
+
+test('checkout rejects a price below the approved minimum selling price without creating an order', async () => {
+  const db = await readDb();
+  db.pricingRules = db.pricingRules.filter((rule: any) =>
+    !(rule.tenantId === tenantId && rule.productId === productId && rule.variantId === variantId)
+  );
+  db.pricingRules.push(
+    {
+      id: 'checkout-low-promo', tenantId, productId, variantId, kind: 'promotion', version: 1,
+      unitPriceMmk: 2500, status: 'approved',
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+    },
+    {
+      id: 'checkout-minimum', tenantId, productId, variantId, kind: 'minimum', version: 1,
+      minimumSellingPriceMmk: 2600, status: 'approved',
+      effectiveFrom: '2026-01-01T00:00:00.000Z',
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+    },
+  );
+  await writeDb(db);
+  const before = await readDb();
+  const orderCount = before.orders.length;
+  const stock = before.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+
+  const result = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'fd8cfe5a-5ac1-4f76-85a0-0c6a0db4a901',
+    tenantId, customerName: 'Walk-in Customer', paymentMethod: 'cash', discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [] }],
+  });
+  assert.equal(result.status, 400);
+  assert.match(result.body.error, /below the minimum selling price/);
+  const after = await readDb();
+  assert.equal(after.orders.length, orderCount);
+  assert.equal(after.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty, stock);
+});
