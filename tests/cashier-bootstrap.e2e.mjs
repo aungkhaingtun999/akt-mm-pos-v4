@@ -108,6 +108,46 @@ try {
   );
 
   console.log('E2E: server bootstrap data scope verified');
+
+  // Complete a fresh cashier sale through the authenticated browser session.
+  const saleProduct = bootstrap.products.find((product) =>
+    product.tenantId === tenantId &&
+    product.variants.some((variant) => variant.inventoryQty > 0 && variant.priceMmk > 0)
+  );
+  assert.ok(saleProduct, 'Expected an in-stock product for the isolated cashier sale.');
+  const saleVariant = saleProduct.variants.find((variant) => variant.inventoryQty > 0 && variant.priceMmk > 0);
+  const saleResponse = await page.evaluate(async ({ tenantId, productId, variantId }) => {
+    const response = await fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        checkoutRequestId: crypto.randomUUID(),
+        tenantId,
+        customerName: 'Cashier E2E Walk-in',
+        paymentMethod: 'cash',
+        discountMmk: 0,
+        items: [{ productId, variantId, quantity: 1, modifiers: [] }],
+      }),
+    });
+    return { status: response.status, body: await response.json() };
+  }, { tenantId, productId: saleProduct.id, variantId: saleVariant.id });
+  assert.equal(saleResponse.status, 201, `Cashier checkout should create a sale: ${JSON.stringify(saleResponse.body)}`);
+  const createdOrder = saleResponse.body.order;
+  assert.ok(createdOrder?.id, 'Checkout response must contain the created order.');
+  assert.equal(createdOrder.cashierId, cashierId, 'New order cashierId must equal the authenticated staff ID.');
+  assert.equal(createdOrder.cashierName, cashier.name, 'New order cashierName must equal the authenticated staff name.');
+
+  const refreshedBootstrap = await page.evaluate(async () => {
+    const response = await fetch('/api/bootstrap');
+    if (!response.ok) throw new Error(`Bootstrap refresh failed: ${response.status}`);
+    return response.json();
+  });
+  const persistedOrder = refreshedBootstrap.orders.find((order) => order.id === createdOrder.id);
+  assert.ok(persistedOrder, 'Newly created sale must be present in the authenticated cashier bootstrap.');
+  assert.equal(persistedOrder.cashierId, cashierId, 'Persisted bootstrap order must retain authenticated cashierId.');
+  assert.equal(persistedOrder.cashierName, cashier.name, 'Persisted bootstrap order must retain authenticated cashierName.');
+  console.log(`E2E: new sale ${createdOrder.displayId} persisted under authenticated cashier ID`);
+
   await page.getByRole('button', { name: /Reports, Shifts & Expenses/ }).click();
   await page.getByText(/My Sales/).waitFor({ timeout: 10000 });
   await page.getByText('E2E-OWN-CASHIER', { exact: true }).waitFor({ timeout: 10000 });
