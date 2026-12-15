@@ -895,6 +895,46 @@ test('bulk retail price request rejects malformed item records', async () => {
   assert.match(malformed.body.error, /must be an object/);
 });
 
+
+test('bulk retail price enforces true gross margin rather than markup on cost', async () => {
+  const db = await readDb();
+  const product = db.products.find((item: any) => item.id === productId);
+  const variant = product.variants.find((item: any) => item.id === variantId);
+  const cost = variant.costMmk;
+  const grossMarginPct = 20;
+  const requiredPrice = Math.round((cost / (1 - grossMarginPct / 100)) * 100 + Number.EPSILON) / 100;
+  const belowFloor = Math.max(0.01, requiredPrice - 0.01);
+
+  const rejected = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'bulk_price_update', tenantId, summary: 'Gross margin below-floor test',
+    payload: {
+      tenantId, minimumMarginPct: grossMarginPct,
+      items: [{ productId, variantId, expectedPriceMmk: variant.priceMmk,
+        expectedCostMmk: cost, priceMmk: belowFloor }],
+    },
+  });
+  assert.equal(rejected.status, 400);
+  assert.match(rejected.body.error, /minimum margin/i);
+
+  const submitted = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'bulk_price_update', tenantId, summary: 'Gross margin exact-floor test',
+    payload: {
+      tenantId, minimumMarginPct: grossMarginPct,
+      items: [{ productId, variantId, expectedPriceMmk: variant.priceMmk,
+        expectedCostMmk: cost, priceMmk: requiredPrice }],
+    },
+  });
+  assert.equal(submitted.status, 201);
+  const approved = await api(
+    `/api/inventory-approvals/${submitted.body.request.id}/review`,
+    checkerToken, 'POST', { decision: 'approve', note: 'Approve true 20% gross margin floor' },
+  );
+  assert.equal(approved.status, 200);
+  const updated = (await readDb()).products.find((item: any) => item.id === productId)
+    .variants.find((item: any) => item.id === variantId);
+  assert.equal(updated.priceMmk, requiredPrice);
+});
+
 test('bulk retail price request rejects below-cost prices and stale snapshots', async () => {
   await resetDb();
   const db = await readDb();
