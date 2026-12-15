@@ -3197,7 +3197,7 @@ export async function startServer() {
 
       const modifiers = reqItem.modifiers ?? [];
       if (!Array.isArray(modifiers) || modifiers.some((modifier) =>
-        typeof modifier.extraMmk !== 'number' || !Number.isFinite(modifier.extraMmk)
+        !modifier || typeof modifier !== 'object' || typeof modifier.extraMmk !== 'number' || !Number.isFinite(modifier.extraMmk)
       )) {
         res.status(400).json({ error: 'Modifier price adjustments must be finite monetary amounts.' });
         return;
