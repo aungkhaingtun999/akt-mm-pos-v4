@@ -1585,3 +1585,136 @@ test('synthetic SQLite reconstructs canonical audit, invoice, location, plan, re
     db.close();
   }
 });
+
+
+test('synthetic importer isolates two tenants across core relational records', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    source.tenants.push({
+      ...source.tenants[0], id: 't-B', name: 'Second Synthetic Shop',
+      ownerEmail: 'owner-b@example.test', salesChannelId: 'channel-B', stockLocationId: 'stock-B',
+    });
+    source.products.push({
+      ...source.products[0], id: 'p-B', tenantId: 't-B', title: 'Coffee', handle: 'coffee',
+      variants: [{ ...source.products[0].variants[0], id: 'v-B', sku: 'COF-1' }],
+    });
+    source.customers.push({
+      ...source.customers[0], id: 'c-B', tenantId: 't-B', name: 'Customer B',
+      phone: '0999999999',
+    });
+    source.staff.push({
+      ...source.staff[0], id: 'staff-B', tenantId: 't-B',
+      name: 'Second Cashier', email: 'cashier-b@example.test',
+    });
+    source.shifts.push({
+      ...source.shifts[0], id: 'shift-B', tenantId: 't-B', cashierId: 'staff-B',
+    });
+    source.tables!.push({
+      ...source.tables![0], id: 'table-B', tenantId: 't-B', label: 'Table B',
+      activeOrderId: 'o-B',
+    });
+    source.orders.push({
+      ...source.orders[0], id: 'o-B', tenantId: 't-B', displayId: 'ORD-B-001',
+      salesChannelId: 'channel-B', cashierId: 'staff-B', shiftId: 'shift-B',
+      tableId: 'table-B', customerId: 'c-B', customerName: 'Customer B',
+      items: [{
+        ...source.orders[0].items[0], id: 'oi-B', productId: 'p-B', variantId: 'v-B',
+        title: 'Coffee', variantTitle: 'Bottle', sku: 'COF-1',
+      }],
+    });
+
+    importSyntheticCoreFixture(db, source);
+    assert.deepEqual(
+      db.prepare('SELECT id, tenant_id FROM products ORDER BY id').all(),
+      [{ id: 'p-A', tenant_id: 't-A' }, { id: 'p-B', tenant_id: 't-B' }],
+    );
+    assert.deepEqual(
+      db.prepare('SELECT id, tenant_id, customer_id, cashier_id, shift_id, table_id FROM orders ORDER BY id').all(),
+      [
+        { id: 'o-A', tenant_id: 't-A', customer_id: 'c-A', cashier_id: 'staff-A', shift_id: 'shift-A', table_id: 'table-A' },
+        { id: 'o-B', tenant_id: 't-B', customer_id: 'c-B', cashier_id: 'staff-B', shift_id: 'shift-B', table_id: 'table-B' },
+      ],
+    );
+    assert.equal((db.prepare('SELECT count(*) AS n FROM order_items WHERE tenant_id = ?').get('t-A') as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM order_items WHERE tenant_id = ?').get('t-B') as { n: number }).n, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('synthetic importer rejects duplicate primary IDs and rolls back the entire import', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    source.products.push({ ...source.products[0], tenantId: 't-A', title: 'Duplicate ID product' });
+    assert.throws(() => importSyntheticCoreFixture(db, source), /UNIQUE constraint failed/u);
+    for (const table of ['tenants', 'products', 'product_variants', 'customers', 'orders']) {
+      assert.equal((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n, 0,
+        `${table} must be empty after duplicate-ID rollback`);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('synthetic importer rejects invalid money notation, unsafe money range and invalid quantities atomically', () => {
+  const mutations: Array<(source: PosDatabase) => void> = [
+    (source) => { source.products[0].variants[0].priceMmk = '1e3' as unknown as number; },
+    (source) => { source.products[0].variants[0].priceMmk = '90071992547409.92' as unknown as number; },
+    (source) => { source.products[0].variants[0].inventoryQty = '1e2' as unknown as number; },
+    (source) => { source.orders[0].items[0].quantity = '1.2.3' as unknown as number; },
+  ];
+  for (const mutate of mutations) {
+    const db = openDb();
+    try {
+      const source = fixture();
+      mutate(source);
+      assert.throws(() => importSyntheticCoreFixture(db, source));
+      assert.equal((db.prepare('SELECT count(*) AS n FROM tenants').get() as { n: number }).n, 0,
+        'invalid numeric input must not leave partial rows');
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test('synthetic importer accepts absent optional legacy collections and null optional collections as empty', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    source.pricingRules = undefined;
+    source.locations = undefined;
+    source.planDefinitions = undefined;
+    source.refundIdempotencyRecords = undefined;
+    delete (source.staff[0] as unknown as Record<string, unknown>).passwordHash;
+    delete (source.staff[0] as unknown as Record<string, unknown>).hasPassword;
+    importSyntheticCoreFixture(db, source);
+    for (const table of ['pricing_rules', 'branch_locations', 'platform_plan_definitions', 'refund_idempotency_receipts']) {
+      assert.equal((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n, 0);
+    }
+    const credential = db.prepare('SELECT password_hash, has_password FROM staff_local_credentials WHERE staff_id = ?')
+      .get('staff-A') as { password_hash: string | null; has_password: number };
+    assert.equal(credential.password_hash, null);
+    assert.equal(credential.has_password, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test('synthetic importer handles explicit null optional collections as legacy-empty values', () => {
+  const db = openDb();
+  try {
+    const source = fixture() as PosDatabase & Record<string, unknown>;
+    source.pricingRules = null as unknown as PosDatabase['pricingRules'];
+    source.locations = null as unknown as PosDatabase['locations'];
+    source.planDefinitions = null as unknown as PosDatabase['planDefinitions'];
+    source.refundIdempotencyRecords = null as unknown as PosDatabase['refundIdempotencyRecords'];
+    importSyntheticCoreFixture(db, source);
+    for (const table of ['pricing_rules', 'branch_locations', 'platform_plan_definitions', 'refund_idempotency_receipts']) {
+      assert.equal((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n, 0);
+    }
+  } finally {
+    db.close();
+  }
+});
