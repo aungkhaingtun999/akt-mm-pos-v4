@@ -185,6 +185,11 @@ test('stale pricing-rule snapshot is rejected without activating the submitted v
 
 test('checkout applies approved promotion and persists the applied rule and cost snapshots; replay is idempotent', async () => {
   const db = await readDb();
+  // Isolate this checkout case from promotion rules created by earlier approval tests.
+  db.pricingRules = db.pricingRules.filter((rule: any) =>
+    !(rule.tenantId === tenantId && rule.productId === productId &&
+      rule.variantId === variantId && rule.kind === 'promotion')
+  );
   db.pricingRules.push({
     id: 'checkout-promo', tenantId, productId, variantId, kind: 'promotion', version: 3,
     unitPriceMmk: 2900, status: 'approved',
