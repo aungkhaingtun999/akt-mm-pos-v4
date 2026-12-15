@@ -94,6 +94,7 @@ export const BulkPricingPanel: React.FC<BulkPricingPanelProps> = ({
       <div>
         <h3 className="text-sm font-semibold text-slate-900">Bulk / Global Retail Pricing</h3>
         <p className="mt-1 text-xs text-slate-600">Set retail prices across all products, one category, or selected products. Changes are submitted as one Maker–Checker approval and do not activate before approval.</p>
+        <p className="mt-1 text-[11px] text-indigo-800">This updates base Retail Price only. Existing approved customer-special, promotion, and wholesale rules are preserved and continue to follow the pricing engine priority.</p>
       </div>
       {!canViewCost && <p className="rounded-lg bg-amber-50 p-2 text-xs text-amber-800">Cost values are hidden for your role. Server-side cost and margin checks still apply.</p>}
       {message && <p role="status" className="rounded-lg bg-emerald-50 p-2 text-xs text-emerald-800">{message}</p>}
@@ -116,7 +117,7 @@ export const BulkPricingPanel: React.FC<BulkPricingPanelProps> = ({
           <select value={formula} onChange={(e) => setFormula(e.target.value as Formula)} className="w-full rounded-lg border border-slate-300 bg-white p-2">
             <option value="increase">Increase current retail by %</option>
             <option value="decrease">Decrease current retail by %</option>
-            <option value="margin">Set markup over cost by %</option>
+            <option value="margin" disabled={!canViewCost}>Set markup over cost by %</option>
             <option value="fixed">Set same fixed price (MMK)</option>
           </select>
         </label>
