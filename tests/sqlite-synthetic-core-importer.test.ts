@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import type { PosDatabase } from '../src/types/pos.ts';
@@ -897,5 +900,33 @@ test('synthetic SQLite core rows reconstruct the canonical core PosDatabase proj
     assert.deepEqual(reconstructCoreProjection(db), expectedCoreProjection(source));
   } finally {
     db.close();
+  }
+});
+
+test('synthetic JSON source bytes and SHA-256 remain unchanged during SQLite import', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'akt-mm-sqlite-synthetic-'));
+  const sourcePath = join(directory, 'synthetic-pos-database.json');
+  try {
+    const originalFixture = fixture();
+    const originalBytes = Buffer.from(JSON.stringify(originalFixture), 'utf8');
+    writeFileSync(sourcePath, originalBytes);
+    const beforeBytes = readFileSync(sourcePath);
+    const beforeHash = createHash('sha256').update(beforeBytes).digest('hex');
+
+    const parsedFixture = JSON.parse(beforeBytes.toString('utf8')) as PosDatabase;
+    const db = openDb();
+    try {
+      importSyntheticCoreFixture(db, parsedFixture);
+    } finally {
+      db.close();
+    }
+
+    const afterBytes = readFileSync(sourcePath);
+    const afterHash = createHash('sha256').update(afterBytes).digest('hex');
+    assert.equal(afterHash, beforeHash, 'synthetic source file SHA-256 must remain identical');
+    assert.deepEqual(afterBytes, beforeBytes, 'synthetic source file bytes must remain identical');
+    assert.equal(afterBytes.length, beforeBytes.length, 'synthetic source file byte length must remain identical');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
