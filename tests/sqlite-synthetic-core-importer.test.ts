@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import type { PosDatabase } from '../src/types/pos.ts';
+import { importSyntheticCoreFixture } from '../server/sqlite/synthetic-core-importer.ts';
+
+const migrationFiles = [
+  '0001_core_foundation.sql',
+  '0002_staff_shifts_approvals_pricing.sql',
+  '0003_finance_audit_and_platform.sql',
+  '0004_locations_and_plan_catalog.sql',
+  '0005_json_migration_compatibility.sql',
+];
+
+function openDb(): DatabaseSync {
+  const db = new DatabaseSync(':memory:');
+  for (const name of migrationFiles) {
+    db.exec(readFileSync(new URL(`../server/sqlite/migrations/${name}`, import.meta.url), 'utf8'));
+  }
+  return db;
+}
+
+function fixture(): PosDatabase {
+  return {
+    tenants: [{
+      id: 't-A', name: 'Synthetic Shop', city: 'Lashio', ownerName: 'Owner',
+      ownerEmail: 'owner@example.test', businessMode: 'retail', planTier: 'starter',
+      status: 'active', expiresAt: '2027-12-31T00:00:00.000Z',
+      monthlyFeeMmk: 35000, taxRatePercent: 5, receiptFooter: 'Thank you',
+      salesChannelId: 'channel-A', stockLocationId: 'stock-A', staffCount: 1,
+      customMaxProducts: 80, customMaxStaff: 4,
+      featureFlags: { retailMode: true, restaurantMode: false, fashionMode: false, receiptPrinting: true, staffRbac: true },
+      createdAt: '2026-12-15T00:00:00.000Z',
+    }],
+    products: [{
+      id: 'p-A', tenantId: 't-A', title: 'Tea', handle: 'tea', category: 'Drink',
+      modifiers: [{ id: 'g-A', name: 'Sugar', required: false, options: [{ id: 'o-A', label: 'Less', extraMmk: 100 }] }],
+      variants: [{
+        id: 'v-A', title: 'Bottle', sku: 'TEA-1', barcode: '123',
+        priceMmk: 3200, costMmk: 2100, inventoryQty: 12.5, lowStockThreshold: 2,
+        options: { size: '500ml' },
+      }],
+      createdAt: '2026-12-15T00:00:00.000Z',
+    }],
+    customers: [{
+      id: 'c-A', tenantId: 't-A', name: 'Customer A', phone: '0912345678',
+      loyaltyPoints: 10, totalSpentMmk: 10000, visitCount: 2,
+      creditBalanceMmk: 500, creditLimitMmk: 2000,
+      createdAt: '2026-12-15T00:00:00.000Z',
+    }],
+    orders: [{
+      id: 'o-A', tenantId: 't-A', displayId: 'ORD-001', salesChannelId: 'channel-A',
+      customerId: 'c-A', customerName: 'Customer A', businessMode: 'retail',
+      status: 'partial_refund', paymentMethod: 'cash',
+      subtotalMmk: 6400, discountMmk: 0, taxMmk: 320, totalMmk: 6720,
+      refundedAmountMmk: 3200,
+      refundedItems: [{ productId: 'p-A', variantId: 'v-A', title: 'Tea', variantTitle: 'Bottle', quantity: 1, amountMmk: 3200, restocked: true }],
+      items: [{
+        id: 'oi-A', productId: 'p-A', variantId: 'v-A', title: 'Tea',
+        variantTitle: 'Bottle', sku: 'TEA-1', quantity: 2, unitPriceMmk: 3200,
+        unitCostMmk: 2100, totalMmk: 6400,
+        modifiers: [{ groupName: 'Sugar', optionLabel: 'Less', extraMmk: 100 }],
+      }],
+      createdAt: '2026-12-15T00:00:00.000Z',
+    }],
+    tables: [], shifts: [], staff: [], creditTransactions: [], itemLedger: [],
+    inventoryApprovalRequests: [], expenses: [], heldTickets: [], adminAuditLogs: [],
+    rentalInvoices: [], platformConfig: { defaultTrialDays: 14, enforcePlanLimits: true, maintenanceReadOnly: false },
+  } as PosDatabase;
+}
+
+test('synthetic core importer preserves core rows, money, quantities, flags and refund snapshots', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    const before = JSON.stringify(source);
+    importSyntheticCoreFixture(db, source);
+    assert.equal(JSON.stringify(source), before, 'source fixture must remain unchanged');
+    assert.equal((db.prepare('SELECT count(*) AS n FROM tenants').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM products').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM product_variants').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM customers').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM orders').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM order_items').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM order_item_modifiers').get() as { n: number }).n, 1);
+    const tenant = db.prepare('SELECT monthly_fee_minor, tax_rate_basis_points, custom_max_products, feature_flags_json FROM tenants WHERE id = ?').get('t-A') as Record<string, unknown>;
+    assert.deepEqual(tenant, {
+      monthly_fee_minor: 3500000, tax_rate_basis_points: 500,
+      custom_max_products: 80,
+      feature_flags_json: JSON.stringify({ retailMode: true, restaurantMode: false, fashionMode: false, receiptPrinting: true, staffRbac: true }),
+    });
+    const variant = db.prepare('SELECT price_minor, cost_minor, inventory_qty FROM product_variants WHERE id = ?').get('v-A') as Record<string, unknown>;
+    assert.deepEqual(variant, { price_minor: 320000, cost_minor: 210000, inventory_qty: '12.5' });
+    const order = db.prepare('SELECT total_minor, refunded_items_json FROM orders WHERE id = ?').get('o-A') as { total_minor: number; refunded_items_json: string };
+    assert.equal(order.total_minor, 672000);
+    assert.deepEqual(JSON.parse(order.refunded_items_json), source.orders[0].refundedItems);
+  } finally {
+    db.close();
+  }
+});
+
+test('synthetic core importer rolls back every row after a late FK failure', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    source.orders[0].items[0].variantId = 'missing-variant';
+    assert.throws(() => importSyntheticCoreFixture(db, source), /FOREIGN KEY constraint failed/u);
+    for (const table of ['tenants', 'products', 'product_variants', 'customers', 'orders', 'order_items', 'order_item_modifiers']) {
+      assert.equal((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n, 0, `${table} must roll back`);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('synthetic core importer rejects duplicate re-import without creating duplicate rows', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    importSyntheticCoreFixture(db, source);
+    assert.throws(() => importSyntheticCoreFixture(db, source), /UNIQUE constraint failed/u);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM tenants').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM orders').get() as { n: number }).n, 1);
+  } finally {
+    db.close();
+  }
+});
