@@ -112,3 +112,7 @@ test('approved pricing rules distinguish scheduled, effective and expired rules'
 test('minimum selling price UI accepts zero consistently with server validation', () => {
   assert.match(pricingPanel, /min="0" step="0\.01" value=\{minimum\}/u);
 });
+
+test('pricing form discards unsent drafts when the active tenant changes', () => {
+  assert.match(pricingPanel, /setKind\('promotion'\)[\s\S]*setPrice\(''\)[\s\S]*setMinimum\(''\)[\s\S]*setMinQuantity\('6'\)[\s\S]*setFrom\(localDateInputValue\)[\s\S]*setTo\(''\)[\s\S]*\}, \[tenantId\]\)/u);
+});
