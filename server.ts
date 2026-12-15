@@ -807,7 +807,8 @@ function applyInventoryApproval(
       if (identityError) throw new Error(identityError);
       if (!existing && approval.beforeSnapshot) throw new Error('Pricing rule snapshot is invalid.');
       if (kind === 'customer_special' && !db.customers.some((customer) => customer.id === payload.customerId && customer.tenantId === tenant.id)) throw new Error('Customer special price customer does not belong to this tenant.');
-      const variant = productById(payload.productId).variants.find((item) => item.id === payload.variantId);
+      const product = productById(payload.productId);
+      const variant = product.variants.find((item) => item.id === payload.variantId);
       if (!variant) throw new Error('Pricing rule variant does not exist in this product.');
       const price = Number(payload.unitPriceMmk);
       const minimum = Number(payload.minimumSellingPriceMmk);
