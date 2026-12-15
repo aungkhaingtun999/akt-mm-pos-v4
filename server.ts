@@ -3204,6 +3204,10 @@ export async function startServer() {
     const pricingCustomerId = body.customerId && db.customers.some(
       (customer) => customer.id === body.customerId && customer.tenantId === tenant.id
     ) ? body.customerId : undefined;
+    if (body.customerId !== undefined && (!pricingCustomerId || typeof body.customerId !== 'string' || !body.customerId.trim())) {
+      res.status(400).json({ error: 'Selected customer is no longer available in this store. Refresh the customer list and try again.' });
+      return;
+    }
 
     for (const reqItem of body.items) {
       const product = db.products.find((p) => p.id === reqItem.productId && p.tenantId === tenant.id);
