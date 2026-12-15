@@ -64,9 +64,92 @@ function fixture(): PosDatabase {
       }],
       createdAt: '2026-12-15T00:00:00.000Z',
     }],
-    tables: [], shifts: [], staff: [], creditTransactions: [], itemLedger: [],
-    inventoryApprovalRequests: [], expenses: [], heldTickets: [], adminAuditLogs: [],
-    rentalInvoices: [], platformConfig: { defaultTrialDays: 14, enforcePlanLimits: true, maintenanceReadOnly: false },
+    tables: [{ id: 'table-A', tenantId: 't-A', label: 'Table A', seats: 4, status: 'occupied', activeOrderId: 'o-A' }],
+    shifts: [{
+      id: 'shift-A', tenantId: 't-A', cashierId: 'staff-A', cashierName: 'Cashier',
+      status: 'open', openedAt: '2026-12-15T01:00:00.000Z', openingCashMmk: 1000,
+      cashSalesMmk: 3200, digitalSalesMmk: 0, expectedCashMmk: 4200, orderCount: 1,
+    }],
+    staff: [{
+      id: 'staff-A', tenantId: 't-A', name: 'Synthetic Cashier', email: 'cashier@example.test',
+      role: 'cashier', passwordHash: 'local-only-test-hash', hasPassword: true, active: true,
+      permissions: {
+        viewCostPrice: false, applyDiscount: false, processRefund: false, manageCatalog: false,
+        requestCatalogChanges: true, approveCatalogChanges: false, closeShift: true, editSettings: false,
+      },
+      createdAt: '2026-12-15T00:00:00.000Z',
+    }],
+    creditTransactions: [{
+      id: 'credit-A', tenantId: 't-A', customerId: 'c-A', customerName: 'Customer A',
+      type: 'credit_sale', amountMmk: 500, balanceAfterMmk: 500, orderId: 'o-A',
+      orderDisplayId: 'ORD-001', note: 'Synthetic credit', recordedBy: 'Owner',
+      createdAt: '2026-12-15T02:00:00.000Z',
+    }],
+    itemLedger: [{
+      id: 'ledger-A', tenantId: 't-A', productId: 'p-A', productTitle: 'Tea',
+      variantId: 'v-A', variantTitle: 'Bottle', sku: 'TEA-1', type: 'opening_stock',
+      qtyDelta: 12.5, balanceAfter: 12.5, unitCostMmk: 2100, unitPriceMmk: 3200,
+      referenceId: 'OPEN', note: 'Synthetic opening', actorName: 'Owner',
+      createdAt: '2026-12-15T00:00:00.000Z',
+    }],
+    inventoryApprovalRequests: [{
+      id: 'approval-A', tenantId: 't-A', action: 'product_update', status: 'pending',
+      makerId: 'staff-A', makerName: 'Synthetic Cashier', makerRole: 'cashier',
+      summary: 'Update Tea', payload: { productId: 'p-A', title: 'Tea Updated' },
+      createdAt: '2026-12-15T03:00:00.000Z',
+    }],
+    pricingRules: [{
+      id: 'pricing-A', tenantId: 't-A', productId: 'p-A', variantId: 'v-A',
+      kind: 'promotion', version: 1, unitPriceMmk: 3000, status: 'approved',
+      createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+    }],
+    expenses: [{
+      id: 'expense-A', tenantId: 't-A', category: 'utilities', title: 'Power',
+      amountMmk: 250, paidFromCashDrawer: false, recordedBy: 'Owner',
+      createdAt: '2026-12-15T04:00:00.000Z',
+    }],
+    heldTickets: [{
+      id: 'held-A', tenantId: 't-A', label: 'Held Table', customerName: 'Customer A',
+      tableId: 'table-A', serviceType: 'dine_in', discountMmk: 0, items: [],
+      createdAt: '2026-12-15T05:00:00.000Z',
+    }],
+    adminAuditLogs: [{
+      id: 'audit-A', actorName: 'Platform Admin', actorRole: 'super_admin',
+      tenantId: 't-A', tenantName: 'Synthetic Shop', action: 'TEST', detail: 'Synthetic',
+      createdAt: '2026-12-15T06:00:00.000Z',
+    }],
+    rentalInvoices: [{
+      id: 'invoice-A', invoiceNumber: 'INV-A', tenantId: 't-A', tenantName: 'Synthetic Shop',
+      planTier: 'starter', billingCycle: 'monthly', amountMmk: 35000,
+      paymentChannel: 'kbzpay', referenceNo: 'SYNTHETIC', status: 'paid',
+      periodLabel: 'Dec 2026', paidAt: '2026-12-15T07:00:00.000Z',
+      createdAt: '2026-12-15T07:00:00.000Z',
+    }],
+    locations: [{
+      id: 'location-A', tenantId: 't-A', name: 'Main', code: 'MAIN',
+      isActive: true, createdAt: '2026-12-15T00:00:00.000Z',
+    }],
+    planDefinitions: [{
+      tier: 'starter', name: 'Starter', targetAudience: 'Synthetic',
+      monthlyFeeMmk: 35000, maxProducts: 50, maxStaff: 2, maxLocations: 1,
+      offlineSync: false,
+    }],
+    refundIdempotencyRecords: [{
+      tenantId: 't-A', orderId: 'o-A', requestId: 'refund-request-A',
+      requestFingerprint: 'a'.repeat(64), responseOrder: {
+        id: 'o-A', tenantId: 't-A', displayId: 'ORD-001', salesChannelId: 'channel-A',
+        customerName: 'Customer A', businessMode: 'retail', status: 'partial_refund',
+        paymentMethod: 'cash', subtotalMmk: 6400, discountMmk: 0, taxMmk: 320,
+        totalMmk: 6720, items: [], createdAt: '2026-12-15T00:00:00.000Z',
+      },
+      refundAmountMmk: 3200, createdAt: '2026-12-15T08:00:00.000Z',
+    }],
+    platformConfig: {
+      defaultTrialDays: 14, enforcePlanLimits: true, maintenanceReadOnly: false,
+      superAdminPasswordHash: 'local-platform-hash',
+      superAdminTotpSecretEncrypted: 'encrypted-local-secret',
+      superAdminRecoveryCodeHashes: ['recovery-hash-local'],
+    },
   } as PosDatabase;
 }
 
