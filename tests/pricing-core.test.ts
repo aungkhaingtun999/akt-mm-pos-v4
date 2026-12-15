@@ -18,14 +18,14 @@ test('retail price is the default when no eligible rule exists', () => {
 
 test('customer special price has highest precedence', () => {
   const result = calculateUnitPrice({
-    retailPriceMmk: 1000, customerSpecialPriceMmk: '850.50', quantity: 20,
+    retailPriceMmk: 1000, customerSpecialPrice: { id: 'special-1', version: 4, unitPriceMmk: '850.50', status: 'approved' }, quantity: 20,
     asOf: '2026-12-15T00:00:00.000Z',
     promotion: { id: 'promo', version: 1, unitPriceMmk: 800, status: 'approved', effectiveFrom: '2026-01-01' },
     wholesaleTiers: [approvedTier],
   });
   assert.equal(result.source, 'customer_special');
   assert.equal(result.unitPriceMmk, 850.5);
-  assert.equal(result.appliedRuleId, undefined);
+  assert.equal(result.appliedRuleId, 'special-1');
 });
 
 test('approved effective promotion takes precedence over wholesale', () => {
@@ -64,7 +64,7 @@ test('highest eligible approved wholesale quantity tier wins', () => {
 
 test('minimum selling price blocks a lower selected price', () => {
   assert.throws(() => calculateUnitPrice({
-    retailPriceMmk: 1000, customerSpecialPriceMmk: 800, minimumSellingPriceMmk: 850,
+    retailPriceMmk: 1000, customerSpecialPrice: { id: 'special-1', version: 1, unitPriceMmk: 800, status: 'approved' }, minimumSellingPriceMmk: 850,
     quantity: 1, asOf: '2026-12-15',
   }), /below the minimum selling price/);
 });
