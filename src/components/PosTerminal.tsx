@@ -334,9 +334,10 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     return prod?.taxExempt ? sum + item.unitPriceMmk * item.quantity : sum;
   }, 0), [pricedCart, products]);
   const discountMmk = Math.min(subtotalMmk, Math.max(0, Number(discountInput) || 0));
-  const maximumDiscountMinorUnits = useMemo(() => pricedCart.reduce((sum, item) =>
-    sum + Math.max(0, Math.round((item.unitPriceMmk - (item.minimumSellingPriceMmk ?? 0)) * 100)) * item.quantity,
-  0), [pricedCart]);
+  const maximumDiscountMinorUnits = useMemo(() => pricedCart.reduce((sum, item) => {
+    const minimumPrice = 'minimumSellingPriceMmk' in item ? item.minimumSellingPriceMmk ?? 0 : 0;
+    return sum + Math.max(0, Math.round((item.unitPriceMmk - minimumPrice) * 100)) * item.quantity;
+  }, 0), [pricedCart]);
   const discountFloorError = Math.round(discountMmk * 100) > maximumDiscountMinorUnits
     ? 'Order discount would reduce the total below the combined minimum selling price floors.'
     : undefined;
