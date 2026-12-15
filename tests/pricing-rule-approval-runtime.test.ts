@@ -181,3 +181,43 @@ test('stale pricing-rule snapshot is rejected without activating the submitted v
   assert.equal(unchanged.version, 1);
   assert.equal(unchanged.unitPriceMmk, 2550);
 });
+
+
+test('checkout applies approved promotion and persists the applied rule and cost snapshots; replay is idempotent', async () => {
+  const db = await readDb();
+  db.pricingRules.push({
+    id: 'checkout-promo', tenantId, productId, variantId, kind: 'promotion', version: 3,
+    unitPriceMmk: 2900, status: 'approved',
+    effectiveFrom: '2026-01-01T00:00:00.000Z',
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
+  });
+  await writeDb(db);
+
+  const checkoutRequestId = 'b9d0a9e2-79f2-4f57-ae2c-1d7f4d5c9a11';
+  const payload = {
+    checkoutRequestId, tenantId, customerName: 'Walk-in Customer',
+    paymentMethod: 'cash', discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [] }],
+  };
+  const first = await api('/api/orders', makerToken, 'POST', payload);
+  assert.equal(first.status, 201);
+  assert.equal(first.body.order.subtotalMmk, 2900);
+  assert.equal(first.body.order.items[0].unitPriceMmk, 2900);
+  assert.equal(first.body.order.items[0].appliedPricingRuleId, 'checkout-promo');
+  assert.equal(first.body.order.items[0].appliedPricingRuleVersion, 3);
+  assert.equal(first.body.order.items[0].pricingSource, 'promotion');
+  assert.equal(first.body.order.items[0].unitCostMmk, 2100);
+
+  const afterFirst = await readDb();
+  const stockAfterFirst = afterFirst.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  const replay = await api('/api/orders', makerToken, 'POST', payload);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.idempotentReplay, true);
+  assert.equal(replay.body.order.id, first.body.order.id);
+  const afterReplay = await readDb();
+  const stockAfterReplay = afterReplay.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  assert.equal(stockAfterReplay, stockAfterFirst);
+  assert.equal(afterReplay.orders.filter((order: any) => order.checkoutRequestId === checkoutRequestId).length, 1);
+});
