@@ -22,6 +22,8 @@ const now = new Date().toISOString();
 const cashier = db.staff.find((member) => member.id === cashierId);
 assert.ok(cashier, 'Expected the seeded cashier account.');
 cashier.passwordHash = hashPassword(password);
+// Keep the first-run Super Admin setup screen out of this staff-login-only test.
+db.platformConfig.superAdminPasswordHash = hashPassword('Test-Only-SuperAdmin-2026!');
 
 db.orders = [
   { ...template, id: 'e2e-own-order', displayId: 'E2E-OWN-CASHIER', cashierId, cashierName: cashier.name, createdAt: now },
