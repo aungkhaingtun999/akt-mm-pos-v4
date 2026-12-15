@@ -128,6 +128,8 @@ export interface OrderLineItem {
   sku: string;
   quantity: number;
   unitPriceMmk: number;
+  /** Sale-time unit cost snapshot; absent on legacy orders. */
+  unitCostMmk?: number;
   totalMmk: number;
   modifiers: SelectedModifier[];
   note?: string;
