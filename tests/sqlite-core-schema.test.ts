@@ -3,14 +3,19 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
-const migrationSql = readFileSync(
-  new URL('../server/sqlite/migrations/0001_core_foundation.sql', import.meta.url),
-  'utf8',
-);
+const migrationFiles = [
+  '0001_core_foundation.sql',
+  '0002_staff_shifts_approvals_pricing.sql',
+  '0003_finance_audit_and_platform.sql',
+  '0004_locations_and_plan_catalog.sql',
+  '0005_json_migration_compatibility.sql',
+];
 
 function createDatabase(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
-  db.exec(migrationSql);
+  for (const name of migrationFiles) {
+    db.exec(readFileSync(new URL(`../server/sqlite/migrations/${name}`, import.meta.url), 'utf8'));
+  }
   return db;
 }
 
@@ -53,7 +58,7 @@ function seedOrder(db: DatabaseSync, tenantId: string, orderId: string, customer
   `).run(orderId, tenantId, customerId);
 }
 
-test('core migration applies and enables foreign keys', () => {
+test('SQLite migrations apply and enable foreign keys', () => {
   const db = createDatabase();
   try {
     const fk = db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number };
