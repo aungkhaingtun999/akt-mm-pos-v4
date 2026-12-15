@@ -1,5 +1,5 @@
 -- Akt_MM PostgreSQL state round-trip extension (version 2).
--- Apply once in the Supabase SQL Editor. All statements are transactional.
+-- Draft migration: do not apply to production until isolated PostgreSQL 17 validation and migration-history reconciliation pass.
 -- The Express server is the only data client; browser roles receive no table access.
 begin;
 
