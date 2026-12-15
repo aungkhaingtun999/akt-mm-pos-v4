@@ -14,7 +14,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { ItemLedgerEntry, Product, ProductVariant, Tenant } from '../types/pos';
+import type { Customer, ItemLedgerEntry, PricingRule, Product, ProductVariant, Tenant } from '../types/pos';
+import { PricingRulesPanel } from './PricingRulesPanel';
 import { PLAN_CATALOG } from '../types/pos';
 import type { CopyDict } from '../lib/i18n';
 import { daysUntil, formatMmk, formatShortDate, formatTimeShort } from '../lib/format';
@@ -37,6 +38,9 @@ interface CatalogInventoryViewProps {
   tenant: Tenant;
   products: Product[];
   itemLedger: ItemLedgerEntry[];
+  customers: Customer[];
+  pricingRules: PricingRule[];
+  onSubmitPricingRule: (payload: Record<string, unknown>, summary: string, productId: string) => Promise<void>;
   copy: CopyDict;
   canViewCost: boolean;
   canManageCatalog: boolean;
@@ -116,6 +120,9 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
   tenant,
   products,
   itemLedger,
+  customers,
+  pricingRules,
+  onSubmitPricingRule,
   copy,
   canViewCost,
   canManageCatalog,
@@ -623,6 +630,14 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
 
   return (
     <div className="space-y-5">
+      <PricingRulesPanel
+        tenantId={tenant.id}
+        products={products}
+        customers={customers}
+        rules={pricingRules}
+        canSubmit={canManageCatalog}
+        onSubmit={onSubmitPricingRule}
+      />
       {approvalNotice && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
           {approvalNotice}
