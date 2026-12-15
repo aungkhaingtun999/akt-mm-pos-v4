@@ -58,7 +58,7 @@ test('round-trip migration persists all optional PosDatabase collections', () =>
     assert.ok(roundTripSql.includes(`'${collection}'`), `Missing state collection ${collection}`);
   }
   assert.ok(roundTripSql.includes('primary key (tenant_id, request_id)'));
-  assert.equal((roundTripSql.match(/create table if not exists public\\./g) || []).length, 4,
+  assert.equal((roundTripSql.match(/create table if not exists public\./g) || []).length, 4,
     'Migration must create only the four missing collection tables');
   assert.ok(!roundTripSql.includes('create table if not exists public.akt_mm_schema_migrations'));
   assert.ok(roundTripSql.includes('create or replace function public.akt_mm_sync_collection'));
