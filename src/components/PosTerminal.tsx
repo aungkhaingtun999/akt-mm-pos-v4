@@ -298,10 +298,10 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
   const selectedCustomer = useMemo(
     () =>
-      customers.find(
-        (c) =>
-          (selectedCustomerId && c.id === selectedCustomerId) ||
-          (customerPhone.trim() && c.phone === customerPhone.trim())
+      customers.find((c) =>
+        selectedCustomerId
+          ? c.id === selectedCustomerId
+          : Boolean(customerPhone.trim() && c.phone === customerPhone.trim())
       ),
     [customers, selectedCustomerId, customerPhone]
   );
