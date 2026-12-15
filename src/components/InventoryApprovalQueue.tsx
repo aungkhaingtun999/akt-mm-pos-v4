@@ -117,7 +117,7 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                     <div className="grid grid-cols-1 gap-1 text-[11px] text-slate-600 sm:grid-cols-2">
                       <div>Product ID: <span className="font-mono">{String(payload.productId || '—')}</span></div>
                       <div>Variant ID: <span className="font-mono">{String(payload.variantId || '—')}</span></div>
-                      {payload.customerId && <div>Customer ID: <span className="font-mono">{String(payload.customerId)}</span></div>}
+                      {Boolean(payload.customerId) && <div>Customer ID: <span className="font-mono">{String(payload.customerId)}</span></div>}
                       {payload.minQuantity !== undefined && <div>Minimum quantity: <strong>{String(payload.minQuantity)}</strong></div>}
                       <div>Rule ID: <span className="font-mono">{String(payload.ruleId || '—')}</span></div>
                     </div>
