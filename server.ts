@@ -52,6 +52,7 @@ import type {
   Product,
   ProductModifierGroup,
   ProductVariant,
+  PricingRule,
   RefundSettlementMethod,
   RentalInvoice,
   RestaurantTable,
@@ -269,7 +270,7 @@ function ensureDb(): PosDatabase {
     const seed = createInitialDatabase();
 
     // Migrate & strip any legacy plaintext PIN fields
-    let dirty = !Array.isArray(parsed.inventoryApprovalRequests);
+    let dirty = !Array.isArray(parsed.inventoryApprovalRequests) || !Array.isArray(parsed.pricingRules);
     const staff = (parsed.staff || seed.staff).map((member) => {
       const legacy = member as StaffMember & { pin?: string };
       const permissions = {
@@ -341,6 +342,7 @@ function ensureDb(): PosDatabase {
       creditTransactions,
       itemLedger,
       inventoryApprovalRequests: Array.isArray(parsed.inventoryApprovalRequests) ? parsed.inventoryApprovalRequests : [],
+      pricingRules: Array.isArray(parsed.pricingRules) ? parsed.pricingRules : [],
       locations: Array.isArray(parsed.locations) ? parsed.locations : [],
       expenses: parsed.expenses || seed.expenses,
       heldTickets: parsed.heldTickets || seed.heldTickets,
