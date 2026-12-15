@@ -2423,7 +2423,7 @@ export async function startServer() {
         if (targetVariant.priceMmk !== Number(item.expectedPriceMmk) || targetVariant.costMmk !== Number(item.expectedCostMmk)) {
           res.status(409).json({ error: `${targetProduct.title} / ${targetVariant.title} changed while preparing the request. Refresh and preview again.` }); return;
         }
-        if (!Number.isFinite(nextPrice) || nextPrice <= 0) { res.status(400).json({ error: 'Every new retail price must be greater than zero.' }); return; }
+        if (!Number.isFinite(nextPrice) || nextPrice <= 0 || roundMmk(nextPrice) <= 0) { res.status(400).json({ error: 'Every new retail price must be greater than zero after MMK rounding.' }); return; }
         if (roundMmk(nextPrice) < roundMmk(targetVariant.costMmk * (1 + minimumMarginPct / 100))) {
           res.status(400).json({ error: `${targetProduct.title} / ${targetVariant.title} is below cost plus the required minimum margin.` }); return;
         }
