@@ -63,7 +63,9 @@ export const BulkPricingPanel: React.FC<BulkPricingPanelProps> = ({
     productId: product.id, variantId: variant.id,
     expectedPriceMmk: variant.priceMmk, expectedCostMmk: variant.costMmk, priceMmk: next,
   }));
-  const belowCost = preview.filter(({ variant, next }) => next < minimumPriceForGrossMargin(variant.costMmk, margin));
+  const belowCost = Number.isFinite(margin) && margin >= 0 && margin < 100
+    ? preview.filter(({ variant, next }) => next < minimumPriceForGrossMargin(variant.costMmk, margin))
+    : [];
   const changedCount = preview.filter(({ variant, next }) => next !== variant.priceMmk).length;
   const allSelected = products.length > 0 && selected.length === products.length;
 
