@@ -3224,9 +3224,36 @@ export async function startServer() {
 
       const modifiers = reqItem.modifiers ?? [];
       if (!Array.isArray(modifiers) || modifiers.some((modifier) =>
-        !modifier || typeof modifier !== 'object' || typeof modifier.extraMmk !== 'number' || !Number.isFinite(modifier.extraMmk)
+        !modifier || typeof modifier !== 'object' ||
+        typeof modifier.groupName !== 'string' || typeof modifier.optionLabel !== 'string' ||
+        typeof modifier.extraMmk !== 'number' || !Number.isFinite(modifier.extraMmk)
       )) {
-        res.status(400).json({ error: 'Modifier price adjustments must be finite monetary amounts.' });
+        res.status(400).json({ error: 'Modifier selections must contain valid group, option, and finite price fields.' });
+        return;
+      }
+      const configuredGroups = product.modifiers || [];
+      if (modifiers.length && !configuredGroups.length) {
+        res.status(400).json({ error: 'This product does not have configurable modifiers.' });
+        return;
+      }
+      const seenModifierOptions = new Set<string>();
+      for (const modifier of modifiers) {
+        const group = configuredGroups.find((candidate) => candidate.name === modifier.groupName);
+        const option = group?.options.find((candidate) => candidate.label === modifier.optionLabel);
+        const selector = group && option ? `${group.id}:${option.id}` : '';
+        if (!group || !option || !selector ||
+            seenModifierOptions.has(selector) ||
+            roundMmk(modifier.extraMmk) !== roundMmk(option.extraMmk)) {
+          res.status(400).json({ error: 'One or more modifier selections are invalid or their prices have changed. Refresh the product and try again.' });
+          return;
+        }
+        seenModifierOptions.add(selector);
+      }
+      const missingRequiredGroup = configuredGroups.find((group) =>
+        group.required && !modifiers.some((modifier) => modifier.groupName === group.name)
+      );
+      if (missingRequiredGroup) {
+        res.status(400).json({ error: `Choose an option for the required modifier group: ${missingRequiredGroup.name}.` });
         return;
       }
       const modExtra = modifiers.reduce((acc, modifier) => acc + roundMmk(modifier.extraMmk), 0);
