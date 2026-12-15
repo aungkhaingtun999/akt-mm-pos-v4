@@ -3336,7 +3336,7 @@ export async function startServer() {
       existingCreditCust = db.customers.find(
         (c) =>
           c.tenantId === tenant.id &&
-          ((linkedCustomerId && c.id === linkedCustomerId) || (cleanPhone && c.phone === cleanPhone))
+          (linkedCustomerId ? c.id === linkedCustomerId : Boolean(cleanPhone && c.phone === cleanPhone))
       );
       if (!existingCreditCust && (!cleanName || !cleanPhone)) {
         res.status(400).json({
@@ -3399,7 +3399,7 @@ export async function startServer() {
       let cust = db.customers.find(
         (c) =>
           c.tenantId === tenant.id &&
-          ((linkedCustomerId && c.id === linkedCustomerId) || (cleanPhone && c.phone === cleanPhone))
+          (linkedCustomerId ? c.id === linkedCustomerId : Boolean(cleanPhone && c.phone === cleanPhone))
       );
       const ptsEarned = Math.floor(totalMmk / 1000);
       if (cust) {
