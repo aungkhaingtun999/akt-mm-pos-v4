@@ -433,3 +433,42 @@ test('checkout enforces the minimum price floor after order-level discounts', as
   assert.equal(accepted.body.order.discountMmk, 300);
   assert.equal(accepted.body.order.totalMmk, 2730); // 2,600 MMK net + 5% tenant tax
 });
+
+
+test('Checker can approve multiple wholesale tiers and customer-specific prices for one variant', async () => {
+  const requests = [
+    { ruleId: 'runtime-tier-6', kind: 'wholesale', minQuantity: 6, unitPriceMmk: 3000 },
+    { ruleId: 'runtime-tier-12', kind: 'wholesale', minQuantity: 12, unitPriceMmk: 2800 },
+    { ruleId: 'runtime-special-customer-1', kind: 'customer_special', customerId: 'cust_mm_1', unitPriceMmk: 2750 },
+    { ruleId: 'runtime-special-customer-2', kind: 'customer_special', customerId: 'cust_mm_2', unitPriceMmk: 2700 },
+  ];
+
+  for (const item of requests) {
+    const submitted = await api('/api/inventory-approvals', makerToken, 'POST', {
+      action: 'pricing_rule_upsert', tenantId, productId,
+      summary: `Pricing selector test: ${item.ruleId}`,
+      payload: {
+        ...item, version: 1, productId, variantId,
+        effectiveFrom: '2026-12-15T00:00:00.000Z',
+      },
+    });
+    assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+    assert.equal(submitted.body.request.status, 'pending');
+    const approved = await api(
+      `/api/inventory-approvals/${submitted.body.request.id}/review`,
+      checkerToken, 'POST', { decision: 'approve', note: 'Approve independent pricing selector' },
+    );
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    assert.equal(approved.body.request.status, 'approved');
+  }
+
+  const active = (await readDb()).pricingRules.filter((rule: any) =>
+    rule.tenantId === tenantId && rule.productId === productId && rule.variantId === variantId &&
+    requests.some((item) => item.ruleId === rule.id)
+  );
+  assert.equal(active.length, 4);
+  assert.equal(active.find((rule: any) => rule.id === 'runtime-tier-6').minQuantity, 6);
+  assert.equal(active.find((rule: any) => rule.id === 'runtime-tier-12').minQuantity, 12);
+  assert.equal(active.find((rule: any) => rule.id === 'runtime-special-customer-1').customerId, 'cust_mm_1');
+  assert.equal(active.find((rule: any) => rule.id === 'runtime-special-customer-2').customerId, 'cust_mm_2');
+});
