@@ -12,9 +12,9 @@ function requiredString(value: unknown, field: string): string {
 }
 
 /**
- * Test-only Stage 1 importer for synthetic fixtures.
- * Intentionally imports only tenants, products/variants, customers, orders/items/modifiers.
- * It is not wired into server.ts and must not be used on customer JSON files.
+ * Test-only importer for synthetic fixtures. It is not wired into server.ts and
+ * must not be used on customer JSON files. Local credentials/platform secrets are
+ * stored only in their explicitly local-only tables.
  */
 export function importSyntheticCoreFixture(db: SqliteDatabase, source: PosDatabase): void {
   if (!source || !Array.isArray(source.tenants) || !Array.isArray(source.products) ||
@@ -167,6 +167,273 @@ export function importSyntheticCoreFixture(db: SqliteDatabase, source: PosDataba
         });
       }
     }
+
+    // Staff identity and permissions are local records. Password hashes are written
+    // only to the explicitly local-only credential table; never to outbox/cloud data.
+    const staffInsert = db.prepare(`
+      INSERT INTO staff_members (id, tenant_id, name, email, role, active, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    const permissionInsert = db.prepare(`
+      INSERT INTO staff_permissions (
+        tenant_id, staff_id, view_cost_price, apply_discount, process_refund,
+        manage_catalog, request_catalog_changes, approve_catalog_changes,
+        close_shift, edit_settings
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const credentialInsert = db.prepare(`
+      INSERT INTO staff_local_credentials (tenant_id, staff_id, password_hash, has_password, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    for (const staff of source.staff) {
+      staffInsert.run(staff.id, staff.tenantId, staff.name, staff.email, staff.role, Number(staff.active), staff.createdAt);
+      permissionInsert.run(
+        staff.tenantId, staff.id,
+        Number(staff.permissions.viewCostPrice), Number(staff.permissions.applyDiscount),
+        Number(staff.permissions.processRefund), Number(staff.permissions.manageCatalog),
+        Number(staff.permissions.requestCatalogChanges ?? false),
+        Number(staff.permissions.approveCatalogChanges ?? false),
+        Number(staff.permissions.closeShift), Number(staff.permissions.editSettings),
+      );
+      credentialInsert.run(
+        staff.tenantId, staff.id, staff.passwordHash ?? null,
+        Number(staff.hasPassword ?? Boolean(staff.passwordHash)), staff.createdAt,
+      );
+    }
+
+    const shiftInsert = db.prepare(`
+      INSERT INTO shift_sessions (
+        id, tenant_id, cashier_id, cashier_name, status, opened_at, closed_at,
+        opening_cash_minor, cash_sales_minor, digital_sales_minor, credit_sales_minor,
+        refund_cash_minor, credit_collected_cash_minor, expected_cash_minor,
+        actual_cash_minor, variance_minor, order_count
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const shift of source.shifts) {
+      shiftInsert.run(
+        shift.id, shift.tenantId, shift.cashierId ?? null, shift.cashierName,
+        shift.status, shift.openedAt, shift.closedAt ?? null,
+        mmkToMinorUnits(shift.openingCashMmk, 'shift.openingCashMmk'),
+        mmkToMinorUnits(shift.cashSalesMmk, 'shift.cashSalesMmk'),
+        mmkToMinorUnits(shift.digitalSalesMmk, 'shift.digitalSalesMmk'),
+        mmkToMinorUnits(shift.creditSalesMmk ?? 0, 'shift.creditSalesMmk'),
+        mmkToMinorUnits(shift.refundCashMmk ?? 0, 'shift.refundCashMmk'),
+        mmkToMinorUnits(shift.creditCollectedCashMmk ?? 0, 'shift.creditCollectedCashMmk'),
+        mmkToMinorUnits(shift.expectedCashMmk, 'shift.expectedCashMmk'),
+        shift.actualCashMmk === undefined ? null : mmkToMinorUnits(shift.actualCashMmk, 'shift.actualCashMmk'),
+        shift.varianceMmk === undefined ? null : mmkToMinorUnits(shift.varianceMmk, 'shift.varianceMmk'),
+        shift.orderCount,
+      );
+    }
+
+    const tableInsert = db.prepare(`
+      INSERT INTO restaurant_tables (id, tenant_id, label, seats, status, active_order_id)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    for (const table of source.tables) {
+      tableInsert.run(table.id, table.tenantId, table.label, table.seats, table.status, table.activeOrderId ?? null);
+    }
+
+    const creditInsert = db.prepare(`
+      INSERT INTO credit_transactions (
+        id, tenant_id, customer_id, customer_name_snapshot, transaction_type,
+        amount_minor, balance_after_minor, payment_channel, order_id,
+        order_display_id, note, recorded_by, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const tx of source.creditTransactions) {
+      creditInsert.run(
+        tx.id, tx.tenantId, tx.customerId, tx.customerName, tx.type,
+        mmkToMinorUnits(tx.amountMmk, 'creditTransaction.amountMmk'),
+        mmkToMinorUnits(tx.balanceAfterMmk, 'creditTransaction.balanceAfterMmk'),
+        tx.paymentChannel ?? null, tx.orderId ?? null, tx.orderDisplayId ?? null,
+        tx.note, tx.recordedBy, tx.createdAt,
+      );
+    }
+
+    const ledgerInsert = db.prepare(`
+      INSERT INTO item_ledger (
+        id, tenant_id, product_id, product_title_snapshot, variant_id,
+        variant_title_snapshot, sku_snapshot, entry_type, quantity_delta,
+        balance_after, unit_cost_minor, unit_price_minor, reference_id,
+        note, actor_name, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const entry of source.itemLedger) {
+      ledgerInsert.run(
+        entry.id, entry.tenantId, entry.productId, entry.productTitle,
+        entry.variantId, entry.variantTitle, entry.sku, entry.type,
+        quantityToText(entry.qtyDelta, 'itemLedger.qtyDelta'),
+        quantityToText(entry.balanceAfter, 'itemLedger.balanceAfter'),
+        entry.unitCostMmk === undefined ? null : mmkToMinorUnits(entry.unitCostMmk, 'itemLedger.unitCostMmk'),
+        entry.unitPriceMmk === undefined ? null : mmkToMinorUnits(entry.unitPriceMmk, 'itemLedger.unitPriceMmk'),
+        entry.referenceId ?? null, entry.note, entry.actorName, entry.createdAt,
+      );
+    }
+
+    const approvalInsert = db.prepare(`
+      INSERT INTO inventory_approval_requests (
+        id, tenant_id, action, status, maker_id, maker_name, maker_role,
+        summary, subject_key, payload_json, before_snapshot_json, created_at,
+        checker_id, checker_name, reviewed_at, review_note, applied_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const request of source.inventoryApprovalRequests) {
+      const subjectKey = typeof request.payload.productId === 'string'
+        ? request.payload.productId
+        : typeof request.payload.variantId === 'string'
+          ? request.payload.variantId
+          : request.id;
+      approvalInsert.run(
+        request.id, request.tenantId, request.action, request.status,
+        request.makerId, request.makerName, request.makerRole, request.summary,
+        subjectKey, jsonColumn(request.payload, 'approval.payload'),
+        request.beforeSnapshot === undefined ? null : jsonColumn(request.beforeSnapshot, 'approval.beforeSnapshot'),
+        request.createdAt, request.checkerId ?? null, request.checkerName ?? null,
+        request.reviewedAt ?? null, request.reviewNote ?? null, request.appliedAt ?? null,
+      );
+    }
+
+    const pricingInsert = db.prepare(`
+      INSERT INTO pricing_rules (
+        id, tenant_id, product_id, variant_id, kind, version, unit_price_minor,
+        minimum_selling_price_minor, customer_id, min_quantity, status,
+        effective_from, effective_to, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const rule of source.pricingRules ?? []) {
+      pricingInsert.run(
+        rule.id, rule.tenantId, rule.productId, rule.variantId, rule.kind, rule.version,
+        rule.unitPriceMmk === undefined ? null : mmkToMinorUnits(rule.unitPriceMmk, 'pricingRule.unitPriceMmk'),
+        rule.minimumSellingPriceMmk === undefined ? null : mmkToMinorUnits(rule.minimumSellingPriceMmk, 'pricingRule.minimumSellingPriceMmk'),
+        rule.customerId ?? null,
+        rule.minQuantity === undefined ? null : quantityToText(rule.minQuantity, 'pricingRule.minQuantity'),
+        rule.status, rule.effectiveFrom ?? null, rule.effectiveTo ?? null,
+        rule.createdAt, rule.updatedAt,
+      );
+    }
+
+    const expenseInsert = db.prepare(`
+      INSERT INTO expenses (id, tenant_id, category, title, amount_minor, paid_from_cash_drawer, recorded_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const expense of source.expenses) {
+      expenseInsert.run(
+        expense.id, expense.tenantId, expense.category, expense.title,
+        mmkToMinorUnits(expense.amountMmk, 'expense.amountMmk'),
+        Number(expense.paidFromCashDrawer), expense.recordedBy, expense.createdAt,
+      );
+    }
+
+    const heldInsert = db.prepare(`
+      INSERT INTO held_tickets (
+        id, tenant_id, label, customer_name, customer_phone, table_id,
+        service_type, discount_minor, items_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const held of source.heldTickets) {
+      heldInsert.run(
+        held.id, held.tenantId, held.label, held.customerName,
+        held.customerPhone ?? null, held.tableId ?? null, held.serviceType ?? null,
+        mmkToMinorUnits(held.discountMmk, 'heldTicket.discountMmk'),
+        jsonColumn(held.items, 'heldTicket.items'), held.createdAt,
+      );
+    }
+
+    const auditInsert = db.prepare(`
+      INSERT INTO admin_audit_logs (id, actor_name, actor_role, tenant_id, tenant_name, action, detail, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const log of source.adminAuditLogs) {
+      auditInsert.run(
+        log.id, log.actorName, log.actorRole, log.tenantId ?? null,
+        log.tenantName, log.action, log.detail, log.createdAt,
+      );
+    }
+
+    const invoiceInsert = db.prepare(`
+      INSERT INTO rental_invoices (
+        id, tenant_id, invoice_number, tenant_name_snapshot, plan_tier,
+        billing_cycle, amount_minor, payment_channel, reference_no, status,
+        period_label, paid_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const invoice of source.rentalInvoices) {
+      invoiceInsert.run(
+        invoice.id, invoice.tenantId, invoice.invoiceNumber, invoice.tenantName,
+        invoice.planTier, invoice.billingCycle,
+        mmkToMinorUnits(invoice.amountMmk, 'rentalInvoice.amountMmk'),
+        invoice.paymentChannel, invoice.referenceNo, invoice.status,
+        invoice.periodLabel, invoice.paidAt ?? null, invoice.createdAt,
+      );
+    }
+
+    const locationInsert = db.prepare(`
+      INSERT INTO branch_locations (id, tenant_id, name, code, address, phone, is_active, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const location of source.locations ?? []) {
+      locationInsert.run(
+        location.id, location.tenantId, location.name, location.code,
+        location.address ?? null, location.phone ?? null, Number(location.isActive), location.createdAt,
+      );
+    }
+
+    const planInsert = db.prepare(`
+      INSERT INTO platform_plan_definitions (
+        tier, name, target_audience, monthly_fee_minor, max_products,
+        max_staff, max_locations, offline_sync, is_active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const plan of source.planDefinitions ?? []) {
+      planInsert.run(
+        plan.tier, plan.name, plan.targetAudience,
+        mmkToMinorUnits(plan.monthlyFeeMmk, 'plan.monthlyFeeMmk'),
+        plan.maxProducts, plan.maxStaff, plan.maxLocations,
+        Number(plan.offlineSync), Number(plan.isActive ?? true),
+      );
+    }
+
+    // This singleton is deliberately local-only. It may contain credentials,
+    // encrypted TOTP material and recovery hashes; it must never be snapshotted
+    // to cloud or placed in outbox payloads.
+    const config = source.platformConfig;
+    db.prepare(`
+      INSERT INTO local_platform_config (
+        singleton_id, default_trial_days, enforce_plan_limits, maintenance_read_only,
+        super_admin_password_hash, super_admin_password_configured,
+        super_admin_env_controlled, super_admin_name, super_admin_totp_enabled,
+        super_admin_totp_secret_encrypted, super_admin_totp_secret_iv,
+        super_admin_totp_secret_auth_tag, super_admin_totp_last_counter,
+        super_admin_recovery_code_hashes_json, broadcast_notice
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      config.defaultTrialDays, Number(config.enforcePlanLimits), Number(config.maintenanceReadOnly),
+      config.superAdminPasswordHash ?? null,
+      config.superAdminPasswordConfigured === undefined ? null : Number(config.superAdminPasswordConfigured),
+      config.superAdminEnvControlled === undefined ? null : Number(config.superAdminEnvControlled),
+      config.superAdminName ?? null,
+      config.superAdminTotpEnabled === undefined ? null : Number(config.superAdminTotpEnabled),
+      config.superAdminTotpSecretEncrypted ?? null, config.superAdminTotpSecretIv ?? null,
+      config.superAdminTotpSecretAuthTag ?? null, config.superAdminTotpLastCounter ?? null,
+      config.superAdminRecoveryCodeHashes === undefined ? null : jsonColumn(config.superAdminRecoveryCodeHashes, 'platformConfig.recoveryCodeHashes'),
+      config.broadcastNotice ?? null,
+    );
+
+    for (const receipt of source.refundIdempotencyRecords ?? []) {
+      db.prepare(`
+        INSERT INTO refund_idempotency_receipts (
+          tenant_id, request_id, order_id, request_fingerprint,
+          response_json, refund_amount_minor, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        receipt.tenantId, receipt.requestId, receipt.orderId, receipt.requestFingerprint,
+        jsonColumn(receipt.responseOrder, 'refundReceipt.responseOrder'),
+        mmkToMinorUnits(receipt.refundAmountMmk, 'refundReceipt.refundAmountMmk'),
+        receipt.createdAt,
+      );
+    }
+
     db.exec('COMMIT');
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* preserve original failure */ }
