@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Barcode,
+  Camera,
   Bookmark,
   Check,
   CreditCard,
@@ -30,6 +31,7 @@ import type {
 } from '../types/pos';
 import type { CopyDict } from '../lib/i18n';
 import { formatMmk, formatTimeShort } from '../lib/format';
+import BarcodeCameraScanner from './BarcodeCameraScanner';
 
 interface PosTerminalProps {
   tenant: Tenant;
@@ -98,6 +100,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [barcodeInput, setBarcodeInput] = useState('');
+  const [showBarcodeCamera, setShowBarcodeCamera] = useState(false);
+  const barcodeInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
@@ -223,21 +227,45 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     }
   };
 
+  const processBarcodeValue = (input: string) => {
+    // Keep this as text: leading zeroes are significant in retail barcodes.
+    const rawCode = input.replace(/[\\x00-\\x1F\\x7F]/g, '').trim();
+    const code = rawCode.toLocaleLowerCase();
+    if (!code) return;
+
+    const matches = products.flatMap((product) =>
+      product.variants
+        .filter((variant) =>
+          variant.barcode.trim().toLocaleLowerCase() === code ||
+          variant.sku.trim().toLocaleLowerCase() === code
+        )
+        .map((variant) => ({ product, variant }))
+    );
+
+    if (matches.length > 1) {
+      setFeedback({
+        type: 'error',
+        message: `Barcode/SKU "${rawCode}" is assigned to more than one product. Ask the Store Owner to correct duplicate codes before scanning.`,
+      });
+      barcodeInputRef.current?.focus();
+      return;
+    }
+
+    if (matches.length === 1) {
+      const { product, variant } = matches[0];
+      addVariantToCart(product, variant);
+      setBarcodeInput('');
+      barcodeInputRef.current?.focus();
+      return;
+    }
+
+    setFeedback({ type: 'error', message: `No SKU or barcode matched "${rawCode}". Check the product barcode and try again.` });
+    barcodeInputRef.current?.focus();
+  };
+
   const handleBarcodeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const code = barcodeInput.trim().toLowerCase();
-    if (!code) return;
-    for (const product of products) {
-      const matched = product.variants.find(
-        (v) => v.barcode.toLowerCase() === code || v.sku.toLowerCase() === code
-      );
-      if (matched) {
-        addVariantToCart(product, matched);
-        setBarcodeInput('');
-        return;
-      }
-    }
-    setFeedback({ type: 'error', message: `No SKU or barcode matched "${barcodeInput.trim()}".` });
+    processBarcodeValue(barcodeInput);
   };
 
   const updateCartQty = (cartKey: string, delta: number) => {
@@ -463,13 +491,28 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
               <div className="relative flex-1">
                 <Barcode className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
+                  ref={barcodeInputRef}
+                  autoFocus
                   type="text"
+                  inputMode="text"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  aria-label="Barcode or SKU scanner input"
                   value={barcodeInput}
                   onChange={(e) => setBarcodeInput(e.target.value)}
-                  placeholder={copy.barcodePlaceholder}
+                  placeholder="Scan or type barcode / SKU, then press Enter"
                   className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
                 />
               </div>
+              <button
+                type="button"
+                onClick={() => setShowBarcodeCamera(true)}
+                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                <Camera className="h-4 w-4" />
+                Scan with Camera
+              </button>
               <div className="flex items-center gap-1.5 overflow-x-auto">
                 <span className="text-[11px] text-slate-500 whitespace-nowrap">Quick scan:</span>
                 {products.slice(0, 3).map((p) => (
@@ -1378,6 +1421,16 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {showBarcodeCamera && (
+        <BarcodeCameraScanner
+          onDetected={(value) => {
+            setShowBarcodeCamera(false);
+            setBarcodeInput(value);
+            processBarcodeValue(value);
+          }}
+          onClose={() => setShowBarcodeCamera(false)}
+        />
       )}
     </div>
   );
