@@ -110,6 +110,8 @@ export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
         };
         frameRef.current = requestAnimationFrame(scanFrame);
       } catch (cause) {
+        // Release any camera tracks immediately if startup or video playback fails.
+        stopCamera();
         const name = cause instanceof DOMException ? cause.name : '';
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
           setError('Camera permission was denied. Allow camera access in your browser settings, then try again.');
