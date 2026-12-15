@@ -117,6 +117,7 @@ export function calculateUnitPrice(input: PricingInput): PricingResult {
   let source: PricingSource = 'retail';
   let appliedRuleId: string | undefined;
   let appliedRuleVersion: number | undefined;
+  let minimum: bigint | undefined;
 
   const special = input.customerSpecialPrice;
   if (special?.status === 'approved' && isEffective(input.asOf, special.effectiveFrom, special.effectiveTo)) {
@@ -151,13 +152,14 @@ export function calculateUnitPrice(input: PricingInput): PricingResult {
 
   if (selected < 0n) throw new Error('Selected selling price cannot be negative.');
   if (input.minimumSellingPriceMmk !== undefined) {
-    const minimum = toMinorUnits(input.minimumSellingPriceMmk, 'minimumSellingPriceMmk');
+    minimum = toMinorUnits(input.minimumSellingPriceMmk, 'minimumSellingPriceMmk');
     if (minimum < 0n) throw new Error('Minimum selling price cannot be negative.');
     if (selected < minimum) throw new Error('Selected price is below the minimum selling price.');
   }
 
   return {
     unitPriceMmk: fromMinorUnits(selected),
+    ...(minimum !== undefined ? { minimumSellingPriceMmk: fromMinorUnits(minimum) } : {}),
     source,
     ...(appliedRuleId ? { appliedRuleId, appliedRuleVersion } : {}),
     quantity: input.quantity,
