@@ -203,7 +203,7 @@ export function sanitizeStaff(member: StaffMember): StaffMember {
 
 export function sanitizeDatabaseForUser(
   db: PosDatabase,
-  auth: { role: OperatorRole; tenantId?: string },
+  auth: { id: string; role: OperatorRole; tenantId?: string },
   envPasswordSet: boolean
 ): PosDatabase {
   const cleanPlatform = {
@@ -234,9 +234,10 @@ export function sanitizeDatabaseForUser(
   return {
     tenants: db.tenants.filter((t) => t.id === tid).map((tenant) => ({ ...tenant, assignedPlan: planForTenant(tenant) })),
     products: db.products.filter((p) => p.tenantId === tid),
-    orders: db.orders.filter((o) => o.tenantId === tid),
+    // Cashier bootstrap data is server-scoped by authenticated staff ID. UI filters alone are not an access-control boundary.
+    orders: db.orders.filter((o) => o.tenantId === tid && (auth.role !== 'cashier' || o.cashierId === auth.id)),
     tables: db.tables.filter((t) => t.tenantId === tid),
-    shifts: db.shifts.filter((s) => s.tenantId === tid),
+    shifts: db.shifts.filter((s) => s.tenantId === tid && (auth.role !== 'cashier' || s.cashierId === auth.id)),
     staff: db.staff.filter((s) => s.tenantId === tid).map(sanitizeStaff),
     customers: db.customers.filter((c) => c.tenantId === tid),
     creditTransactions: (db.creditTransactions || []).filter((ct) => ct.tenantId === tid),
