@@ -222,6 +222,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
       setCollectErr('Enter a valid payment amount.');
       return;
     }
+    if (!window.confirm(`Record a repayment of ${formatMmk(amt)} from ${collectTarget.name} via ${collectChannel}? This will update the customer's credit ledger.`)) return;
     setCollectBusy(true);
     setCollectErr(null);
     try {
@@ -247,6 +248,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
       setManualErr('Enter a positive MMK amount.');
       return;
     }
+    const direction = manualType === 'manual_adjustment' ? (manualSign === 1 ? 'increase' : 'reduce') : 'add a credit charge';
+    if (!window.confirm(`Post ${direction} of ${formatMmk(amt)} for ${ledgerCustomer.name}? This creates a permanent credit ledger entry${manualNote.trim() ? ` with note: ${manualNote.trim()}` : ''}.`)) return;
     setManualBusy(true);
     setManualErr(null);
     try {
