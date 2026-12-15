@@ -480,8 +480,9 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
               </div>
               <button
                 type="button"
+                disabled={refundLocked}
                 onClick={() => setRefundTarget(null)}
-                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-40"
               >
                 <X className="h-4 w-4" />
               </button>
