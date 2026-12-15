@@ -23,6 +23,7 @@ let port = 0;
 let server: ChildProcess | undefined;
 let makerToken = '';
 let ownerToken = '';
+let saleRequestSequence = 0;
 
 async function unusedPort(): Promise<number> {
   const listener = net.createServer();
@@ -74,7 +75,7 @@ async function waitForServer(child: ChildProcess): Promise<void> {
 
 async function createSale(quantity: number) {
   const response = await api('/api/orders', makerToken, 'POST', {
-    checkoutRequestId: `refund-runtime-${quantity}-${Date.now()}-${Math.random()}`,
+    checkoutRequestId: `00000000-0000-4000-8000-${String(++saleRequestSequence).padStart(12, '0')}`,
     tenantId,
     customerName: 'Refund Runtime Test',
     paymentMethod: 'cash',
