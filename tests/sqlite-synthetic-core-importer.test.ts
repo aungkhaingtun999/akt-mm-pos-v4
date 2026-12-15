@@ -254,3 +254,44 @@ test('synthetic importer rejects cross-tenant order staff, shift and table links
     }
   }
 });
+
+
+test('synthetic importer rejects unknown root and nested fields before opening a transaction', () => {
+  for (const mutate of [
+    (source: PosDatabase) => { (source as unknown as Record<string, unknown>).futureRootField = true; },
+    (source: PosDatabase) => {
+      (source.products[0].variants[0] as unknown as Record<string, unknown>).futureVariantField = 'must not be dropped';
+    },
+    (source: PosDatabase) => {
+      (source.orders[0].items[0] as unknown as Record<string, unknown>).futureOrderItemField = 123;
+    },
+  ]) {
+    const db = openDb();
+    try {
+      const source = fixture();
+      mutate(source);
+      assert.throws(() => importSyntheticCoreFixture(db, source), /unknown field/u);
+      assert.equal((db.prepare('SELECT count(*) AS n FROM tenants').get() as { n: number }).n, 0,
+        'unknown field rejection must happen before any insert');
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test('synthetic importer allows documented dynamic maps and bootstrap-only assigned plan fields', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    source.products[0].variants[0].options = { size: '500ml', color: 'amber' };
+    source.tenants[0].assignedPlan = {
+      tier: 'starter', name: 'Starter', targetAudience: 'Bootstrap only',
+      monthlyFeeMmk: 35000, maxProducts: 50, maxStaff: 2, maxLocations: 1, offlineSync: false,
+    };
+    source.inventoryApprovalRequests[0].payload.futureApprovalPayloadField = { allowed: true };
+    assert.doesNotThrow(() => importSyntheticCoreFixture(db, source));
+    assert.equal((db.prepare('SELECT count(*) AS n FROM tenants').get() as { n: number }).n, 1);
+  } finally {
+    db.close();
+  }
+});
