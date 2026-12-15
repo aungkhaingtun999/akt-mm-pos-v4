@@ -3163,7 +3163,7 @@ export async function startServer() {
       return;
     }
 
-    const requestedDiscountMmk = body.discountMmk ?? 0;
+    const requestedDiscountMmk = body.discountMmk === undefined ? 0 : body.discountMmk;
     if (typeof requestedDiscountMmk !== 'number' || !Number.isFinite(requestedDiscountMmk) || requestedDiscountMmk < 0) {
       res.status(400).json({ error: 'Order discount must be a finite non-negative amount.' });
       return;
