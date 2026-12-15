@@ -58,6 +58,12 @@ test('round-trip migration persists all optional PosDatabase collections', () =>
     assert.ok(roundTripSql.includes(`'${collection}'`), `Missing state collection ${collection}`);
   }
   assert.ok(roundTripSql.includes('primary key (tenant_id, request_id)'));
+  assert.equal((roundTripSql.match(/create table if not exists public\\./g) || []).length, 4,
+    'Migration must create only the four missing collection tables');
+  assert.ok(!roundTripSql.includes('create table if not exists public.akt_mm_schema_migrations'));
+  assert.ok(roundTripSql.includes('create or replace function public.akt_mm_sync_collection'));
+  assert.ok(roundTripSql.includes('create or replace function public.akt_mm_load_state'));
+  assert.ok(roundTripSql.includes('create or replace function public.akt_mm_save_state'));
   assert.ok(roundTripSql.includes('AKT_MM_REFUND_IDEMPOTENCY_CONFLICT'));
   assert.ok(roundTripSql.includes('request_fingerprint is distinct from'));
   assert.ok(roundTripSql.includes('grant select, insert, update, delete on table public.%I to service_role'));
