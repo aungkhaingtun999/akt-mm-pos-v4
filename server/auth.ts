@@ -222,9 +222,9 @@ export function sanitizeDatabaseForUser(
     db.planDefinitions?.find((plan) => plan.tier === tenant.planTier) || PLAN_CATALOG[tenant.planTier];
 
   if (auth.role === 'super_admin') {
-    const { refundIdempotencyRecords: _privateRefundReceipts, ...safeDb } = db;
     return {
-      ...safeDb,
+      ...db,
+      refundIdempotencyRecords: undefined,
       tenants: db.tenants.map((tenant) => ({ ...tenant, assignedPlan: planForTenant(tenant) })),
       staff: db.staff.map(sanitizeStaff),
       platformConfig: cleanPlatform,
