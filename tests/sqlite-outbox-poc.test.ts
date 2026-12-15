@@ -84,6 +84,8 @@ test('acknowledgement and conflict transitions are persisted and terminal', () =
   withStore((store) => {
     store.commitMutation({ n: 1 }, operation('ack-op'));
     store.commitMutation({ n: 2 }, operation('conflict-op'));
+    assert.equal(store.markInFlight('ack-op'), true);
+    assert.equal(store.listOutbox().find((row) => row.operationId === 'ack-op')?.attempts, 1);
     assert.equal(store.acknowledge('ack-op', { cloudRevision: 7 }), true);
     assert.equal(store.acknowledge('ack-op', { cloudRevision: 8 }), false);
     assert.equal(store.markConflict('ack-op', 'must not replace acknowledgement'), false);
