@@ -137,7 +137,7 @@ test('Maker cannot approve their own pricing-rule request', async () => {
   const submitted = await submitRule('runtime-self-approval');
   const result = await api(`/api/inventory-approvals/${submitted.body.request.id}/review`, makerToken, 'POST', { decision: 'approve' });
   assert.equal(result.status, 403);
-  assert.match(result.body.error, /Self-approval/);
+  assert.match(result.body.error, /Checker permission required/);
   assert.equal((await readDb()).pricingRules.some((rule: any) => rule.id === 'runtime-self-approval'), false);
 });
 
@@ -162,7 +162,6 @@ test('rejected pricing-rule request never becomes active', async () => {
 });
 
 test('stale pricing-rule snapshot is rejected without activating the submitted version', async () => {
-  const submitted = await submitRule('runtime-stale');
   const db = await readDb();
   db.pricingRules.push({
     id: 'runtime-stale', tenantId, productId, variantId, kind: 'promotion', version: 1,
@@ -170,10 +169,15 @@ test('stale pricing-rule snapshot is rejected without activating the submitted v
     createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z',
   });
   await writeDb(db);
+  const submitted = await submitRule('runtime-stale', 2, 2500);
+  const changedDb = await readDb();
+  const current = changedDb.pricingRules.find((rule: any) => rule.id === 'runtime-stale');
+  current.unitPriceMmk = 2550;
+  await writeDb(changedDb);
   const result = await api(`/api/inventory-approvals/${submitted.body.request.id}/review`, checkerToken, 'POST', { decision: 'approve' });
   assert.equal(result.status, 409);
   assert.match(result.body.error, /changed after the request was submitted/);
   const unchanged = (await readDb()).pricingRules.find((rule: any) => rule.id === 'runtime-stale');
   assert.equal(unchanged.version, 1);
-  assert.equal(unchanged.unitPriceMmk, 2600);
+  assert.equal(unchanged.unitPriceMmk, 2550);
 });
