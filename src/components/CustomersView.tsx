@@ -497,7 +497,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => onDeleteCustomer(c.id)}
+                            onClick={() => { if (window.confirm(`Delete customer ${c.name}? This cannot be undone. Existing sales and credit history should be retained.`)) void onDeleteCustomer(c.id); }}
                             className="rounded border border-slate-200 p-1 text-slate-400 hover:text-red-600"
                             aria-label="Delete customer"
                           >
