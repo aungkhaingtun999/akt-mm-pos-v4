@@ -806,6 +806,13 @@ function applyInventoryApproval(
       const seen = new Set<string>();
       const resolved: Array<{ variant: ProductVariant; nextPrice: number }> = [];
       for (const item of items) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Each bulk price item must be an object.');
+        if (typeof item.productId !== 'string' || !item.productId.trim() || typeof item.variantId !== 'string' || !item.variantId.trim()) {
+          throw new Error('Each bulk price item requires productId and variantId.');
+        }
+        if (![item.expectedPriceMmk, item.expectedCostMmk, item.priceMmk].every((value) => typeof value === 'number' && Number.isFinite(value))) {
+          throw new Error('Each bulk price item requires finite numeric price and cost values.');
+        }
         const key = `${String(item.productId)}:${String(item.variantId)}`;
         if (seen.has(key)) throw new Error('Bulk price update contains a duplicate product variant.');
         seen.add(key);
@@ -2399,6 +2406,13 @@ export async function startServer() {
       if (!Number.isFinite(minimumMarginPct) || minimumMarginPct < 0 || minimumMarginPct > 500) { res.status(400).json({ error: 'Minimum gross margin must be between 0 and 500 percent.' }); return; }
       const seen = new Set<string>();
       for (const item of items) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) { res.status(400).json({ error: 'Each bulk price item must be an object.' }); return; }
+        if (typeof item.productId !== 'string' || !item.productId.trim() || typeof item.variantId !== 'string' || !item.variantId.trim()) {
+          res.status(400).json({ error: 'Each bulk price item requires productId and variantId.' }); return;
+        }
+        if (![item.expectedPriceMmk, item.expectedCostMmk, item.priceMmk].every((value) => typeof value === 'number' && Number.isFinite(value))) {
+          res.status(400).json({ error: 'Each bulk price item requires finite numeric price and cost values.' }); return;
+        }
         const key = `${String(item.productId)}:${String(item.variantId)}`;
         if (seen.has(key)) { res.status(400).json({ error: 'Bulk price update contains a duplicate product variant.' }); return; }
         seen.add(key);
