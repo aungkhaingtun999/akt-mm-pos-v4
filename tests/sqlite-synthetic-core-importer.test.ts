@@ -1626,11 +1626,11 @@ test('synthetic importer isolates two tenants across core relational records', (
 
     importSyntheticCoreFixture(db, source);
     assert.deepEqual(
-      db.prepare('SELECT id, tenant_id FROM products ORDER BY id').all(),
+      db.prepare('SELECT id, tenant_id FROM products ORDER BY id').all().map((row) => ({ ...(row as Record<string, unknown>) })),
       [{ id: 'p-A', tenant_id: 't-A' }, { id: 'p-B', tenant_id: 't-B' }],
     );
     assert.deepEqual(
-      db.prepare('SELECT id, tenant_id, customer_id, cashier_id, shift_id, table_id FROM orders ORDER BY id').all(),
+      db.prepare('SELECT id, tenant_id, customer_id, cashier_id, shift_id, table_id FROM orders ORDER BY id').all().map((row) => ({ ...(row as Record<string, unknown>) })),
       [
         { id: 'o-A', tenant_id: 't-A', customer_id: 'c-A', cashier_id: 'staff-A', shift_id: 'shift-A', table_id: 'table-A' },
         { id: 'o-B', tenant_id: 't-B', customer_id: 'c-B', cashier_id: 'staff-B', shift_id: 'shift-B', table_id: 'table-B' },
