@@ -3,7 +3,7 @@
 -- The Express server is the only data client; browser roles receive no table access.
 begin;
 
--- Additive schema extension. Validate on an isolated PostgreSQL 17 database first.
+-- Additive state-schema extension. Test against PostgreSQL 17 before any live rollout.
 
 create table if not exists public.akt_mm_schema_migrations (
   version text primary key,
@@ -429,82 +429,49 @@ begin
   perform public.akt_mm_sync_collection('akt_mm_locations', p_state->'locations', true);
   perform public.akt_mm_sync_collection('akt_mm_pricing_rules', p_state->'pricingRules', true);
 
-  -- Parent pruning happens last, after all child rows have been removed or updated.
-  delete from public.akt_mm_tenants as target
-   where not exists (
-     select 1
-       from jsonb_array_elements(p_state->'tenants') as source(item)
-      where source.item->>'id' = target.id
-   );
-
+  -- Platform plan definitions are global, not tenant-owned.
   if exists (
     select 1 from jsonb_array_elements(p_state->'planDefinitions') as src(item)
-    where jsonb_typeof(item) is distinct from 'object'
-       or coalesce(item->>'tier', '') = ''
+    where jsonb_typeof(src.item) is distinct from 'object'
+       or coalesce(src.item->>'tier', '') = ''
   ) then
     raise exception 'Akt_MM planDefinitions contains an invalid row' using errcode = '22023';
   end if;
   if exists (
-    select item->>'tier' from jsonb_array_elements(p_state->'planDefinitions') as src(item)
-    group by item->>'tier' having count(*) > 1
+    select src.item->>'tier'
+    from jsonb_array_elements(p_state->'planDefinitions') as src(item)
+    group by src.item->>'tier' having count(*) > 1
   ) then
     raise exception 'Akt_MM planDefinitions contains duplicate tiers' using errcode = '22023';
   end if;
   insert into public.akt_mm_plan_definitions (tier, position, data)
-  select item->>'tier', (ordinality - 1)::integer, item
+  select src.item->>'tier', (src.ordinality - 1)::integer, src.item
   from jsonb_array_elements(p_state->'planDefinitions') with ordinality as src(item, ordinality)
   on conflict (tier) do update set position = excluded.position, data = excluded.data;
   delete from public.akt_mm_plan_definitions target
-  where not exists (select 1 from jsonb_array_elements(p_state->'planDefinitions') src(item) where src.item->>'tier' = target.tier);
+  where not exists (
+    select 1 from jsonb_array_elements(p_state->'planDefinitions') as src(item)
+    where src.item->>'tier' = target.tier
+  );
 
+  -- Refund replay receipts are private and uniquely scoped by tenant + request id.
   if exists (
     select 1 from jsonb_array_elements(p_state->'refundIdempotencyRecords') as src(item)
-    where jsonb_typeof(item) is distinct from 'object'
-       or coalesce(item->>'tenantId', '') = ''
-       or coalesce(item->>'requestId', '') = ''
-       or coalesce(item->>'orderId', '') = ''
-       or coalesce(item->>'requestFingerprint', '') = ''
-       or jsonb_typeof(item->'responseOrder') is distinct from 'object'
-       or coalesce(item->>'createdAt', '') = ''
-       or coalesce(item->>'refundAmountMmk', '') !~ '^[0-9]+(\\.[0-9]{1,2})?
-  values ('primary', p_state->'platformConfig', now())
-  on conflict (id) do update
-    set data = excluded.data,
-        updated_at = excluded.updated_at;
-
-  v_next_revision := v_current_revision + 1;
-  update public.akt_mm_database_meta
-     set revision = v_next_revision,
-         app_name = p_state->'appSettings'->>'appName',
-         updated_at = now()
-   where id = 'primary';
-
-  return jsonb_build_object('revision', v_next_revision);
-end;
-$function$;
-
--- No browser role can execute the RPCs or access the underlying rows.
-revoke all on function public.akt_mm_sync_collection(text, jsonb, boolean) from public, anon, authenticated;
-revoke all on function public.akt_mm_load_state() from public, anon, authenticated;
-revoke all on function public.akt_mm_save_state(jsonb, bigint) from public, anon, authenticated;
-
-grant execute on function public.akt_mm_sync_collection(text, jsonb, boolean) to service_role;
-grant execute on function public.akt_mm_load_state() to service_role;
-grant execute on function public.akt_mm_save_state(jsonb, bigint) to service_role;
-
-insert into public.akt_mm_schema_migrations (version)
-values ('202612150001')
-on conflict (version) do nothing;
-
-commit;
-
+    where jsonb_typeof(src.item) is distinct from 'object'
+       or coalesce(src.item->>'tenantId', '') = ''
+       or coalesce(src.item->>'requestId', '') = ''
+       or coalesce(src.item->>'orderId', '') = ''
+       or coalesce(src.item->>'requestFingerprint', '') = ''
+       or jsonb_typeof(src.item->'responseOrder') is distinct from 'object'
+       or coalesce(src.item->>'createdAt', '') = ''
+       or coalesce(src.item->>'refundAmountMmk', '') = ''
   ) then
     raise exception 'Akt_MM refundIdempotencyRecords contains an invalid row' using errcode = '22023';
   end if;
   if exists (
-    select item->>'tenantId', item->>'requestId'
+    select src.item->>'tenantId', src.item->>'requestId'
     from jsonb_array_elements(p_state->'refundIdempotencyRecords') as src(item)
-    group by item->>'tenantId', item->>'requestId' having count(*) > 1
+    group by src.item->>'tenantId', src.item->>'requestId' having count(*) > 1
   ) then
     raise exception 'Akt_MM refundIdempotencyRecords contains duplicate tenant/request ids' using errcode = '22023';
   end if;
@@ -521,19 +488,30 @@ commit;
   end if;
   insert into public.akt_mm_refund_receipts
     (tenant_id, request_id, order_id, request_fingerprint, response_order, refund_amount_mmk, created_at)
-  select item->>'tenantId', item->>'requestId', item->>'orderId',
-         item->>'requestFingerprint', item->'responseOrder',
-         (item->>'refundAmountMmk')::numeric(18,2), (item->>'createdAt')::timestamptz
+  select src.item->>'tenantId', src.item->>'requestId', src.item->>'orderId',
+         src.item->>'requestFingerprint', src.item->'responseOrder',
+         (src.item->>'refundAmountMmk')::numeric(18,2), (src.item->>'createdAt')::timestamptz
   from jsonb_array_elements(p_state->'refundIdempotencyRecords') as src(item)
   on conflict (tenant_id, request_id) do update
-    set order_id = excluded.order_id, request_fingerprint = excluded.request_fingerprint,
-        response_order = excluded.response_order, refund_amount_mmk = excluded.refund_amount_mmk,
+    set order_id = excluded.order_id,
+        request_fingerprint = excluded.request_fingerprint,
+        response_order = excluded.response_order,
+        refund_amount_mmk = excluded.refund_amount_mmk,
         created_at = excluded.created_at;
   delete from public.akt_mm_refund_receipts target
   where not exists (
-    select 1 from jsonb_array_elements(p_state->'refundIdempotencyRecords') src(item)
-    where src.item->>'tenantId' = target.tenant_id and src.item->>'requestId' = target.request_id
+    select 1 from jsonb_array_elements(p_state->'refundIdempotencyRecords') as src(item)
+    where src.item->>'tenantId' = target.tenant_id
+      and src.item->>'requestId' = target.request_id
   );
+
+  -- Parent pruning happens last, after all child rows have been removed or updated.
+  delete from public.akt_mm_tenants as target
+   where not exists (
+     select 1
+       from jsonb_array_elements(p_state->'tenants') as source(item)
+      where source.item->>'id' = target.id
+   );
 
   insert into public.akt_mm_platform_config (id, data, updated_at)
   values ('primary', p_state->'platformConfig', now())
@@ -562,7 +540,7 @@ grant execute on function public.akt_mm_load_state() to service_role;
 grant execute on function public.akt_mm_save_state(jsonb, bigint) to service_role;
 
 insert into public.akt_mm_schema_migrations (version)
-values ('202612140001')
+values ('202612150001')
 on conflict (version) do nothing;
 
 commit;
