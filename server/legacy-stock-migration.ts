@@ -29,6 +29,11 @@ interface ReceiptRow {
   migration_version: string;
   source_file_sha256: string;
   logical_fingerprint_sha256: string;
+  tenant_count: number;
+  location_count: number;
+  variant_count: number;
+  movement_count: number;
+  total_quantity: number;
   result_json: string;
 }
 
@@ -151,7 +156,8 @@ export function migrateLegacyStockToSqlite(
   input.sqlite.exec('BEGIN IMMEDIATE;');
   try {
     const receipt = input.sqlite.prepare(`
-      SELECT migration_version, source_file_sha256, logical_fingerprint_sha256, result_json
+      SELECT migration_version, source_file_sha256, logical_fingerprint_sha256,
+        tenant_count, location_count, variant_count, movement_count, total_quantity, result_json
       FROM legacy_stock_migration_receipt WHERE singleton_id = 1
     `).get() as ReceiptRow | undefined;
 
@@ -161,7 +167,50 @@ export function migrateLegacyStockToSqlite(
         || receipt.logical_fingerprint_sha256 !== logicalFingerprintSha256) {
         throw new Error('A legacy stock migration receipt already exists with a different source; manual reconciliation is required.');
       }
+      if (receipt.tenant_count !== tenantCount
+        || receipt.location_count !== locationCount
+        || receipt.variant_count !== rows.length
+        || receipt.movement_count !== movementCount
+        || receipt.total_quantity !== totalQuantity) {
+        throw new Error('Stored migration receipt totals do not match the verified source; manual reconciliation is required.');
+      }
+      const verifyBalance = input.sqlite.prepare(`
+        SELECT 1 AS found FROM branch_stock_balances
+        WHERE tenant_id = ? AND location_id = ? AND product_id = ? AND variant_id = ?
+        LIMIT 1
+      `);
+      const verifyOpeningMovement = input.sqlite.prepare(`
+        SELECT 1 AS found FROM stock_movements
+        WHERE movement_id = ? AND tenant_id = ? AND location_id = ? AND product_id = ? AND variant_id = ?
+          AND movement_type = 'opening_stock' AND quantity_delta = ? AND quantity_after = ?
+          AND request_id = ? AND reference_id = ?
+        LIMIT 1
+      `);
+      for (const row of rows) {
+        if (!verifyBalance.get(row.tenantId, row.locationId, row.productId, row.variantId)) {
+          throw new Error('A migrated stock balance is missing despite an existing receipt; manual reconciliation is required.');
+        }
+        if (row.quantity > 0) {
+          const movementId = createHash('sha256')
+            .update(JSON.stringify([row.tenantId, row.locationId, row.productId, row.variantId, logicalFingerprintSha256]))
+            .digest('hex');
+          const requestId = `legacy-opening-v1:${movementId}`;
+          if (!verifyOpeningMovement.get(
+            movementId, row.tenantId, row.locationId, row.productId, row.variantId,
+            row.quantity, row.quantity, requestId, LEGACY_STOCK_MIGRATION_VERSION,
+          )) {
+            throw new Error('A migrated opening movement is missing or inconsistent despite an existing receipt; manual reconciliation is required.');
+          }
+        }
+      }
       const prior = JSON.parse(receipt.result_json) as LegacyStockMigrationResult;
+      if (prior.migrationVersion !== LEGACY_STOCK_MIGRATION_VERSION
+        || prior.sourceFileSha256 !== normalizedSourceFileSha256
+        || prior.logicalFingerprintSha256 !== logicalFingerprintSha256
+        || prior.variantCount !== rows.length
+        || prior.totalQuantity !== totalQuantity) {
+        throw new Error('Stored migration receipt payload is inconsistent; manual reconciliation is required.');
+      }
       input.sqlite.exec('COMMIT;');
       return { ...prior, replayed: true };
     }
