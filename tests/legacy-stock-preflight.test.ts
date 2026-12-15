@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { auditLegacyStockFile } from '../tools/audit-legacy-stock.ts';
 import { buildLegacyStockPreflightReport } from '../server/legacy-stock-preflight.ts';
 import type { PosDatabase } from '../src/types/pos';
 
@@ -109,4 +114,36 @@ test('blocks absent required source collections', () => {
   const report = buildLegacyStockPreflightReport(malformed);
   assert.equal(report.status, 'BLOCKED');
   assert.ok(report.issues.some((issue) => issue.code === 'SOURCE_COLLECTION_INVALID'));
+});
+
+
+test('file audit reports byte hash and leaves the selected JSON unchanged', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'legacy-stock-audit-'));
+  const filePath = path.join(directory, 'legacy.json');
+  const source = JSON.stringify(fixture());
+  try {
+    await writeFile(filePath, source, 'utf8');
+    const before = await readFile(filePath);
+    const result = await auditLegacyStockFile(filePath);
+    const after = await readFile(filePath);
+    assert.equal(result.sourceFileSha256, createHash('sha256').update(before).digest('hex'));
+    assert.equal(result.sourceFileBytes, before.byteLength);
+    assert.deepEqual(after, before);
+    assert.equal(result.report.status, 'READY_FOR_REVIEW');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('file audit rejects malformed JSON without modifying the source', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'legacy-stock-audit-'));
+  const filePath = path.join(directory, 'broken.json');
+  const source = '{not-json';
+  try {
+    await writeFile(filePath, source, 'utf8');
+    await assert.rejects(() => auditLegacyStockFile(filePath), SyntaxError);
+    assert.equal(await readFile(filePath, 'utf8'), source);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
