@@ -433,7 +433,8 @@ export type InventoryApprovalAction =
   | 'product_delete'
   | 'bulk_import'
   | 'stock_adjustment'
-  | 'ledger_entry';
+  | 'ledger_entry'
+  | 'pricing_rule_upsert';
 
 export type InventoryApprovalStatus = 'pending' | 'approved' | 'rejected';
 
