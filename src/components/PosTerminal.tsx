@@ -170,8 +170,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
     const modKey = modifiers.map((m) => `${m.groupName}:${m.optionLabel}`).sort().join('|');
     const cartKey = `${variant.id}__${modKey}`;
-    const modExtra = modifiers.reduce((sum, m) => sum + m.extraMmk, 0);
-    const unitPriceMmk = variant.priceMmk + modExtra;
+    const modExtra = modifiers.reduce((sum, modifier) => sum + roundMmk(modifier.extraMmk), 0);
+    const unitPriceMmk = roundMmk(variant.priceMmk + modExtra);
 
     setCart((prev) => {
       const existing = prev.find((item) => item.cartKey === cartKey);
