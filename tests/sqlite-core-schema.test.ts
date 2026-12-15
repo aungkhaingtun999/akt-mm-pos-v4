@@ -193,3 +193,37 @@ test('money columns reject floating-point values', () => {
     db.close();
   }
 });
+
+
+test('refund receipts are tenant-linked, unique and immutable', () => {
+  const db = createDatabase();
+  try {
+    seedTenant(db, 'tenant-A');
+    seedTenant(db, 'tenant-B');
+    seedProduct(db, 'tenant-A', 'product-A', 'variant-A');
+    seedCustomer(db, 'tenant-A', 'customer-A');
+    seedOrder(db, 'tenant-A', 'order-A', 'customer-A');
+
+    const insert = db.prepare(`
+      INSERT INTO refund_idempotency_receipts (
+        tenant_id, request_id, order_id, request_fingerprint,
+        response_json, refund_amount_minor, created_at
+      ) VALUES (?, ?, ?, ?, '{}', 5000, '2026-12-15T00:00:00.000Z')
+    `);
+    insert.run('tenant-A', 'request-A', 'order-A', 'fingerprint-A');
+    assert.throws(
+      () => insert.run('tenant-A', 'request-A', 'order-A', 'different-fingerprint'),
+      /UNIQUE constraint failed/u,
+    );
+    assert.throws(
+      () => insert.run('tenant-B', 'request-B', 'order-A', 'fingerprint-B'),
+      /FOREIGN KEY constraint failed/u,
+    );
+    assert.throws(
+      () => db.prepare("UPDATE refund_idempotency_receipts SET request_fingerprint = 'changed' WHERE request_id = 'request-A'").run(),
+      /immutable/u,
+    );
+  } finally {
+    db.close();
+  }
+});
