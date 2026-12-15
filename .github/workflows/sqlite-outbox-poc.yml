@@ -1,6 +1,9 @@
 name: SQLite Outbox Proof of Concept
 
 on:
+  push:
+    branches:
+      - 'feature/sqlite-outbox-poc-20261215'
   pull_request:
     paths:
       - 'server/local-sqlite-outbox-poc.ts'
