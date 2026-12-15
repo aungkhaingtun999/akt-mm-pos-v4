@@ -74,17 +74,28 @@ The latest synthetic importer contract test verifies expected row counts for all
 
 This is a meaningful persistence check, not yet a complete canonical export/compare. It does not reconstruct every relational row into a canonical `PosDatabase`, nor hash the original customer JSON file bytes. Those are still required before any real migration.
 
-### Core relational projection comparison
+### Canonical relational projection comparison
 
-A further synthetic contract test now compares every persisted source field for the core tenant, product, variant, customer, order, order-item and order-item-modifier projections against their SQLite columns. It checks explicit MMK-to-minor-unit conversion, percentage-to-basis-point conversion, canonical quantity text, nullable/defaulted columns, and derived modifier row identity.
+The synthetic importer contract tests now compare every persisted scalar/source field in the fixture across all mapped relational projections:
+- Core: tenants, products, variants, customers, orders, order items and order-item modifiers.
+- Staff and operations: staff members, all permission flags, local credentials, shifts and restaurant tables.
+- Finance/inventory: credit transactions, item ledger, expenses and held tickets.
+- Maker–Checker/pricing: approval request columns and derived subject key, plus all pricing-rule columns.
+- Platform/admin: audit logs, rental invoices, branch locations, global plan definitions, refund idempotency receipts and local platform config.
 
-The first run exposed a test-harness-only mismatch: Node SQLite returns null-prototype row objects. The assertion was corrected to compare plain projections, without changing importer behavior. Latest verified run on commit `447e0cd855a848021cc36f8d17c69a7d121db742`: core relational projection test PASS; synthetic importer suite 8/8 PASS.
+The comparisons explicitly check MMK-to-minor-unit conversion, percentage-to-basis-point conversion, canonical quantity text, boolean 0/1 values, JSON serialization/round-trip, nullable/defaulted columns, and intentionally derived values. Node SQLite returns null-prototype row objects; tests spread rows into plain objects before strict comparisons. The importer implementation was not changed by these test additions.
 
-This is still **not** full coverage of every scalar field in every collection. Staff, shifts, credit transactions, item ledger, approvals, pricing, expenses, held tickets, audit logs, invoices, locations, plan catalog, refund receipts and platform config still need the same complete per-field projection comparison before claiming canonical equivalence.
+Verified commits and runs:
+- `7559a13fa34beeccc905761510c5b10cf34f7f27` — Run #83 PASS: staff, permissions, credentials, shifts, tables, credit transactions and item ledger projections.
+- `5c1f0a82d4f638a6e2db77604727a42065e26c2a` — Run #85 PASS: approval, pricing, expense and held-ticket projections.
+- `ac511398c74d971287db57cfd40b467c7e3fe9c8` — Run #87 PASS: audit, invoice, location and plan catalog projections.
+- `292193f02693a306a020de251ee070146e1df28b` — Run #89 PASS: refund receipt and local platform config projections.
+
+This establishes field-by-field persistence mapping for the current synthetic fixture. It is **not yet a full canonical export/import equivalence proof**: the harness does not reconstruct every relational row into a canonical `PosDatabase` object, compare original customer JSON file bytes, or exercise a representative multi-record production-sized dataset. Those gates remain mandatory before any real migration.
 
 ### Remaining audit blockers
 
-1. **Full canonical round-trip verification remains incomplete.** The expanded synthetic contract test now checks expected row counts for every mapped table and exact JSON round-trip for modifier, variant-options, approval-payload, held-ticket and refund-response snapshots. Existing tests also check selected normalized values and source-object immutability. It does not yet reconstruct every relational row into canonical PosDatabase JSON, hash original source-file bytes, or prove all scalar fields across every collection. Those gates remain mandatory before migration approval.
+1. **Full migration equivalence and customer-data gates remain incomplete.** Current tests compare all persisted source fields for the synthetic fixture, verify expected row counts and JSON snapshots, and check source-object immutability. They do not yet reconstruct canonical `PosDatabase` JSON from SQLite, hash/compare original source-file bytes, or prove behavior against a representative multi-record dataset. These gates remain mandatory before migration approval.
 2. **Runtime validator scope is deliberately explicit.** Root keys, all persisted collection records and known nested records are allowlisted. Dynamic maps remain allowed only where the source contract defines them (`variant.options`, approval `payload`/`beforeSnapshot`); these are persisted as JSON snapshots. `Tenant.assignedPlan` is accepted as a documented bootstrap-only field and intentionally not persisted.
 
 ## Required harness behavior
@@ -104,4 +115,4 @@ This is still **not** full coverage of every scalar field in every collection. S
 
 ## Decision gate
 
-Do not implement the importer until gaps 1–3 have an explicit schema/mapping decision. The next safe action is a small additive schema proposal for the missing durable order refund-item snapshot and tenant override fields, followed by contract tests. Only then should the synthetic importer harness be authored.
+Do not implement the importer until gaps 1–3 have an explicit schema/mapping decision. The additive schema proposal and synthetic importer contract harness now exist. The next safe action is to design and test canonical SQLite-to-PosDatabase reconstruction plus source-file hash verification, still using synthetic fixtures only. Do not wire the importer into runtime or process customer files until those gates and the offline-first recovery/outbox design are approved.
