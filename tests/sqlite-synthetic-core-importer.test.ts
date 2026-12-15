@@ -625,3 +625,63 @@ test('synthetic importer canonical relational projections match approvals, prici
     db.close();
   }
 });
+
+test('synthetic importer canonical relational projections match audit, invoices, locations and plan catalog', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    importSyntheticCoreFixture(db, source);
+
+    const audit = source.adminAuditLogs[0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT id,actor_name,actor_role,tenant_id,tenant_name,action,detail,created_at
+        FROM admin_audit_logs WHERE id=?`).get(audit.id) as Record<string, unknown>) },
+      {
+        id: audit.id, actor_name: audit.actorName, actor_role: audit.actorRole,
+        tenant_id: audit.tenantId, tenant_name: audit.tenantName,
+        action: audit.action, detail: audit.detail, created_at: audit.createdAt,
+      },
+    );
+
+    const invoice = source.rentalInvoices[0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT id,tenant_id,invoice_number,tenant_name_snapshot,plan_tier,
+        billing_cycle,amount_minor,payment_channel,reference_no,status,period_label,paid_at,created_at
+        FROM rental_invoices WHERE id=?`).get(invoice.id) as Record<string, unknown>) },
+      {
+        id: invoice.id, tenant_id: invoice.tenantId, invoice_number: invoice.invoiceNumber,
+        tenant_name_snapshot: invoice.tenantName, plan_tier: invoice.planTier,
+        billing_cycle: invoice.billingCycle, amount_minor: 3500000,
+        payment_channel: invoice.paymentChannel, reference_no: invoice.referenceNo,
+        status: invoice.status, period_label: invoice.periodLabel,
+        paid_at: invoice.paidAt, created_at: invoice.createdAt,
+      },
+    );
+
+    const location = source.locations![0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT id,tenant_id,name,code,address,phone,is_active,created_at
+        FROM branch_locations WHERE id=?`).get(location.id) as Record<string, unknown>) },
+      {
+        id: location.id, tenant_id: location.tenantId, name: location.name,
+        code: location.code, address: null, phone: null, is_active: 1,
+        created_at: location.createdAt,
+      },
+    );
+
+    const plan = source.planDefinitions![0];
+    assert.deepEqual(
+      { ...(db.prepare(`SELECT tier,name,target_audience,monthly_fee_minor,max_products,
+        max_staff,max_locations,offline_sync,is_active
+        FROM platform_plan_definitions WHERE tier=?`).get(plan.tier) as Record<string, unknown>) },
+      {
+        tier: plan.tier, name: plan.name, target_audience: plan.targetAudience,
+        monthly_fee_minor: 3500000, max_products: plan.maxProducts,
+        max_staff: plan.maxStaff, max_locations: plan.maxLocations,
+        offline_sync: 0, is_active: 1,
+      },
+    );
+  } finally {
+    db.close();
+  }
+});
