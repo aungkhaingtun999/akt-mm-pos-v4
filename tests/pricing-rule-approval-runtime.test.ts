@@ -47,6 +47,10 @@ async function writeDb(db: any): Promise<void> {
   await writeFile(await dbFile(), JSON.stringify(db, null, 2), 'utf8');
 }
 
+async function resetDb(): Promise<void> {
+  await writeDb(createInitialDatabase());
+}
+
 async function api(route: string, token: string, method = 'GET', body?: unknown) {
   const response = await fetch(`http://127.0.0.1:${port}${route}`, {
     method,
