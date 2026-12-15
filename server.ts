@@ -3490,7 +3490,10 @@ export async function startServer() {
             type: 'damage_out',
             qtyDelta: 0,
             balanceAfter: variant.inventoryQty,
-            unitCostMmk: variant.costMmk,
+            unitCostMmk: resolveRefundUnitCostMmk(
+              order.items.find((line) => line.productId === item.productId && line.variantId === item.variantId)?.unitCostMmk,
+              variant.costMmk,
+            ),
             unitPriceMmk: variant.priceMmk,
             referenceId: order.displayId,
             note: `Returned damaged / non-restocked (${item.quantity} qty): ${reason}`,
