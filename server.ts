@@ -3007,9 +3007,11 @@ export async function startServer() {
       customerId?: string;
       customerName?: string;
       customerPhone?: string;
+      customerAddress?: string;
       tableId?: string;
       serviceType?: 'dine_in' | 'takeaway';
       paymentMethod?: PaymentMethod;
+      paymentReferenceNo?: string;
       cashTenderedMmk?: number;
       splitCashMmk?: number;
       splitDigitalMmk?: number;
@@ -3041,8 +3043,10 @@ export async function startServer() {
 
     const requestFingerprint = JSON.stringify({
       tenantId: body.tenantId, customerId: body.customerId, customerName: body.customerName,
-      customerPhone: body.customerPhone, tableId: body.tableId, serviceType: body.serviceType,
-      paymentMethod: body.paymentMethod, cashTenderedMmk: body.cashTenderedMmk,
+      customerPhone: body.customerPhone, customerAddress: body.customerAddress,
+      tableId: body.tableId, serviceType: body.serviceType,
+      paymentMethod: body.paymentMethod, paymentReferenceNo: body.paymentReferenceNo,
+      cashTenderedMmk: body.cashTenderedMmk,
       splitCashMmk: body.splitCashMmk, splitDigitalMmk: body.splitDigitalMmk,
       upfrontPaidMmk: body.upfrontPaidMmk, discountMmk: body.discountMmk, items: body.items,
     });
@@ -3119,6 +3123,8 @@ export async function startServer() {
 
     const cleanPhone = body.customerPhone?.trim();
     const cleanName = body.customerName?.trim();
+    const cleanCustomerAddress = body.customerAddress?.trim();
+    const cleanPaymentReferenceNo = body.paymentReferenceNo?.trim();
     let linkedCustomerId = body.customerId;
 
     let existingCreditCust: Customer | undefined;
@@ -3196,6 +3202,7 @@ export async function startServer() {
       );
       const ptsEarned = Math.floor(totalMmk / 1000);
       if (cust) {
+        if (cleanCustomerAddress) cust.address = cleanCustomerAddress;
         cust.visitCount += 1;
         cust.totalSpentMmk += totalMmk;
         cust.loyaltyPoints += ptsEarned;
@@ -3226,6 +3233,7 @@ export async function startServer() {
           tenantId: tenant.id,
           name: cleanName,
           phone: cleanPhone,
+          address: cleanCustomerAddress || undefined,
           loyaltyPoints: ptsEarned,
           totalSpentMmk: totalMmk,
           visitCount: 1,
@@ -3269,6 +3277,7 @@ export async function startServer() {
       customerId: linkedCustomerId,
       customerName: cleanName || (table ? `${table.label} Guest` : 'Walk-in Customer'),
       customerPhone: cleanPhone || undefined,
+      customerAddress: cleanCustomerAddress || undefined,
       businessMode: tenant.businessMode,
       tableId: table?.id,
       tableLabel: table?.label,
@@ -3276,6 +3285,7 @@ export async function startServer() {
       kitchenStatus: tenant.businessMode === 'restaurant' ? 'pending' : undefined,
       status: 'completed',
       paymentMethod,
+      paymentReferenceNo: cleanPaymentReferenceNo || undefined,
       cashTenderedMmk,
       changeMmk,
       splitCashMmk: paymentMethod === 'split' ? Math.round(body.splitCashMmk || 0) : undefined,
@@ -3724,6 +3734,7 @@ export async function startServer() {
       tenantId?: string;
       name?: string;
       phone?: string;
+      address?: string;
       email?: string;
       notes?: string;
       creditBalanceMmk?: number;
@@ -3740,6 +3751,7 @@ export async function startServer() {
       tenantId: body.tenantId,
       name: body.name.trim(),
       phone: body.phone.trim(),
+      address: body.address?.trim() || undefined,
       email: body.email?.trim() || undefined,
       loyaltyPoints: 0,
       totalSpentMmk: 0,
@@ -3785,6 +3797,7 @@ export async function startServer() {
     const body = req.body as Partial<Customer>;
     if (body.name?.trim()) customer.name = body.name.trim();
     if (body.phone?.trim()) customer.phone = body.phone.trim();
+    if (body.address !== undefined) customer.address = body.address?.trim() || undefined;
     if (body.email !== undefined) customer.email = body.email?.trim() || undefined;
     if (body.notes !== undefined) customer.notes = body.notes?.trim() || undefined;
     if (typeof body.loyaltyPoints === 'number' && body.loyaltyPoints >= 0) {
