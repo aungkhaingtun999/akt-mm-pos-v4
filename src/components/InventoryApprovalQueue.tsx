@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Check, RefreshCw, X } from 'lucide-react';
-import type { InventoryApprovalRequest } from '../types/pos';
+import type { Customer, InventoryApprovalRequest, Product } from '../types/pos';
 
 interface InventoryApprovalQueueProps {
   requests: InventoryApprovalRequest[];
+  products: Product[];
+  customers: Customer[];
   canReview: boolean;
   currentUserId: string;
   loading: boolean;
@@ -13,7 +15,7 @@ interface InventoryApprovalQueueProps {
 }
 
 export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
-  requests, canReview, currentUserId, loading, error, onRefresh, onReview,
+  requests, products, customers, canReview, currentUserId, loading, error, onRefresh, onReview,
 }) => {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -82,10 +84,61 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                   request.status === 'rejected' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-700'
                 }`}>{request.status}</span>
               </div>
-              <details className="mt-3">
-                <summary className="cursor-pointer text-[11px] font-medium text-blue-700">View submitted details</summary>
-                <pre className="mt-2 max-h-56 overflow-auto rounded-lg bg-slate-50 p-3 text-[10px] text-slate-700">{JSON.stringify(request.payload, null, 2)}</pre>
-              </details>
+              {request.action === 'pricing_rule_upsert' ? (() => {
+                const payload = request.payload;
+                const before = request.beforeSnapshot || {};
+                const kindLabels: Record<string, string> = {
+                  customer_special: 'Customer Special', promotion: 'Promotion',
+                  wholesale: 'Wholesale Tier', minimum: 'Minimum Selling Price',
+                };
+                const money = (value: unknown) => value === undefined || value === null || value === ''
+                  ? '—' : `${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MMK`;
+                const date = (value: unknown) => value ? new Date(String(value)).toLocaleString() : '—';
+                const product = products.find((item) => item.id === payload.productId);
+                const variant = product?.variants.find((item) => item.id === payload.variantId);
+                const customer = payload.customerId ? customers.find((item) => item.id === payload.customerId) : undefined;
+                const oldPrice = before.kind === 'minimum' ? before.minimumSellingPriceMmk : before.unitPriceMmk;
+                const newPrice = payload.kind === 'minimum' ? payload.minimumSellingPriceMmk : payload.unitPriceMmk;
+                return (
+                  <div className="mt-3 space-y-3 rounded-lg border border-blue-100 bg-blue-50/50 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-800">Pricing Rule Comparison</span>
+                      <span className="text-[10px] text-slate-500">{kindLabels[String(payload.kind)] || String(payload.kind)}</span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="rounded-md bg-white p-3">
+                        <div className="text-[10px] font-semibold uppercase text-slate-500">Previous approved rule</div>
+                        <div className="mt-1 text-xs font-semibold text-slate-800">{before.id ? `Version ${String(before.version ?? '—')}` : 'New rule — no previous version'}</div>
+                        <div className="mt-1 text-sm font-bold text-slate-700">{before.id ? money(oldPrice) : '—'}</div>
+                        <div className="mt-1 text-[10px] text-slate-500">Effective: {before.id ? date(before.effectiveFrom) : '—'}{before.effectiveTo ? ` → ${date(before.effectiveTo)}` : ''}</div>
+                      </div>
+                      <div className="rounded-md bg-white p-3">
+                        <div className="text-[10px] font-semibold uppercase text-blue-700">Proposed rule</div>
+                        <div className="mt-1 text-xs font-semibold text-slate-800">Version {String(payload.version ?? '—')}</div>
+                        <div className="mt-1 text-sm font-bold text-blue-800">{money(newPrice)}</div>
+                        <div className="mt-1 text-[10px] text-slate-500">Effective: {date(payload.effectiveFrom)}{payload.effectiveTo ? ` → ${date(payload.effectiveTo)}` : ''}</div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 gap-1 text-[11px] text-slate-600 sm:grid-cols-2">
+                      <div>Product: <strong className="text-slate-800">{product?.title || 'Unknown product'}</strong> <span className="font-mono text-[10px]">({String(payload.productId || '—')})</span></div>
+                      <div>Variant: <strong className="text-slate-800">{variant?.title || 'Unknown variant'}</strong> <span className="font-mono text-[10px]">({String(payload.variantId || '—')})</span></div>
+                      {Boolean(payload.customerId) && <div>Customer: <strong className="text-slate-800">{customer?.name || 'Unknown customer'}</strong> <span className="font-mono text-[10px]">({String(payload.customerId)})</span></div>}
+                      {Boolean(payload.minQuantity !== undefined) && <div>Minimum quantity: <strong>{String(payload.minQuantity)}</strong></div>}
+                      <div>Rule ID: <span className="font-mono">{String(payload.ruleId || '—')}</span></div>
+                    </div>
+                    {Boolean(before.id) && oldPrice !== undefined && newPrice !== undefined && (
+                      <div className="text-[11px] font-medium text-slate-700">
+                        Price change: {Number(newPrice) > Number(oldPrice) ? 'Increase' : Number(newPrice) < Number(oldPrice) ? 'Decrease' : 'No price change'}
+                      </div>
+                    )}
+                  </div>
+                );
+              })() : (
+                <details className="mt-3">
+                  <summary className="cursor-pointer text-[11px] font-medium text-blue-700">View submitted details</summary>
+                  <pre className="mt-2 max-h-56 overflow-auto rounded-lg bg-slate-50 p-3 text-[10px] text-slate-700">{JSON.stringify(request.payload, null, 2)}</pre>
+                </details>
+              )}
               {(request.checkerName || request.reviewNote) && (
                 <div className="mt-2 text-[11px] text-slate-500">
                   Reviewed by {request.checkerName || 'Checker'}{request.reviewNote ? ` · ${request.reviewNote}` : ''}

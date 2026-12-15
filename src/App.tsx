@@ -480,7 +480,8 @@ export default function App() {
       reason: string;
       settlement: RefundSettlementMethod;
       restockItems: boolean;
-      items: Array<{ productId: string; variantId: string; quantity: number }>;
+      idempotencyKey: string;
+      items: Array<{ orderLineId?: string; productId: string; variantId: string; quantity: number }>;
     }
   ) => {
     const res = await fetch(`/api/orders/${orderId}/refund`, {
@@ -489,7 +490,7 @@ export default function App() {
       body: JSON.stringify(payload),
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.error || 'Refund processing failed.');
+    if (!res.ok) throw Object.assign(new Error(json.error || 'Refund processing failed.'), { status: res.status });
     await fetchBootstrap();
   };
 
@@ -539,6 +540,12 @@ export default function App() {
   }): Promise<BulkImportResult> => {
     const request = await submitInventoryApproval('bulk_import', payload.tenantId, payload as unknown as Record<string, unknown>, `CSV import request (${payload.rows.length} rows)`);
     return { createdProducts: 0, createdVariants: 0, updatedVariants: 0, skippedRows: 0, errors: [], approvalRequestId: request.id };
+  };
+
+  const handleSubmitPricingRule = async (
+    payload: Record<string, unknown>, summary: string, productId: string,
+  ) => {
+    await submitInventoryApproval('pricing_rule_upsert', activeTenantId, payload, summary, productId);
   };
 
   const handleUpdateProduct = async (
@@ -1368,6 +1375,7 @@ export default function App() {
                 products={tenantProducts}
                 tables={tenantTables}
                 customers={tenantCustomers}
+                pricingRules={(data.pricingRules || []).filter((rule) => rule.tenantId === activeTenant.id && rule.status === 'approved')}
                 heldTickets={tenantHeldTickets}
                 activeShift={activeShift}
                 copy={copy}
@@ -1409,6 +1417,9 @@ export default function App() {
                 tenant={activeTenant}
                 products={tenantProducts}
                 itemLedger={tenantItemLedger}
+                customers={tenantCustomers}
+                pricingRules={(data.pricingRules || []).filter((rule) => rule.tenantId === activeTenant.id && rule.status === 'approved')}
+                onSubmitPricingRule={handleSubmitPricingRule}
                 copy={copy}
                 canViewCost={activePermissions.viewCostPrice}
                 canManageCatalog={activePermissions.requestCatalogChanges === true}
@@ -1483,6 +1494,8 @@ export default function App() {
                 auditLogs={data.adminAuditLogs}
                 platformConfig={data.platformConfig}
                 approvalRequests={approvalRequests}
+                products={tenantProducts}
+                customers={tenantCustomers}
                 currentUserId={operatorId}
                 canViewApprovals={activePermissions.requestCatalogChanges === true || activePermissions.approveCatalogChanges === true}
                 canReviewApprovals={activePermissions.approveCatalogChanges === true}

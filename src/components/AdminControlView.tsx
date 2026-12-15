@@ -21,6 +21,8 @@ import type {
   StaffPermissions,
   Tenant,
   InventoryApprovalRequest,
+  Product,
+  Customer,
 } from '../types/pos';
 import { PLAN_CATALOG } from '../types/pos';
 import { formatShortDate, formatTimeShort } from '../lib/format';
@@ -33,6 +35,8 @@ interface AdminControlViewProps {
   auditLogs: AdminAuditLog[];
   platformConfig: PlatformConfig;
   approvalRequests: InventoryApprovalRequest[];
+  products: Product[];
+  customers: Customer[];
   currentUserId: string;
   canViewApprovals: boolean;
   canReviewApprovals: boolean;
@@ -98,6 +102,8 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
   auditLogs,
   platformConfig,
   approvalRequests,
+  products,
+  customers,
   currentUserId,
   canViewApprovals,
   canReviewApprovals,
@@ -699,6 +705,8 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
         <div className="rounded-xl border border-slate-200 bg-white p-4">
           <InventoryApprovalQueue
             requests={approvalRequests}
+            products={products}
+            customers={customers}
             canReview={canReviewApprovals}
             currentUserId={currentUserId}
             loading={approvalsLoading}

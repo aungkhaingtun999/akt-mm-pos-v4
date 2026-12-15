@@ -224,6 +224,7 @@ export function sanitizeDatabaseForUser(
   if (auth.role === 'super_admin') {
     return {
       ...db,
+      refundIdempotencyRecords: undefined,
       tenants: db.tenants.map((tenant) => ({ ...tenant, assignedPlan: planForTenant(tenant) })),
       staff: db.staff.map(sanitizeStaff),
       platformConfig: cleanPlatform,
@@ -243,6 +244,7 @@ export function sanitizeDatabaseForUser(
     creditTransactions: (db.creditTransactions || []).filter((ct) => ct.tenantId === tid),
     itemLedger: (db.itemLedger || []).filter((le) => le.tenantId === tid),
     inventoryApprovalRequests: (db.inventoryApprovalRequests || []).filter((r) => r.tenantId === tid),
+    pricingRules: (db.pricingRules || []).filter((rule) => rule.tenantId === tid),
     expenses: db.expenses.filter((e) => e.tenantId === tid),
     heldTickets: db.heldTickets.filter((h) => h.tenantId === tid),
     adminAuditLogs: db.adminAuditLogs.filter((l) => l.tenantId === tid),

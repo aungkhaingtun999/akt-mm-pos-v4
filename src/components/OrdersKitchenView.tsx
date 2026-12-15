@@ -23,7 +23,8 @@ interface OrdersKitchenViewProps {
       reason: string;
       settlement: RefundSettlementMethod;
       restockItems: boolean;
-      items: Array<{ productId: string; variantId: string; quantity: number }>;
+      idempotencyKey: string;
+      items: Array<{ orderLineId?: string; productId: string; variantId: string; quantity: number }>;
     }
   ) => Promise<void>;
   onPrintOrder: (order: Order) => void;
@@ -63,18 +64,37 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
   const [returnQtyMap, setReturnQtyMap] = useState<Record<string, number>>({});
   const [refundBusy, setRefundBusy] = useState(false);
   const [refundErr, setRefundErr] = useState<string | null>(null);
+  const [refundIdempotencyKey, setRefundIdempotencyKey] = useState<string | null>(null);
+  const [refundLocked, setRefundLocked] = useState(false);
+
+  const lineKey = (line: Order['items'][number], index: number) =>
+    line.id || `${line.productId}::${line.variantId}::legacy-${index}`;
 
   const openRefundModal = (order: Order) => {
-    const prevMap = new Map<string, number>();
-    for (const r of order.refundedItems || []) {
-      const k = `${r.productId}::${r.variantId}`;
-      prevMap.set(k, (prevMap.get(k) || 0) + r.quantity);
+    const lineCount = new Map<string, number>();
+    for (const line of order.items) {
+      const pair = `${line.productId}::${line.variantId}`;
+      lineCount.set(pair, (lineCount.get(pair) || 0) + 1);
+    }
+    const refundedByLine = new Map<string, number>();
+    const legacyRefundedByPair = new Map<string, number>();
+    for (const refunded of order.refundedItems || []) {
+      const pair = `${refunded.productId}::${refunded.variantId}`;
+      if (refunded.orderLineId) {
+        refundedByLine.set(refunded.orderLineId, (refundedByLine.get(refunded.orderLineId) || 0) + refunded.quantity);
+      } else {
+        legacyRefundedByPair.set(pair, (legacyRefundedByPair.get(pair) || 0) + refunded.quantity);
+      }
     }
     const initQty: Record<string, number> = {};
-    for (const li of order.items) {
-      const k = `${li.productId}::${li.variantId}`;
-      initQty[k] = Math.max(0, li.quantity - (prevMap.get(k) || 0));
-    }
+    order.items.forEach((line, index) => {
+      const pair = `${line.productId}::${line.variantId}`;
+      const ambiguousLegacyRefund = (lineCount.get(pair) || 0) > 1 && (legacyRefundedByPair.get(pair) || 0) > 0;
+      const legacyQty = lineCount.get(pair) === 1 ? (legacyRefundedByPair.get(pair) || 0) : 0;
+      initQty[lineKey(line, index)] = ambiguousLegacyRefund
+        ? 0
+        : Math.max(0, line.quantity - (refundedByLine.get(line.id) || 0) - legacyQty);
+    });
     setReturnQtyMap(initQty);
     setRefundAction(tenant.businessMode === 'fashion' ? 'exchange' : 'refund');
     setRefundSettlement(order.paymentMethod === 'credit' ? 'credit_offset' : 'cash');
@@ -86,23 +106,32 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
 
   const refundPreview = useMemo(() => {
     if (!refundTarget) return { totalCount: 0, amountMmk: 0 };
-    const prevMap = new Map<string, number>();
-    for (const r of refundTarget.refundedItems || []) {
-      const k = `${r.productId}::${r.variantId}`;
-      prevMap.set(k, (prevMap.get(k) || 0) + r.quantity);
+    const lineCount = new Map<string, number>();
+    for (const line of refundTarget.items) {
+      const pair = `${line.productId}::${line.variantId}`;
+      lineCount.set(pair, (lineCount.get(pair) || 0) + 1);
+    }
+    const refundedByLine = new Map<string, number>();
+    const legacyRefundedByPair = new Map<string, number>();
+    for (const refunded of refundTarget.refundedItems || []) {
+      const pair = `${refunded.productId}::${refunded.variantId}`;
+      if (refunded.orderLineId) refundedByLine.set(refunded.orderLineId, (refundedByLine.get(refunded.orderLineId) || 0) + refunded.quantity);
+      else legacyRefundedByPair.set(pair, (legacyRefundedByPair.get(pair) || 0) + refunded.quantity);
     }
     let grossReturning = 0;
     let totalCount = 0;
     let allRemainingSelected = true;
 
-    for (const li of refundTarget.items) {
-      const k = `${li.productId}::${li.variantId}`;
-      const rem = Math.max(0, li.quantity - (prevMap.get(k) || 0));
-      const picked = Math.min(rem, Math.max(0, returnQtyMap[k] || 0));
+    refundTarget.items.forEach((li, index) => {
+      const pair = `${li.productId}::${li.variantId}`;
+      const ambiguousLegacyRefund = (lineCount.get(pair) || 0) > 1 && (legacyRefundedByPair.get(pair) || 0) > 0;
+      const legacyQty = lineCount.get(pair) === 1 ? (legacyRefundedByPair.get(pair) || 0) : 0;
+      const rem = ambiguousLegacyRefund ? 0 : Math.max(0, li.quantity - (refundedByLine.get(li.id) || 0) - legacyQty);
+      const picked = Math.min(rem, Math.max(0, returnQtyMap[lineKey(li, index)] || 0));
       if (picked < rem) allRemainingSelected = false;
       totalCount += picked;
       grossReturning += picked * li.unitPriceMmk;
-    }
+    });
 
     const maxRemAmt = Math.max(0, refundTarget.totalMmk - (refundTarget.refundedAmountMmk || 0));
     const amountMmk =
@@ -477,8 +506,9 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
               </div>
               <button
                 type="button"
+                disabled={refundLocked}
                 onClick={() => setRefundTarget(null)}
-                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-40"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -488,7 +518,8 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setRefundAction('refund')}
+                  disabled={refundLocked}
+                  onClick={() => { setRefundAction('refund'); setRefundIdempotencyKey(null); }}
                   className={`rounded-lg border py-2 font-semibold ${
                     refundAction === 'refund'
                       ? 'border-red-600 bg-red-50 text-red-900'
@@ -499,7 +530,8 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setRefundAction('exchange')}
+                  disabled={refundLocked}
+                  onClick={() => { setRefundAction('exchange'); setRefundIdempotencyKey(null); }}
                   className={`rounded-lg border py-2 font-semibold ${
                     refundAction === 'exchange'
                       ? 'border-amber-600 bg-amber-50 text-amber-900'
@@ -513,12 +545,19 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
               <div>
                 <div className="mb-1.5 font-semibold text-slate-900">Select Items &amp; Return Quantities</div>
                 <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
-                  {refundTarget.items.map((li) => {
-                    const key = `${li.productId}::${li.variantId}`;
-                    const prevReturned = (refundTarget.refundedItems || [])
-                      .filter((r) => r.productId === li.productId && r.variantId === li.variantId)
-                      .reduce((s, r) => s + r.quantity, 0);
-                    const maxRem = Math.max(0, li.quantity - prevReturned);
+                  {refundTarget.items.map((li, index) => {
+                    const key = lineKey(li, index);
+                    const sameVariantCount = refundTarget.items.filter((line) =>
+                      line.productId === li.productId && line.variantId === li.variantId
+                    ).length;
+                    const legacyRefunded = (refundTarget.refundedItems || [])
+                      .filter((r) => !r.orderLineId && r.productId === li.productId && r.variantId === li.variantId)
+                      .reduce((sum, r) => sum + r.quantity, 0);
+                    const lineRefunded = (refundTarget.refundedItems || [])
+                      .filter((r) => r.orderLineId === li.id)
+                      .reduce((sum, r) => sum + r.quantity, 0);
+                    const ambiguousLegacy = sameVariantCount > 1 && legacyRefunded > 0;
+                    const maxRem = ambiguousLegacy ? 0 : Math.max(0, li.quantity - lineRefunded - (sameVariantCount === 1 ? legacyRefunded : 0));
                     const picked = returnQtyMap[key] || 0;
                     return (
                       <div key={li.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
@@ -527,15 +566,25 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                           <div className="text-[11px] text-slate-500">
                             {li.variantTitle} · {formatMmk(li.unitPriceMmk)} each (Max {maxRem} of {li.quantity})
                           </div>
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            {li.id ? `Sale line ${li.id.slice(0, 8)}` : `Legacy sale line ${index + 1} (ID unavailable)`}
+                            {li.modifiers?.length ? ` · ${li.modifiers.map((modifier) => `${modifier.groupName}: ${modifier.optionLabel}`).join(', ')}` : ''}
+                          </div>
+                          {ambiguousLegacy && (
+                            <div className="mt-1 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
+                              Previous refund records do not identify the original sale line. This item is locked to prevent an incorrect refund. Ask an Owner to reconcile the legacy refund before continuing.
+                            </div>
+                          )}
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
+                            disabled={refundLocked}
                             onClick={() =>
-                              setReturnQtyMap((prev) => ({
+                              { setRefundIdempotencyKey(null); setReturnQtyMap((prev) => ({
                                 ...prev,
                                 [key]: Math.max(0, (prev[key] || 0) - 1),
-                              }))
+                              })); }
                             }
                             className="h-7 w-7 rounded border border-slate-200 font-mono text-slate-700 hover:bg-slate-100"
                           >
@@ -546,11 +595,12 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                           </span>
                           <button
                             type="button"
+                            disabled={refundLocked}
                             onClick={() =>
-                              setReturnQtyMap((prev) => ({
+                              { setRefundIdempotencyKey(null); setReturnQtyMap((prev) => ({
                                 ...prev,
                                 [key]: Math.min(maxRem, (prev[key] || 0) + 1),
-                              }))
+                              })); }
                             }
                             className="h-7 w-7 rounded border border-slate-200 font-mono text-slate-700 hover:bg-slate-100"
                           >
@@ -568,7 +618,8 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                   <label className="mb-1 block font-medium text-slate-700">Refund Settlement Channel</label>
                   <select
                     value={refundSettlement}
-                    onChange={(e) => setRefundSettlement(e.target.value as RefundSettlementMethod)}
+                    disabled={refundLocked}
+                    onChange={(e) => { setRefundSettlement(e.target.value as RefundSettlementMethod); setRefundIdempotencyKey(null); }}
                     className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-900"
                   >
                     <option value="cash">Cash Drawer Payout</option>
@@ -581,8 +632,9 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                   <label className="mb-1 block font-medium text-slate-700">Return Reason</label>
                   <select
                     value={REASON_PRESETS.includes(refundReason) ? refundReason : 'custom'}
+                    disabled={refundLocked}
                     onChange={(e) => {
-                      if (e.target.value !== 'custom') setRefundReason(e.target.value);
+                      if (e.target.value !== 'custom') { setRefundReason(e.target.value); setRefundIdempotencyKey(null); }
                     }}
                     className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-900"
                   >
@@ -601,7 +653,8 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                 <input
                   type="text"
                   value={refundReason}
-                  onChange={(e) => setRefundReason(e.target.value)}
+                  disabled={refundLocked}
+                  onChange={(e) => { setRefundReason(e.target.value); setRefundIdempotencyKey(null); }}
                   className="w-full rounded-lg border border-slate-200 px-3 py-2 text-slate-900"
                 />
               </div>
@@ -610,7 +663,8 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                 <input
                   type="checkbox"
                   checked={restockItems}
-                  onChange={(e) => setRestockItems(e.target.checked)}
+                  disabled={refundLocked}
+                  onChange={(e) => { setRestockItems(e.target.checked); setRefundIdempotencyKey(null); }}
                   className="h-4 w-4 rounded border-slate-300 text-blue-700"
                 />
                 <span>
@@ -643,6 +697,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
               <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
                 <button
                   type="button"
+                  disabled={refundLocked}
                   onClick={() => setRefundTarget(null)}
                   className="rounded-lg border border-slate-200 px-4 py-2 font-medium text-slate-700 hover:bg-slate-50"
                 >
@@ -653,23 +708,36 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                   disabled={refundBusy || refundPreview.totalCount === 0}
                   onClick={async () => {
                     setRefundBusy(true);
+                    setRefundLocked(true);
                     setRefundErr(null);
                     try {
-                      const items = Object.entries(returnQtyMap)
-                        .filter(([, qty]) => qty > 0)
-                        .map(([k, quantity]) => {
-                          const [productId, variantId] = k.split('::');
-                          return { productId, variantId, quantity };
-                        });
+                      const items = refundTarget.items
+                        .map((line, index) => ({
+                          orderLineId: line.id,
+                          productId: line.productId,
+                          variantId: line.variantId,
+                          quantity: returnQtyMap[lineKey(line, index)] || 0,
+                        }))
+                        .filter((item) => item.quantity > 0);
+                      const idempotencyKey = refundIdempotencyKey || crypto.randomUUID();
+                      setRefundIdempotencyKey(idempotencyKey);
                       await onRefundOrder(refundTarget.id, {
                         action: refundAction,
                         reason: refundReason,
                         settlement: refundSettlement,
                         restockItems,
+                        idempotencyKey,
                         items,
                       });
                       setRefundTarget(null);
+                      setRefundIdempotencyKey(null);
+                      setRefundLocked(false);
                     } catch (err) {
+                      const status = typeof err === 'object' && err !== null && 'status' in err ? Number(err.status) : 0;
+                      if (status >= 400 && status < 500) {
+                        setRefundIdempotencyKey(null);
+                        setRefundLocked(false);
+                      }
                       setRefundErr(err instanceof Error ? err.message : 'Refund failed.');
                     } finally {
                       setRefundBusy(false);
@@ -677,7 +745,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                   }}
                   className="rounded-lg bg-red-600 px-4 py-2 font-semibold text-white hover:bg-red-700 disabled:bg-slate-300"
                 >
-                  {refundBusy ? 'Processing...' : `Confirm ${refundAction === 'exchange' ? 'Exchange' : 'Refund'}`}
+                  {refundBusy ? 'Processing...' : refundLocked ? 'Retry same request' : `Confirm ${refundAction === 'exchange' ? 'Exchange' : 'Refund'}`}
                 </button>
               </div>
             </div>

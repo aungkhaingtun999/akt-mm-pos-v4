@@ -128,12 +128,20 @@ export interface OrderLineItem {
   sku: string;
   quantity: number;
   unitPriceMmk: number;
+  /** Applied approved pricing rule snapshot; absent on legacy orders. */
+  appliedPricingRuleId?: string;
+  appliedPricingRuleVersion?: number;
+  pricingSource?: 'customer_special' | 'promotion' | 'wholesale' | 'retail';
+  /** Sale-time unit cost snapshot; absent on legacy orders. */
+  unitCostMmk?: number;
   totalMmk: number;
   modifiers: SelectedModifier[];
   note?: string;
 }
 
 export interface RefundedItemRecord {
+  /** Original sale line identity; absent on legacy refund records. */
+  orderLineId?: string;
   productId: string;
   variantId: string;
   title: string;
@@ -401,13 +409,38 @@ export interface PlatformConfig {
   broadcastNotice?: string;
 }
 
+/**
+ * Persisted, tenant-scoped pricing rule. Rules are versioned and only approved
+ * records may be consumed by the pricing engine. Timestamps are ISO-8601.
+ */
+export type PricingRuleKind = 'customer_special' | 'promotion' | 'wholesale' | 'minimum';
+
+export interface PricingRule {
+  id: string;
+  tenantId: string;
+  productId: string;
+  variantId: string;
+  kind: PricingRuleKind;
+  version: number;
+  unitPriceMmk?: number;
+  minimumSellingPriceMmk?: number;
+  customerId?: string;
+  minQuantity?: number;
+  status: InventoryApprovalStatus;
+  effectiveFrom?: string;
+  effectiveTo?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type InventoryApprovalAction =
   | 'product_create'
   | 'product_update'
   | 'product_delete'
   | 'bulk_import'
   | 'stock_adjustment'
-  | 'ledger_entry';
+  | 'ledger_entry'
+  | 'pricing_rule_upsert';
 
 export type InventoryApprovalStatus = 'pending' | 'approved' | 'rejected';
 
@@ -441,6 +474,16 @@ export interface BranchLocation {
   createdAt: string;
 }
 
+export interface RefundIdempotencyRecord {
+  tenantId: string;
+  orderId: string;
+  requestId: string;
+  requestFingerprint: string;
+  responseOrder: Order;
+  refundAmountMmk: number;
+  createdAt: string;
+}
+
 export interface PosDatabase {
   tenants: Tenant[];
   locations?: BranchLocation[];
@@ -454,6 +497,10 @@ export interface PosDatabase {
   creditTransactions: CreditTransaction[];
   itemLedger: ItemLedgerEntry[];
   inventoryApprovalRequests: InventoryApprovalRequest[];
+  /** Optional for legacy JSON databases; initialized to [] during load. */
+  pricingRules?: PricingRule[];
+  /** Private server-side replay receipts; never included in user bootstrap payloads. */
+  refundIdempotencyRecords?: RefundIdempotencyRecord[];
   expenses: ExpenseRecord[];
   heldTickets: HeldTicket[];
   adminAuditLogs: AdminAuditLog[];

@@ -10,6 +10,7 @@ import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
 import { resolveCheckoutReplay } from './server/checkout-idempotency.ts';
+import { resolveRefundUnitCostMmk } from './server/refund-cost.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import {
   checkLoginLockout,
@@ -51,7 +52,9 @@ import type {
   Product,
   ProductModifierGroup,
   ProductVariant,
+  PricingRule,
   RefundSettlementMethod,
+  RefundIdempotencyRecord,
   RentalInvoice,
   RestaurantTable,
   StaffMember,
@@ -61,6 +64,9 @@ import type {
   TenantStatus,
 } from './src/types/pos.ts';
 import { PLAN_CATALOG } from './src/types/pos.ts';
+import { validatePricingRuleDraft, validatePricingRuleIdentity, validatePricingRuleVersion } from './server/pricing-rule-guard.ts';
+import { calculatePriceFromRules } from './src/core/pricing-rules.ts';
+import { roundMmk } from './src/core/pricing.ts';
 import {
   createTotpProvisioningUri,
   decryptTotpSecret,
@@ -268,7 +274,7 @@ function ensureDb(): PosDatabase {
     const seed = createInitialDatabase();
 
     // Migrate & strip any legacy plaintext PIN fields
-    let dirty = !Array.isArray(parsed.inventoryApprovalRequests);
+    let dirty = !Array.isArray(parsed.inventoryApprovalRequests) || !Array.isArray(parsed.pricingRules) || !Array.isArray(parsed.refundIdempotencyRecords);
     const staff = (parsed.staff || seed.staff).map((member) => {
       const legacy = member as StaffMember & { pin?: string };
       const permissions = {
@@ -340,6 +346,8 @@ function ensureDb(): PosDatabase {
       creditTransactions,
       itemLedger,
       inventoryApprovalRequests: Array.isArray(parsed.inventoryApprovalRequests) ? parsed.inventoryApprovalRequests : [],
+      pricingRules: Array.isArray(parsed.pricingRules) ? parsed.pricingRules : [],
+      refundIdempotencyRecords: Array.isArray(parsed.refundIdempotencyRecords) ? parsed.refundIdempotencyRecords : [],
       locations: Array.isArray(parsed.locations) ? parsed.locations : [],
       expenses: parsed.expenses || seed.expenses,
       heldTickets: parsed.heldTickets || seed.heldTickets,
@@ -788,6 +796,56 @@ function applyInventoryApproval(
       variant.inventoryQty = applyApprovedStockDelta(variant.inventoryQty, delta);
       if (payload.type === 'purchase_in' && Number.isFinite(Number(payload.unitCostMmk)) && Number(payload.unitCostMmk) >= 0) variant.costMmk = Math.round(Number(payload.unitCostMmk));
       ledger(product, variant, payload.type, delta, String(payload.referenceId || 'MC-APPROVED-LEDGER'), String(payload.note || `Approved ${payload.type}`), Number.isFinite(Number(payload.unitCostMmk)) ? Math.max(0, Math.round(Number(payload.unitCostMmk))) : variant.costMmk);
+      break;
+    }
+    case 'pricing_rule_upsert': {
+      const ruleId = String(payload.ruleId || '').trim();
+      const version = Number(payload.version);
+      const kind = payload.kind;
+      const existingIndex = (db.pricingRules || []).findIndex((rule) => rule.id === ruleId && rule.tenantId === tenant.id);
+      const existing = existingIndex >= 0 ? db.pricingRules![existingIndex] : undefined;
+      const versionError = validatePricingRuleVersion(existing, ruleId, version);
+      if (versionError) throw new Error(versionError);
+      if (existing && (!approval.beforeSnapshot || hasApprovalSnapshotConflict(existing, approval.beforeSnapshot))) throw new Error('Pricing rule changed after the request was submitted. Refresh and submit a new version.');
+      const identityError = validatePricingRuleIdentity(existing, {
+        productId: String(payload.productId), variantId: String(payload.variantId), kind,
+        ...(kind === 'customer_special' ? { customerId: String(payload.customerId || '') } : {}),
+        ...(kind === 'wholesale' ? { minQuantity: Number(payload.minQuantity) } : {}),
+      });
+      if (identityError) throw new Error(identityError);
+      if (!existing && approval.beforeSnapshot) throw new Error('Pricing rule snapshot is invalid.');
+      if (kind === 'customer_special' && !db.customers.some((customer) => customer.id === payload.customerId && customer.tenantId === tenant.id)) throw new Error('Customer special price customer does not belong to this tenant.');
+      const product = productById(payload.productId);
+      const variant = product.variants.find((item) => item.id === payload.variantId);
+      if (!variant) throw new Error('Pricing rule variant does not exist in this product.');
+      const price = Number(payload.unitPriceMmk);
+      const minimum = Number(payload.minimumSellingPriceMmk);
+      const draftError = validatePricingRuleDraft({
+        ruleId, version, kind, productId: String(payload.productId), variantId: String(payload.variantId),
+        ...(payload.unitPriceMmk !== undefined ? { unitPriceMmk: price } : {}),
+        ...(payload.minimumSellingPriceMmk !== undefined ? { minimumSellingPriceMmk: minimum } : {}),
+        ...(payload.minQuantity !== undefined ? { minQuantity: Number(payload.minQuantity) } : {}),
+        ...(payload.customerId !== undefined ? { customerId: String(payload.customerId) } : {}),
+        ...(payload.effectiveFrom !== undefined ? { effectiveFrom: String(payload.effectiveFrom) } : {}),
+        ...(payload.effectiveTo !== undefined ? { effectiveTo: String(payload.effectiveTo) } : {}),
+      });
+      if (draftError) throw new Error(draftError);
+      const from = Date.parse(String(payload.effectiveFrom));
+      const to = payload.effectiveTo ? Date.parse(String(payload.effectiveTo)) : undefined;
+      const now = new Date().toISOString();
+      const next: PricingRule = {
+        id: ruleId, tenantId: tenant.id, productId: product.id, variantId: variant.id,
+        kind, version, status: 'approved',
+        ...(kind === 'minimum' ? { minimumSellingPriceMmk: minimum } : { unitPriceMmk: price }),
+        ...(payload.customerId ? { customerId: String(payload.customerId).trim() } : {}),
+        ...(kind === 'wholesale' ? { minQuantity: Number(payload.minQuantity) } : {}),
+        effectiveFrom: new Date(from).toISOString(),
+        ...(to !== undefined ? { effectiveTo: new Date(to).toISOString() } : {}),
+        createdAt: existing?.createdAt || now, updatedAt: now,
+      };
+      if (!Array.isArray(db.pricingRules)) db.pricingRules = [];
+      if (existingIndex >= 0) db.pricingRules[existingIndex] = next;
+      else db.pricingRules.push(next);
       break;
     }
     case 'bulk_import': {
@@ -2223,7 +2281,7 @@ export async function startServer() {
       return;
     }
     const body = req.body as { action?: InventoryApprovalRequest['action']; tenantId?: string; productId?: string; summary?: string; payload?: Record<string, unknown> };
-    const actions: InventoryApprovalRequest['action'][] = ['product_create', 'product_update', 'product_delete', 'bulk_import', 'stock_adjustment', 'ledger_entry'];
+    const actions: InventoryApprovalRequest['action'][] = ['product_create', 'product_update', 'product_delete', 'bulk_import', 'stock_adjustment', 'ledger_entry', 'pricing_rule_upsert'];
     if (!body.action || !actions.includes(body.action) || !body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) {
       res.status(400).json({ error: 'A supported action and object payload are required.' });
       return;
@@ -2238,7 +2296,7 @@ export async function startServer() {
     if (db.platformConfig?.maintenanceReadOnly) { res.status(403).json({ error: 'Platform is currently in global read-only maintenance mode.' }); return; }
     if (tenant.status === 'suspended') { res.status(403).json({ error: 'Store subscription is suspended.' }); return; }
     if (productId && (!product || product.tenantId !== tenant.id)) { res.status(404).json({ error: 'Product not found in this tenant.' }); return; }
-    if (body.action === 'product_update' || body.action === 'product_delete' || body.action === 'stock_adjustment' || body.action === 'ledger_entry') {
+    if (body.action === 'product_update' || body.action === 'product_delete' || body.action === 'stock_adjustment' || body.action === 'ledger_entry' || body.action === 'pricing_rule_upsert') {
       if (!product) { res.status(400).json({ error: 'This action requires an existing productId.' }); return; }
     }
     const serialized = JSON.stringify(payload);
@@ -2251,6 +2309,62 @@ export async function startServer() {
       beforeSnapshot: product && ['product_update', 'product_delete'].includes(body.action) ? cloneForApproval(product) as unknown as Record<string, unknown> : undefined,
       createdAt: new Date().toISOString(),
     };
+    if (body.action === 'pricing_rule_upsert') {
+      const ruleId = String(payload.ruleId || '').trim();
+      const version = Number(payload.version);
+      if (!ruleId || !Number.isSafeInteger(version) || version < 1) { res.status(400).json({ error: 'A stable ruleId and positive integer version are required.' }); return; }
+      const existingRule = (db.pricingRules || []).find((rule) => rule.id === ruleId && rule.tenantId === tenant.id);
+      const pendingVersionRequest = (db.inventoryApprovalRequests || []).find((item) =>
+        item.tenantId === tenant.id && item.action === 'pricing_rule_upsert' && item.status === 'pending'
+        && String(item.payload?.ruleId || '') === ruleId
+      );
+      if (pendingVersionRequest) { res.status(409).json({ error: 'A pricing rule change is already pending Checker review. Wait for the decision before submitting another version.' }); return; }
+      if (existingRule ? version !== existingRule.version + 1 : version !== 1) { res.status(409).json({ error: 'Pricing rule version is stale or does not start at version 1.' }); return; }
+      const variant = product?.variants.find((item) => item.id === payload.variantId);
+      if (!variant) { res.status(400).json({ error: 'Pricing rule requires a valid variantId belonging to productId.' }); return; }
+      if (!['customer_special', 'promotion', 'wholesale', 'minimum'].includes(String(payload.kind))) { res.status(400).json({ error: 'Unsupported pricing rule kind.' }); return; }
+      if (existingRule && (existingRule.productId !== product!.id || existingRule.variantId !== variant.id || existingRule.kind !== payload.kind)) { res.status(409).json({ error: 'Pricing rule identity fields cannot change across versions.' }); return; }
+      if (payload.kind === 'customer_special' && !db.customers.some((customer) => customer.id === payload.customerId && customer.tenantId === tenant.id)) { res.status(400).json({ error: 'Customer special price requires a customerId belonging to this tenant.' }); return; }
+      const draftError = validatePricingRuleDraft({
+        ruleId, version, kind: payload.kind as PricingRule['kind'],
+        productId: product!.id, variantId: variant.id,
+        ...(payload.unitPriceMmk !== undefined ? { unitPriceMmk: Number(payload.unitPriceMmk) } : {}),
+        ...(payload.minimumSellingPriceMmk !== undefined ? { minimumSellingPriceMmk: Number(payload.minimumSellingPriceMmk) } : {}),
+        ...(payload.minQuantity !== undefined ? { minQuantity: Number(payload.minQuantity) } : {}),
+        ...(payload.customerId !== undefined ? { customerId: String(payload.customerId) } : {}),
+        ...(payload.effectiveFrom !== undefined ? { effectiveFrom: String(payload.effectiveFrom) } : {}),
+        ...(payload.effectiveTo !== undefined ? { effectiveTo: String(payload.effectiveTo) } : {}),
+      });
+      if (draftError) { res.status(400).json({ error: draftError }); return; }
+
+      // Selector-based rules must be unique per tenant/product/variant. A new ruleId
+      // must not bypass the existing customer-special or wholesale-tier identity.
+      if (payload.kind === 'customer_special' || payload.kind === 'wholesale') {
+        const sameSelector = (candidate: Record<string, any>) =>
+          candidate.tenantId === tenant.id &&
+          candidate.productId === product!.id &&
+          candidate.variantId === variant.id &&
+          candidate.kind === payload.kind &&
+          (payload.kind === 'customer_special'
+            ? String(candidate.customerId || '') === String(payload.customerId || '')
+            : Number(candidate.minQuantity) === Number(payload.minQuantity));
+        const approvedConflict = (db.pricingRules || []).some((rule) =>
+          rule.id !== ruleId && sameSelector(rule as unknown as Record<string, any>)
+        );
+        const pendingConflict = (db.inventoryApprovalRequests || []).some((item) =>
+          item.action === 'pricing_rule_upsert' && item.status === 'pending' &&
+          String(item.payload?.ruleId || '') !== ruleId &&
+          sameSelector({ ...item.payload, tenantId: item.tenantId } as Record<string, any>)
+        );
+        if (approvedConflict || pendingConflict) {
+          res.status(409).json({ error: payload.kind === 'customer_special'
+            ? 'A customer-special rule already exists or is pending for this customer and variant. Submit a new version of that rule instead.'
+            : 'A wholesale tier already exists or is pending for this minimum quantity and variant. Submit a new version of that rule instead.' });
+          return;
+        }
+      }
+      request.beforeSnapshot = existingRule ? cloneForApproval(existingRule) as unknown as Record<string, unknown> : undefined;
+    }
     if (body.action === 'bulk_import') {
       const rows = (payload.rows as Array<Record<string, unknown>> | undefined) || [];
       if (!rows.length || rows.length > 2000) { res.status(400).json({ error: 'CSV import must contain 1 to 2,000 rows.' }); return; }
@@ -3076,9 +3190,24 @@ export async function startServer() {
       return;
     }
 
+    const requestedDiscountMmk = body.discountMmk === undefined ? 0 : body.discountMmk;
+    if (typeof requestedDiscountMmk !== 'number' || !Number.isFinite(requestedDiscountMmk) || requestedDiscountMmk < 0) {
+      res.status(400).json({ error: 'Order discount must be a finite non-negative amount.' });
+      return;
+    }
+
     const lineItems = [];
     let subtotalMmk = 0;
     let exemptSubtotalMmk = 0;
+    let maximumDiscountMinorUnits = 0;
+    const pricingAsOf = new Date().toISOString();
+    const pricingCustomerId = body.customerId && db.customers.some(
+      (customer) => customer.id === body.customerId && customer.tenantId === tenant.id
+    ) ? body.customerId : undefined;
+    if (body.customerId !== undefined && (!pricingCustomerId || typeof body.customerId !== 'string' || !body.customerId.trim())) {
+      res.status(400).json({ error: 'Selected customer is no longer available in this store. Refresh the customer list and try again.' });
+      return;
+    }
 
     for (const reqItem of body.items) {
       const product = db.products.find((p) => p.id === reqItem.productId && p.tenantId === tenant.id);
@@ -3087,14 +3216,76 @@ export async function startServer() {
         res.status(400).json({ error: 'One or more cart items are no longer available.' });
         return;
       }
-      const qty = Math.max(1, Math.round(reqItem.quantity));
+      if (!Number.isSafeInteger(reqItem.quantity) || reqItem.quantity <= 0) {
+        res.status(400).json({ error: 'Item quantity must be a positive whole number.' });
+        return;
+      }
+      const qty = reqItem.quantity;
       if (variant.inventoryQty < qty) {
         res.status(400).json({ error: `Insufficient stock for ${product.title} (${variant.title}).` });
         return;
       }
 
-      const modExtra = (reqItem.modifiers || []).reduce((acc, m) => acc + (m.extraMmk || 0), 0);
-      const unitPriceMmk = variant.priceMmk + modExtra;
+      const modifiers = reqItem.modifiers ?? [];
+      if (!Array.isArray(modifiers) || modifiers.some((modifier) =>
+        !modifier || typeof modifier !== 'object' ||
+        typeof modifier.groupName !== 'string' || typeof modifier.optionLabel !== 'string' ||
+        typeof modifier.extraMmk !== 'number' || !Number.isFinite(modifier.extraMmk)
+      )) {
+        res.status(400).json({ error: 'Modifier price adjustments must be finite, and modifier selections must contain valid group and option fields.' });
+        return;
+      }
+      const configuredGroups = product.modifiers || [];
+      if (modifiers.length && !configuredGroups.length) {
+        res.status(400).json({ error: 'This product does not have configurable modifiers.' });
+        return;
+      }
+      const seenModifierOptions = new Set<string>();
+      for (const modifier of modifiers) {
+        const group = configuredGroups.find((candidate) => candidate.name === modifier.groupName);
+        const option = group?.options.find((candidate) => candidate.label === modifier.optionLabel);
+        const selector = group && option ? `${group.id}:${option.id}` : '';
+        if (!group || !option || !selector ||
+            seenModifierOptions.has(selector) ||
+            roundMmk(modifier.extraMmk) !== roundMmk(option.extraMmk)) {
+          res.status(400).json({ error: 'One or more modifier selections are invalid or their prices have changed. Refresh the product and try again.' });
+          return;
+        }
+        seenModifierOptions.add(selector);
+      }
+      const missingRequiredGroup = configuredGroups.find((group) =>
+        group.required && !modifiers.some((modifier) => modifier.groupName === group.name)
+      );
+      if (missingRequiredGroup) {
+        res.status(400).json({ error: `Choose an option for the required modifier group: ${missingRequiredGroup.name}.` });
+        return;
+      }
+      const modExtra = modifiers.reduce((acc, modifier) => acc + roundMmk(modifier.extraMmk), 0);
+      let pricing;
+      try {
+        pricing = calculatePriceFromRules({
+          rules: db.pricingRules || [],
+          tenantId: tenant.id,
+          productId: product.id,
+          variantId: variant.id,
+          customerId: pricingCustomerId,
+          retailPriceMmk: variant.priceMmk,
+          quantity: qty,
+          asOf: pricingAsOf,
+        });
+      } catch (error) {
+        res.status(400).json({
+          error: error instanceof Error ? error.message : 'Unable to calculate an eligible selling price.',
+        });
+        return;
+      }
+      const unitPriceMmk = roundMmk(pricing.unitPriceMmk + modExtra);
+      const minimumUnitPriceMmk = pricing.minimumSellingPriceMmk ?? 0;
+      if (unitPriceMmk < minimumUnitPriceMmk) {
+        res.status(400).json({ error: 'Selected price including modifiers is below the minimum selling price.' });
+        return;
+      }
+      maximumDiscountMinorUnits += Math.max(0, Math.round((unitPriceMmk - minimumUnitPriceMmk) * 100)) * qty;
       const lineTotal = unitPriceMmk * qty;
       subtotalMmk += lineTotal;
       if (product.taxExempt) exemptSubtotalMmk += lineTotal;
@@ -3108,13 +3299,23 @@ export async function startServer() {
         sku: variant.sku,
         quantity: qty,
         unitPriceMmk,
+        ...(pricing.appliedRuleId ? {
+          appliedPricingRuleId: pricing.appliedRuleId,
+          appliedPricingRuleVersion: pricing.appliedRuleVersion,
+          pricingSource: pricing.source,
+        } : { pricingSource: 'retail' as const }),
+        unitCostMmk: variant.costMmk,
         totalMmk: lineTotal,
         modifiers: reqItem.modifiers || [],
         note: reqItem.note?.trim() || undefined,
       });
     }
 
-    const discountMmk = Math.min(subtotalMmk, Math.max(0, Math.round(body.discountMmk || 0)));
+    const discountMmk = Math.min(subtotalMmk, roundMmk(requestedDiscountMmk));
+    if (Math.round(discountMmk * 100) > maximumDiscountMinorUnits) {
+      res.status(400).json({ error: 'Order discount would reduce the total below the combined minimum selling price floors.' });
+      return;
+    }
     const netTotalAfterDiscount = Math.max(0, subtotalMmk - discountMmk);
     const taxablePortion = Math.max(0, netTotalAfterDiscount - exemptSubtotalMmk);
     const taxMmk = Math.round((taxablePortion * tenant.taxRatePercent) / 100);
@@ -3135,7 +3336,7 @@ export async function startServer() {
       existingCreditCust = db.customers.find(
         (c) =>
           c.tenantId === tenant.id &&
-          ((linkedCustomerId && c.id === linkedCustomerId) || (cleanPhone && c.phone === cleanPhone))
+          (linkedCustomerId ? c.id === linkedCustomerId : Boolean(cleanPhone && c.phone === cleanPhone))
       );
       if (!existingCreditCust && (!cleanName || !cleanPhone)) {
         res.status(400).json({
@@ -3198,7 +3399,7 @@ export async function startServer() {
       let cust = db.customers.find(
         (c) =>
           c.tenantId === tenant.id &&
-          ((linkedCustomerId && c.id === linkedCustomerId) || (cleanPhone && c.phone === cleanPhone))
+          (linkedCustomerId ? c.id === linkedCustomerId : Boolean(cleanPhone && c.phone === cleanPhone))
       );
       const ptsEarned = Math.floor(totalMmk / 1000);
       if (cust) {
@@ -3353,18 +3554,20 @@ export async function startServer() {
       res.status(403).json({ error: 'Platform is in global maintenance read-only mode.' });
       return;
     }
-    if (order.status === 'refunded' || order.status === 'exchanged') {
-      res.status(400).json({ error: `Order ${order.displayId} is already ${order.status}.` });
-      return;
-    }
-
     const body = req.body as {
       action?: 'refund' | 'exchange';
       reason?: string;
       settlement?: RefundSettlementMethod;
       restockItems?: boolean;
-      items?: Array<{ productId: string; variantId: string; quantity: number }>;
+      idempotencyKey?: string;
+      items?: Array<{ orderLineId?: string; productId: string; variantId: string; quantity: number }>;
     };
+
+    const idempotencyKey = body.idempotencyKey?.trim() || '';
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+      res.status(400).json({ error: 'A valid refund idempotency key is required.' });
+      return;
+    }
 
     const action = body.action === 'exchange' ? 'exchange' : 'refund';
     const reason =
@@ -3377,25 +3580,95 @@ export async function startServer() {
         ? 'credit_offset'
         : 'cash';
 
-    const prevRefundQtyMap = new Map<string, number>();
-    for (const r of order.refundedItems || []) {
-      const key = `${r.productId}::${r.variantId}`;
-      prevRefundQtyMap.set(key, (prevRefundQtyMap.get(key) || 0) + r.quantity);
+    const hasExplicitItems = Object.prototype.hasOwnProperty.call(body, 'items');
+    if (hasExplicitItems && (!Array.isArray(body.items) || body.items.length === 0)) {
+      res.status(400).json({ error: 'Select at least one valid sale line to refund.' });
+      return;
+    }
+    if (hasExplicitItems && body.items!.some((item) =>
+      !item || typeof item !== 'object' ||
+      typeof item.productId !== 'string' || !item.productId.trim() ||
+      typeof item.variantId !== 'string' || !item.variantId.trim() ||
+      !Number.isSafeInteger(item.quantity) || item.quantity <= 0 ||
+      (item.orderLineId !== undefined && (typeof item.orderLineId !== 'string' || !item.orderLineId.trim()))
+    )) {
+      res.status(400).json({ error: 'Each refund item must include valid product, variant, positive whole quantity, and an optional sale line ID.' });
+      return;
+    }
+    const normalizedItems = (hasExplicitItems ? body.items! : [])
+      .map((item) => ({
+        orderLineId: String(item.orderLineId || ''),
+        productId: item.productId,
+        variantId: item.variantId,
+        quantity: item.quantity,
+      }))
+      .sort((a, b) => a.orderLineId.localeCompare(b.orderLineId) ||
+        a.productId.localeCompare(b.productId) || a.variantId.localeCompare(b.variantId));
+    if (new Set(normalizedItems.map((item) => item.orderLineId || `${item.productId}::${item.variantId}`)).size !== normalizedItems.length) {
+      res.status(400).json({ error: 'A sale line can only appear once in a refund request.' });
+      return;
+    }
+    const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+      actorId: auth.id, action, reason, settlement, restockItems, items: normalizedItems,
+    })).digest('hex');
+    if (!Array.isArray(db.refundIdempotencyRecords)) db.refundIdempotencyRecords = [];
+    const previousReceipt = db.refundIdempotencyRecords.find((receipt) =>
+      receipt.tenantId === order.tenantId &&
+      receipt.orderId === order.id &&
+      receipt.requestId === idempotencyKey
+    );
+    if (previousReceipt) {
+      if (previousReceipt.requestFingerprint !== requestFingerprint) {
+        res.status(409).json({ error: 'This refund idempotency key was already used with a different request. Start a new refund request.' });
+        return;
+      }
+      res.json({
+        order: structuredClone(previousReceipt.responseOrder),
+        refundAmountMmk: previousReceipt.refundAmountMmk,
+        replayed: true,
+      });
+      return;
     }
 
-    const requestedItems =
-      Array.isArray(body.items) && body.items.length > 0
-        ? body.items
-        : order.items.map((li) => ({
-            productId: li.productId,
-            variantId: li.variantId,
-            quantity: Math.max(
-              0,
-              li.quantity - (prevRefundQtyMap.get(`${li.productId}::${li.variantId}`) || 0)
-            ),
-          }));
+    if (order.status === 'refunded' || order.status === 'exchanged') {
+      res.status(400).json({ error: `Order ${order.displayId} is already ${order.status}.` });
+      return;
+    }
+
+    const lineCountByPair = new Map<string, number>();
+    for (const line of order.items) {
+      const pair = `${line.productId}::${line.variantId}`;
+      lineCountByPair.set(pair, (lineCountByPair.get(pair) || 0) + 1);
+    }
+    const refundedByLine = new Map<string, number>();
+    const legacyRefundedByPair = new Map<string, number>();
+    for (const refunded of order.refundedItems || []) {
+      const pair = `${refunded.productId}::${refunded.variantId}`;
+      if (refunded.orderLineId) {
+        refundedByLine.set(refunded.orderLineId, (refundedByLine.get(refunded.orderLineId) || 0) + refunded.quantity);
+      } else {
+        legacyRefundedByPair.set(pair, (legacyRefundedByPair.get(pair) || 0) + refunded.quantity);
+      }
+    }
+    for (const [pair, qty] of legacyRefundedByPair) {
+      if (qty > 0 && (lineCountByPair.get(pair) || 0) > 1) {
+        res.status(409).json({ error: 'This order has legacy refunds without sale-line identity for repeated variants. Manual reconciliation is required before another refund.' });
+        return;
+      }
+    }
+
+    const requestedItems = hasExplicitItems
+      ? normalizedItems
+      : order.items.map((line) => ({
+          orderLineId: line.id,
+          productId: line.productId,
+          variantId: line.variantId,
+          quantity: Math.max(0, line.quantity - (refundedByLine.get(line.id) || 0) -
+            (legacyRefundedByPair.get(`${line.productId}::${line.variantId}`) || 0)),
+        }));
 
     const processedItems: Array<{
+      orderLineId: string;
       productId: string;
       variantId: string;
       title: string;
@@ -3406,30 +3679,39 @@ export async function startServer() {
     }> = [];
 
     let returningGrossSubtotal = 0;
-
     for (const reqRet of requestedItems) {
-      const origLine = order.items.find(
-        (li) => li.productId === reqRet.productId && li.variantId === reqRet.variantId
+      const matchingLines = order.items.filter((line) =>
+        line.productId === reqRet.productId && line.variantId === reqRet.variantId
       );
-      if (!origLine) continue;
-      const key = `${origLine.productId}::${origLine.variantId}`;
-      const alreadyRefunded = prevRefundQtyMap.get(key) || 0;
+      const origLine = reqRet.orderLineId
+        ? order.items.find((line) => line.id === reqRet.orderLineId)
+        : matchingLines.length === 1 ? matchingLines[0] : undefined;
+      if (!origLine || origLine.productId !== reqRet.productId || origLine.variantId !== reqRet.variantId) {
+        res.status(400).json({
+          error: matchingLines.length > 1 && !reqRet.orderLineId
+            ? 'Refund must identify the exact sale line when the same variant appears more than once.'
+            : 'The requested sale line does not belong to this order or does not match the selected product and variant.',
+        });
+        return;
+      }
+      const pair = `${origLine.productId}::${origLine.variantId}`;
+      const legacyQty = lineCountByPair.get(pair) === 1 ? (legacyRefundedByPair.get(pair) || 0) : 0;
+      const alreadyRefunded = (refundedByLine.get(origLine.id) || 0) + legacyQty;
       const remainingQty = Math.max(0, origLine.quantity - alreadyRefunded);
-      const returnQty = Math.min(remainingQty, Math.max(0, Math.round(reqRet.quantity || 0)));
+      if (reqRet.quantity > remainingQty) {
+        res.status(409).json({ error: `Requested refund quantity exceeds the remaining quantity for sale line ${origLine.id}.` });
+        return;
+      }
+      const returnQty = reqRet.quantity;
       if (returnQty <= 0) continue;
 
       const grossLineAmt = origLine.unitPriceMmk * returnQty;
       returningGrossSubtotal += grossLineAmt;
-      prevRefundQtyMap.set(key, alreadyRefunded + returnQty);
-
+      refundedByLine.set(origLine.id, (refundedByLine.get(origLine.id) || 0) + returnQty);
       processedItems.push({
-        productId: origLine.productId,
-        variantId: origLine.variantId,
-        title: origLine.title,
-        variantTitle: origLine.variantTitle,
-        quantity: returnQty,
-        amountMmk: grossLineAmt,
-        restocked: restockItems,
+        orderLineId: origLine.id, productId: origLine.productId, variantId: origLine.variantId,
+        title: origLine.title, variantTitle: origLine.variantTitle,
+        quantity: returnQty, amountMmk: grossLineAmt, restocked: restockItems,
       });
     }
 
@@ -3438,9 +3720,10 @@ export async function startServer() {
       return;
     }
 
-    const allItemsReturnedNow = order.items.every((li) => {
-      const key = `${li.productId}::${li.variantId}`;
-      return (prevRefundQtyMap.get(key) || 0) >= li.quantity;
+    const allItemsReturnedNow = order.items.every((line) => {
+      const pair = `${line.productId}::${line.variantId}`;
+      const legacyQty = lineCountByPair.get(pair) === 1 ? (legacyRefundedByPair.get(pair) || 0) : 0;
+      return (refundedByLine.get(line.id) || 0) + legacyQty >= line.quantity;
     });
 
     const alreadyRefundedAmount = order.refundedAmountMmk || 0;
@@ -3468,7 +3751,10 @@ export async function startServer() {
             type: 'return_restock',
             qtyDelta: item.quantity,
             balanceAfter: variant.inventoryQty,
-            unitCostMmk: variant.costMmk,
+            unitCostMmk: resolveRefundUnitCostMmk(
+              order.items.find((line) => line.id === item.orderLineId)?.unitCostMmk,
+              variant.costMmk,
+            ),
             unitPriceMmk: variant.priceMmk,
             referenceId: order.displayId,
             note: `${action === 'exchange' ? 'Exchange' : 'Refund'} restock: ${reason}`,
@@ -3485,7 +3771,10 @@ export async function startServer() {
             type: 'damage_out',
             qtyDelta: 0,
             balanceAfter: variant.inventoryQty,
-            unitCostMmk: variant.costMmk,
+            unitCostMmk: resolveRefundUnitCostMmk(
+              order.items.find((line) => line.id === item.orderLineId)?.unitCostMmk,
+              variant.costMmk,
+            ),
             unitPriceMmk: variant.priceMmk,
             referenceId: order.displayId,
             note: `Returned damaged / non-restocked (${item.quantity} qty): ${reason}`,
@@ -3544,8 +3833,19 @@ export async function startServer() {
       detail: `${order.displayId} ${action}: ${refundAmountMmk.toLocaleString()} Ks via ${settlement} (${reason})`,
     });
 
+    const receipt: RefundIdempotencyRecord = {
+      tenantId: order.tenantId,
+      orderId: order.id,
+      requestId: idempotencyKey,
+      requestFingerprint,
+      responseOrder: structuredClone(order),
+      refundAmountMmk,
+      createdAt: new Date().toISOString(),
+    };
+    db.refundIdempotencyRecords.push(receipt);
+
     saveDb(db);
-    res.json({ order, refundAmountMmk });
+    res.json({ order, refundAmountMmk, replayed: false });
   });
 
   app.patch('/api/orders/:id/status', (req: AuthenticatedRequest, res) => {

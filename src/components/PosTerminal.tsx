@@ -28,9 +28,12 @@ import type {
   SelectedModifier,
   ShiftSession,
   Tenant,
+  PricingRule,
 } from '../types/pos';
 import type { CopyDict } from '../lib/i18n';
 import { formatMmk, formatTimeShort } from '../lib/format';
+import { calculatePriceFromRules } from '../core/pricing-rules';
+import { roundMmk } from '../core/pricing';
 import BarcodeCameraScanner from './BarcodeCameraScanner';
 
 interface PosTerminalProps {
@@ -38,6 +41,7 @@ interface PosTerminalProps {
   products: Product[];
   tables: RestaurantTable[];
   customers: Customer[];
+  pricingRules: PricingRule[];
   heldTickets: HeldTicket[];
   activeShift: ShiftSession | undefined;
   copy: CopyDict;
@@ -88,6 +92,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   products,
   tables,
   customers,
+  pricingRules,
   heldTickets,
   activeShift,
   copy,
@@ -165,8 +170,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
     const modKey = modifiers.map((m) => `${m.groupName}:${m.optionLabel}`).sort().join('|');
     const cartKey = `${variant.id}__${modKey}`;
-    const modExtra = modifiers.reduce((sum, m) => sum + m.extraMmk, 0);
-    const unitPriceMmk = variant.priceMmk + modExtra;
+    const modExtra = modifiers.reduce((sum, modifier) => sum + roundMmk(modifier.extraMmk), 0);
+    const unitPriceMmk = roundMmk(variant.priceMmk + modExtra);
 
     setCart((prev) => {
       const existing = prev.find((item) => item.cartKey === cartKey);
@@ -291,19 +296,53 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     );
   };
 
-  const subtotalMmk = useMemo(
-    () => cart.reduce((sum, item) => sum + item.unitPriceMmk * item.quantity, 0),
-    [cart]
-  );
-  const exemptSubtotalMmk = useMemo(
+  const selectedCustomer = useMemo(
     () =>
-      cart.reduce((sum, item) => {
-        const prod = products.find((p) => p.id === item.productId);
-        return prod?.taxExempt ? sum + item.unitPriceMmk * item.quantity : sum;
-      }, 0),
-    [cart, products]
+      customers.find((c) =>
+        selectedCustomerId
+          ? c.id === selectedCustomerId
+          : Boolean(customerPhone.trim() && c.phone === customerPhone.trim())
+      ),
+    [customers, selectedCustomerId, customerPhone]
   );
-  const discountMmk = Math.min(subtotalMmk, Math.max(0, Number(discountInput) || 0));
+
+  const pricedCart = useMemo(() => cart.map((item) => {
+    const product = products.find((p) => p.id === item.productId);
+    const variant = product?.variants.find((v) => v.id === item.variantId);
+    if (!product || !variant) return { ...item, previewError: 'Product is no longer available.' };
+    try {
+      const pricing = calculatePriceFromRules({
+        rules: pricingRules, tenantId: tenant.id, productId: product.id, variantId: variant.id,
+        customerId: selectedCustomer?.id, retailPriceMmk: variant.priceMmk, quantity: item.quantity,
+        asOf: new Date().toISOString(),
+      });
+      const modifierExtra = item.modifiers.reduce((sum, modifier) => sum + roundMmk(modifier.extraMmk), 0);
+      const unitPriceMmk = roundMmk(pricing.unitPriceMmk + modifierExtra);
+      if (unitPriceMmk < (pricing.minimumSellingPriceMmk ?? 0)) {
+        throw new Error('Selected price including modifiers is below the minimum selling price.');
+      }
+      return {
+        ...item, unitPriceMmk, minimumSellingPriceMmk: pricing.minimumSellingPriceMmk,
+        pricingSource: pricing.source, previewError: undefined as string | undefined,
+      };
+    } catch (error) {
+      return { ...item, previewError: error instanceof Error ? error.message : 'Unable to calculate price.' };
+    }
+  }), [cart, products, pricingRules, tenant.id, selectedCustomer?.id]);
+  const subtotalMmk = useMemo(() => pricedCart.reduce((sum, item) => sum + item.unitPriceMmk * item.quantity, 0), [pricedCart]);
+  const exemptSubtotalMmk = useMemo(() => pricedCart.reduce((sum, item) => {
+    const prod = products.find((p) => p.id === item.productId);
+    return prod?.taxExempt ? sum + item.unitPriceMmk * item.quantity : sum;
+  }, 0), [pricedCart, products]);
+  const discountMmk = Math.min(subtotalMmk, roundMmk(Math.max(0, Number(discountInput) || 0)));
+  const maximumDiscountMinorUnits = useMemo(() => pricedCart.reduce((sum, item) => {
+    const minimumPrice = 'minimumSellingPriceMmk' in item ? item.minimumSellingPriceMmk ?? 0 : 0;
+    return sum + Math.max(0, Math.round((item.unitPriceMmk - minimumPrice) * 100)) * item.quantity;
+  }, 0), [pricedCart]);
+  const discountFloorError = Math.round(discountMmk * 100) > maximumDiscountMinorUnits
+    ? 'Order discount would reduce the total below the combined minimum selling price floors.'
+    : undefined;
+  const pricingError = pricedCart.find((item) => item.previewError)?.previewError || discountFloorError;
   const netAfterDiscount = Math.max(0, subtotalMmk - discountMmk);
   const taxable = Math.max(0, netAfterDiscount - exemptSubtotalMmk);
   const taxMmk = Math.round((taxable * tenant.taxRatePercent) / 100);
@@ -312,15 +351,6 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   const cashTenderedMmk = Number(cashTenderedInput) > 0 ? Number(cashTenderedInput) : totalMmk;
   const changeDueMmk = Math.max(0, cashTenderedMmk - totalMmk);
 
-  const selectedCustomer = useMemo(
-    () =>
-      customers.find(
-        (c) =>
-          (selectedCustomerId && c.id === selectedCustomerId) ||
-          (customerPhone.trim() && c.phone === customerPhone.trim())
-      ),
-    [customers, selectedCustomerId, customerPhone]
-  );
 
   const upfrontPaidMmk =
     paymentMethod === 'credit'
@@ -339,6 +369,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
   const handleCheckout = async () => {
     if (cart.length === 0 || isSuspended) return;
+    if (pricingError) { setFeedback({ type: 'error', message: pricingError }); return; }
     if (paymentMethod === 'credit' && !creditCustomerValid) {
       setFeedback({
         type: 'error',
@@ -359,7 +390,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       const order = await onCompleteOrder({
         checkoutRequestId,
         tenantId: tenant.id,
-        customerId: selectedCustomerId || undefined,
+        customerId: selectedCustomer?.id || undefined,
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim() || undefined,
         customerAddress: customerAddress.trim() || selectedCustomer?.address || undefined,
@@ -847,7 +878,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
               </div>
             ) : (
               <div className="max-h-[260px] divide-y divide-slate-100 overflow-y-auto pr-1">
-                {cart.map((item) => (
+                {pricedCart.map((item) => (
                   <div key={item.cartKey} className="py-2.5 space-y-1.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
@@ -937,6 +968,9 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                   className="w-24 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-right font-mono text-xs tabular-nums text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                 />
               </div>
+              {pricingError && (
+                <p role="alert" className="rounded-md bg-red-50 px-2 py-1.5 text-[11px] text-red-700">{pricingError}</p>
+              )}
               <div className="flex justify-between text-slate-600">
                 <span>
                   {copy.tax} ({tenant.taxRatePercent}%)
@@ -1102,7 +1136,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
               <button
                 type="button"
-                disabled={cart.length === 0 || isSuspended || submitting || !creditCustomerValid || creditLimitExceeded}
+                disabled={cart.length === 0 || isSuspended || submitting || Boolean(pricingError) || !creditCustomerValid || creditLimitExceeded}
                 onClick={handleCheckout}
                 className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300 whitespace-nowrap"
               >
