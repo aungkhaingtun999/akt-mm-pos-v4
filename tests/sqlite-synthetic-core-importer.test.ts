@@ -1368,3 +1368,70 @@ test('synthetic SQLite reconstructs canonical Maker-Checker approval and pricing
     db.close();
   }
 });
+
+test('synthetic SQLite reconstructs canonical expense and held-ticket projections', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    source.heldTickets.push({
+      id: 'held-with-cart', tenantId: 't-A', label: 'Takeaway order',
+      customerName: 'Customer A', customerPhone: '0912345678',
+      serviceType: 'takeaway', discountMmk: 25.75,
+      items: [{
+        cartKey: 'cart-A', productId: 'p-A', variantId: 'v-A',
+        title: 'Tea', variantTitle: 'Bottle', sku: 'TEA-1',
+        unitPriceMmk: 3200, quantity: 1.5,
+        modifiers: [{ groupName: 'Sugar', optionLabel: 'Less', extraMmk: 100 }],
+        note: 'No ice',
+      }],
+      createdAt: '2026-12-15T10:00:00.000Z',
+    });
+    source.expenses.push({
+      id: 'expense-rounded', tenantId: 't-A', category: 'other',
+      title: 'Small adjustment', amountMmk: 0.005,
+      paidFromCashDrawer: true, recordedBy: 'Manager',
+      createdAt: '2026-12-15T10:10:00.000Z',
+    });
+    importSyntheticCoreFixture(db, source);
+
+    const expenses = db.prepare(`SELECT id,tenant_id,category,title,amount_minor,
+      paid_from_cash_drawer,recorded_by,created_at FROM expenses ORDER BY id`)
+      .all().map((raw) => {
+        const r = { ...(raw as Record<string, unknown>) };
+        return {
+          id: r.id, tenantId: r.tenant_id, category: r.category, title: r.title,
+          amountMmk: Number(r.amount_minor) / 100,
+          paidFromCashDrawer: Boolean(r.paid_from_cash_drawer),
+          recordedBy: r.recorded_by, createdAt: r.created_at,
+        };
+      });
+    const expectedExpenses = source.expenses.map((e) => ({
+      id: e.id, tenantId: e.tenantId, category: e.category, title: e.title,
+      amountMmk: Math.round(Number(String(e.amountMmk)) * 100) / 100,
+      paidFromCashDrawer: e.paidFromCashDrawer, recordedBy: e.recordedBy,
+      createdAt: e.createdAt,
+    })).sort((a, b) => a.id.localeCompare(b.id));
+    assert.deepEqual(expenses, expectedExpenses);
+
+    const heldTickets = db.prepare(`SELECT id,tenant_id,label,customer_name,customer_phone,
+      table_id,service_type,discount_minor,items_json,created_at
+      FROM held_tickets ORDER BY id`).all().map((raw) => {
+        const r = { ...(raw as Record<string, unknown>) };
+        return {
+          id: r.id, tenantId: r.tenant_id, label: r.label, customerName: r.customer_name,
+          customerPhone: r.customer_phone ?? undefined, tableId: r.table_id ?? undefined,
+          serviceType: r.service_type ?? undefined, discountMmk: Number(r.discount_minor) / 100,
+          items: JSON.parse(r.items_json as string), createdAt: r.created_at,
+        };
+      });
+    const expectedHeld = source.heldTickets.map((h) => ({
+      id: h.id, tenantId: h.tenantId, label: h.label, customerName: h.customerName,
+      customerPhone: h.customerPhone, tableId: h.tableId, serviceType: h.serviceType,
+      discountMmk: Math.round(Number(String(h.discountMmk)) * 100) / 100,
+      items: h.items, createdAt: h.createdAt,
+    })).sort((a, b) => a.id.localeCompare(b.id));
+    assert.deepEqual(heldTickets, expectedHeld);
+  } finally {
+    db.close();
+  }
+});
