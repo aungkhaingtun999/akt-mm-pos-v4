@@ -227,7 +227,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   const handleBarcodeSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     // Keep this as text: leading zeroes are significant in retail barcodes.
-    const rawCode = barcodeInput.replace(/[\\u0000-\\u001F\\u007F]/g, '').trim();
+    const rawCode = barcodeInput.replace(/[\x00-\x1F\x7F]/g, '').trim();
     const code = rawCode.toLocaleLowerCase();
     if (!code) return;
 
