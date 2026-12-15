@@ -423,6 +423,18 @@ test('checkout enforces the minimum price floor after order-level discounts', as
   assert.equal(afterRejected.products.find((item: any) => item.id === productId).variants
     .find((item: any) => item.id === variantId).inventoryQty, stock);
 
+  const negativeModifier = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'a0a9e7c2-3b4d-4e2b-9c1f-000000000003',
+    tenantId, customerName: 'Walk-in Customer', paymentMethod: 'cash', discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [{ groupName: 'Test', optionLabel: 'Negative adjustment', extraMmk: -301 }] }],
+  });
+  assert.equal(negativeModifier.status, 400);
+  assert.match(negativeModifier.body.error, /including modifiers.*minimum selling price/);
+  const afterNegativeModifier = await readDb();
+  assert.equal(afterNegativeModifier.orders.length, orderCount);
+  assert.equal(afterNegativeModifier.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty, stock);
+
   const accepted = await api('/api/orders', makerToken, 'POST', {
     checkoutRequestId: 'a0a9e7c2-3b4d-4e2b-9c1f-000000000002',
     tenantId, customerName: 'Walk-in Customer', paymentMethod: 'cash', discountMmk: 300,
