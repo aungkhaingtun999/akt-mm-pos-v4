@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { Customer, ItemLedgerEntry, PricingRule, Product, ProductVariant, Tenant } from '../types/pos';
 import { PricingRulesPanel } from './PricingRulesPanel';
+import { BulkPricingPanel } from './BulkPricingPanel';
 import { PLAN_CATALOG } from '../types/pos';
 import type { CopyDict } from '../lib/i18n';
 import { daysUntil, formatMmk, formatShortDate, formatTimeShort } from '../lib/format';
@@ -41,6 +42,7 @@ interface CatalogInventoryViewProps {
   customers: Customer[];
   pricingRules: PricingRule[];
   onSubmitPricingRule: (payload: Record<string, unknown>, summary: string, productId: string) => Promise<void>;
+  onSubmitBulkPricing: (payload: Record<string, unknown>, summary: string) => Promise<void>;
   copy: CopyDict;
   canViewCost: boolean;
   canManageCatalog: boolean;
@@ -123,6 +125,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
   customers,
   pricingRules,
   onSubmitPricingRule,
+  onSubmitBulkPricing,
   copy,
   canViewCost,
   canManageCatalog,
@@ -630,6 +633,13 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
 
   return (
     <div className="space-y-5">
+      <BulkPricingPanel
+        tenantId={tenant.id}
+        products={products}
+        canSubmit={canManageCatalog}
+        canViewCost={canViewCost}
+        onSubmit={onSubmitBulkPricing}
+      />
       <PricingRulesPanel
         tenantId={tenant.id}
         products={products}
