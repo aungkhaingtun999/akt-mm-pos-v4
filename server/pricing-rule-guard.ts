@@ -20,8 +20,14 @@ export function validatePricingRuleVersion(existing: PricingRule | undefined, ru
   return null;
 }
 
-export function validatePricingRuleIdentity(existing: PricingRule | undefined, draft: Pick<PricingRuleDraft, 'productId' | 'variantId' | 'kind'>): string | null {
-  if (existing && (existing.productId !== draft.productId || existing.variantId !== draft.variantId || existing.kind !== draft.kind)) {
+export function validatePricingRuleIdentity(existing: PricingRule | undefined, draft: Pick<PricingRuleDraft, 'productId' | 'variantId' | 'kind' | 'customerId' | 'minQuantity'>): string | null {
+  if (existing && (
+    existing.productId !== draft.productId ||
+    existing.variantId !== draft.variantId ||
+    existing.kind !== draft.kind ||
+    (existing.kind === 'customer_special' && existing.customerId !== draft.customerId) ||
+    (existing.kind === 'wholesale' && existing.minQuantity !== draft.minQuantity)
+  )) {
     return 'Pricing rule identity fields cannot change across versions.';
   }
   return null;
