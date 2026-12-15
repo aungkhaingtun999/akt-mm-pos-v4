@@ -4,13 +4,13 @@ Status: isolated implementation proposal. This module is not wired into applicat
 
 ## What it does
 
-`migrateLegacyStockToSqlite()` accepts an already-loaded legacy `PosDatabase`, an already-open local SQLite `DatabaseSync`, the SHA-256 of the independently verified source backup/file, and a completion timestamp.
+`migrateLegacyStockToSqlite()` accepts the exact source JSON bytes, the SHA-256 of an independently verified byte-for-byte backup, an already-open local SQLite `DatabaseSync`, and a completion timestamp. It computes the source-byte SHA-256 itself, requires it to match the backup digest, parses those same bytes, and uses that parsed snapshot for both preflight and migration.
 
 Before opening a write transaction it:
-- re-runs `buildLegacyStockPreflightReport()` against the supplied in-memory source;
+- parses the exact supplied source JSON bytes and re-runs `buildLegacyStockPreflightReport()` against that parsed snapshot;
 - requires `READY_FOR_REVIEW`, zero blockers, and every source variant validated;
 - re-derives tenant/location/product/variant/quantity rows and reconciles row count and total quantity with the preflight report;
-- validates the source file digest and timestamp.
+- computes the source file digest from the supplied bytes and requires an exact match with the independently verified backup digest; validates the timestamp.
 
 Inside one `BEGIN IMMEDIATE` transaction it:
 - creates one singleton `legacy_stock_migration_receipt` guard;
@@ -24,14 +24,13 @@ An exact retry (same migration version, source-file SHA-256, and logical fingerp
 
 ## Important source-backup contract
 
-This function does **not** read, copy, or verify the legacy JSON file. Before any real invocation, a separate operator workflow must:
+This function does **not** read a path or create a backup. It hashes and parses the supplied raw source bytes itself. Before any real invocation, a separate operator workflow must:
 1. stop or otherwise safely quiesce writes to the source database;
 2. create a byte-for-byte backup of the selected JSON file;
 3. independently verify the backup SHA-256 equals the source file SHA-256;
-4. load the exact same source snapshot into `PosDatabase`;
-5. pass that verified digest to this function.
+4. pass the exact source file bytes and independently verified backup SHA-256 to this function. The function rejects any mismatch and parses those exact bytes for the audit and migration.
 
-The function records the supplied digest but cannot prove that the caller performed the backup. Do not call it on customer data until that backup-and-quiescence workflow exists and has been reviewed.
+The function cryptographically binds the supplied source bytes to the supplied backup digest, but cannot prove that the backup was stored safely or that writes were quiesced. Do not call it on customer data until that backup-and-quiescence workflow exists and has been reviewed.
 
 ## Current safety boundary
 
