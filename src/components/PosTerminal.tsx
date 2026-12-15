@@ -447,7 +447,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
       {!activeShift && !isSuspended && (
         <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
-          <span>No cash drawer shift is currently open for {tenant.name}. Sales still record, or open a shift from the top bar to track drawer variance.</span>
+          <span>No cash drawer shift is open for your signed-in account. Each cashier should open their own shift from the top bar → Shifts &amp; Reports before trading. Sales can still be recorded without a shift, but those sales will not be included in shift cash reconciliation.</span>
         </div>
       )}
 
