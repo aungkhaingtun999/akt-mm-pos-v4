@@ -211,7 +211,7 @@ try {
   assert.ok(pricingProduct, 'Expected a seeded product for the bulk pricing approval E2E.');
   const pricingVariant = pricingProduct.variants[0];
   const originalRetailPrice = pricingVariant.priceMmk;
-  const proposedRetailPrice = 1000000;
+  const proposedRetailPrice = Math.max(originalRetailPrice, pricingVariant.costMmk) + 100000;
 
   const makerContext = await browser.newContext();
   const makerPage = await makerContext.newPage();
