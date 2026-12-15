@@ -36,6 +36,7 @@ test('POS preview and server checkout both use the same shared persisted pricing
   assert.match(posTerminal, /import\s*\{\s*calculatePriceFromRules\s*\}\s*from\s*['"]\.\.\/core\/pricing-rules['"]/);
   assert.match(posTerminal, /calculatePriceFromRules\s*\(/);
   assert.match(posTerminal, /import\s*\{\s*roundMmk\s*\}\s*from\s*['"]\.\.\/core\/pricing['"]/);
+  assert.match(posTerminal, /roundMmk\(variant\.priceMmk\s*\+\s*modExtra\)/);
   assert.match(posTerminal, /roundMmk\(pricing\.unitPriceMmk\s*\+\s*modifierExtra\)/);
   assert.match(posTerminal, /roundMmk\(Math\.max\(0,\s*Number\(discountInput\)/);
   assert.match(server, /import\s*\{\s*calculatePriceFromRules\s*\}\s*from\s*['"]\.\/src\/core\/pricing-rules\.ts['"]/);
