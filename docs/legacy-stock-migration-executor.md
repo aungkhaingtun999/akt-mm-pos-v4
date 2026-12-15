@@ -1,6 +1,6 @@
 # One-time Legacy Stock SQLite Migration Executor
 
-Status: isolated implementation proposal. This module is not wired into application startup, customer routes, checkout, refund, or an operator UI.
+Status: isolated implementation proposal. This module is not wired into application startup, customer routes, checkout, refund, or an operator UI. CI verification for the current PR head is pending; do not merge until typecheck, build, and full tests pass.
 
 ## What it does
 
