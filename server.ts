@@ -3556,7 +3556,7 @@ export async function startServer() {
       settlement?: RefundSettlementMethod;
       restockItems?: boolean;
       idempotencyKey?: string;
-      items?: Array<{ productId: string; variantId: string; quantity: number }>;
+      items?: Array<{ orderLineId?: string; productId: string; variantId: string; quantity: number }>;
     };
 
     const idempotencyKey = body.idempotencyKey?.trim() || '';
@@ -3578,18 +3578,15 @@ export async function startServer() {
 
     const normalizedItems = (Array.isArray(body.items) ? body.items : [])
       .map((item) => ({
+        orderLineId: String(item.orderLineId || ''),
         productId: String(item.productId || ''),
         variantId: String(item.variantId || ''),
         quantity: Number(item.quantity || 0),
       }))
-      .sort((a, b) => a.productId.localeCompare(b.productId) || a.variantId.localeCompare(b.variantId));
+      .sort((a, b) => a.orderLineId.localeCompare(b.orderLineId) ||
+        a.productId.localeCompare(b.productId) || a.variantId.localeCompare(b.variantId));
     const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
-      actorId: auth.id,
-      action,
-      reason,
-      settlement,
-      restockItems,
-      items: normalizedItems,
+      actorId: auth.id, action, reason, settlement, restockItems, items: normalizedItems,
     })).digest('hex');
     if (!Array.isArray(db.refundIdempotencyRecords)) db.refundIdempotencyRecords = [];
     const previousReceipt = db.refundIdempotencyRecords.find((receipt) =>
@@ -3615,25 +3612,40 @@ export async function startServer() {
       return;
     }
 
-    const prevRefundQtyMap = new Map<string, number>();
-    for (const r of order.refundedItems || []) {
-      const key = `${r.productId}::${r.variantId}`;
-      prevRefundQtyMap.set(key, (prevRefundQtyMap.get(key) || 0) + r.quantity);
+    const lineCountByPair = new Map<string, number>();
+    for (const line of order.items) {
+      const pair = `${line.productId}::${line.variantId}`;
+      lineCountByPair.set(pair, (lineCountByPair.get(pair) || 0) + 1);
+    }
+    const refundedByLine = new Map<string, number>();
+    const legacyRefundedByPair = new Map<string, number>();
+    for (const refunded of order.refundedItems || []) {
+      const pair = `${refunded.productId}::${refunded.variantId}`;
+      if (refunded.orderLineId) {
+        refundedByLine.set(refunded.orderLineId, (refundedByLine.get(refunded.orderLineId) || 0) + refunded.quantity);
+      } else {
+        legacyRefundedByPair.set(pair, (legacyRefundedByPair.get(pair) || 0) + refunded.quantity);
+      }
+    }
+    for (const [pair, qty] of legacyRefundedByPair) {
+      if (qty > 0 && (lineCountByPair.get(pair) || 0) > 1) {
+        res.status(409).json({ error: 'This order has legacy refunds without sale-line identity for repeated variants. Manual reconciliation is required before another refund.' });
+        return;
+      }
     }
 
-    const requestedItems =
-      Array.isArray(body.items) && body.items.length > 0
-        ? body.items
-        : order.items.map((li) => ({
-            productId: li.productId,
-            variantId: li.variantId,
-            quantity: Math.max(
-              0,
-              li.quantity - (prevRefundQtyMap.get(`${li.productId}::${li.variantId}`) || 0)
-            ),
-          }));
+    const requestedItems = Array.isArray(body.items) && body.items.length > 0
+      ? body.items
+      : order.items.map((line) => ({
+          orderLineId: line.id,
+          productId: line.productId,
+          variantId: line.variantId,
+          quantity: Math.max(0, line.quantity - (refundedByLine.get(line.id) || 0) -
+            (legacyRefundedByPair.get(`${line.productId}::${line.variantId}`) || 0)),
+        }));
 
     const processedItems: Array<{
+      orderLineId: string;
       productId: string;
       variantId: string;
       title: string;
@@ -3644,30 +3656,34 @@ export async function startServer() {
     }> = [];
 
     let returningGrossSubtotal = 0;
-
     for (const reqRet of requestedItems) {
-      const origLine = order.items.find(
-        (li) => li.productId === reqRet.productId && li.variantId === reqRet.variantId
+      const matchingLines = order.items.filter((line) =>
+        line.productId === reqRet.productId && line.variantId === reqRet.variantId
       );
-      if (!origLine) continue;
-      const key = `${origLine.productId}::${origLine.variantId}`;
-      const alreadyRefunded = prevRefundQtyMap.get(key) || 0;
+      const origLine = reqRet.orderLineId
+        ? matchingLines.find((line) => line.id === reqRet.orderLineId)
+        : matchingLines.length === 1 ? matchingLines[0] : undefined;
+      if (!origLine) {
+        if (matchingLines.length > 1) {
+          res.status(400).json({ error: 'Refund must identify the exact sale line when the same variant appears more than once.' });
+          return;
+        }
+        continue;
+      }
+      const pair = `${origLine.productId}::${origLine.variantId}`;
+      const legacyQty = lineCountByPair.get(pair) === 1 ? (legacyRefundedByPair.get(pair) || 0) : 0;
+      const alreadyRefunded = (refundedByLine.get(origLine.id) || 0) + legacyQty;
       const remainingQty = Math.max(0, origLine.quantity - alreadyRefunded);
       const returnQty = Math.min(remainingQty, Math.max(0, Math.round(reqRet.quantity || 0)));
       if (returnQty <= 0) continue;
 
       const grossLineAmt = origLine.unitPriceMmk * returnQty;
       returningGrossSubtotal += grossLineAmt;
-      prevRefundQtyMap.set(key, alreadyRefunded + returnQty);
-
+      refundedByLine.set(origLine.id, (refundedByLine.get(origLine.id) || 0) + returnQty);
       processedItems.push({
-        productId: origLine.productId,
-        variantId: origLine.variantId,
-        title: origLine.title,
-        variantTitle: origLine.variantTitle,
-        quantity: returnQty,
-        amountMmk: grossLineAmt,
-        restocked: restockItems,
+        orderLineId: origLine.id, productId: origLine.productId, variantId: origLine.variantId,
+        title: origLine.title, variantTitle: origLine.variantTitle,
+        quantity: returnQty, amountMmk: grossLineAmt, restocked: restockItems,
       });
     }
 
@@ -3676,9 +3692,10 @@ export async function startServer() {
       return;
     }
 
-    const allItemsReturnedNow = order.items.every((li) => {
-      const key = `${li.productId}::${li.variantId}`;
-      return (prevRefundQtyMap.get(key) || 0) >= li.quantity;
+    const allItemsReturnedNow = order.items.every((line) => {
+      const pair = `${line.productId}::${line.variantId}`;
+      const legacyQty = lineCountByPair.get(pair) === 1 ? (legacyRefundedByPair.get(pair) || 0) : 0;
+      return (refundedByLine.get(line.id) || 0) + legacyQty >= line.quantity;
     });
 
     const alreadyRefundedAmount = order.refundedAmountMmk || 0;
@@ -3707,7 +3724,7 @@ export async function startServer() {
             qtyDelta: item.quantity,
             balanceAfter: variant.inventoryQty,
             unitCostMmk: resolveRefundUnitCostMmk(
-              order.items.find((line) => line.productId === item.productId && line.variantId === item.variantId)?.unitCostMmk,
+              order.items.find((line) => line.id === item.orderLineId)?.unitCostMmk,
               variant.costMmk,
             ),
             unitPriceMmk: variant.priceMmk,
@@ -3727,7 +3744,7 @@ export async function startServer() {
             qtyDelta: 0,
             balanceAfter: variant.inventoryQty,
             unitCostMmk: resolveRefundUnitCostMmk(
-              order.items.find((line) => line.productId === item.productId && line.variantId === item.variantId)?.unitCostMmk,
+              order.items.find((line) => line.id === item.orderLineId)?.unitCostMmk,
               variant.costMmk,
             ),
             unitPriceMmk: variant.priceMmk,
