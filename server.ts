@@ -3576,15 +3576,34 @@ export async function startServer() {
         ? 'credit_offset'
         : 'cash';
 
-    const normalizedItems = (Array.isArray(body.items) ? body.items : [])
+    const hasExplicitItems = Object.prototype.hasOwnProperty.call(body, 'items');
+    if (hasExplicitItems && (!Array.isArray(body.items) || body.items.length === 0)) {
+      res.status(400).json({ error: 'Select at least one valid sale line to refund.' });
+      return;
+    }
+    if (hasExplicitItems && body.items!.some((item) =>
+      !item || typeof item !== 'object' ||
+      typeof item.productId !== 'string' || !item.productId.trim() ||
+      typeof item.variantId !== 'string' || !item.variantId.trim() ||
+      !Number.isSafeInteger(item.quantity) || item.quantity <= 0 ||
+      (item.orderLineId !== undefined && (typeof item.orderLineId !== 'string' || !item.orderLineId.trim()))
+    )) {
+      res.status(400).json({ error: 'Each refund item must include valid product, variant, positive whole quantity, and an optional sale line ID.' });
+      return;
+    }
+    const normalizedItems = (hasExplicitItems ? body.items! : [])
       .map((item) => ({
         orderLineId: String(item.orderLineId || ''),
-        productId: String(item.productId || ''),
-        variantId: String(item.variantId || ''),
-        quantity: Number(item.quantity || 0),
+        productId: item.productId,
+        variantId: item.variantId,
+        quantity: item.quantity,
       }))
       .sort((a, b) => a.orderLineId.localeCompare(b.orderLineId) ||
         a.productId.localeCompare(b.productId) || a.variantId.localeCompare(b.variantId));
+    if (new Set(normalizedItems.map((item) => item.orderLineId || `${item.productId}::${item.variantId}`)).size !== normalizedItems.length) {
+      res.status(400).json({ error: 'A sale line can only appear once in a refund request.' });
+      return;
+    }
     const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
       actorId: auth.id, action, reason, settlement, restockItems, items: normalizedItems,
     })).digest('hex');
@@ -3634,8 +3653,8 @@ export async function startServer() {
       }
     }
 
-    const requestedItems = Array.isArray(body.items) && body.items.length > 0
-      ? body.items
+    const requestedItems = hasExplicitItems
+      ? normalizedItems
       : order.items.map((line) => ({
           orderLineId: line.id,
           productId: line.productId,
@@ -3661,20 +3680,25 @@ export async function startServer() {
         line.productId === reqRet.productId && line.variantId === reqRet.variantId
       );
       const origLine = reqRet.orderLineId
-        ? matchingLines.find((line) => line.id === reqRet.orderLineId)
+        ? order.items.find((line) => line.id === reqRet.orderLineId)
         : matchingLines.length === 1 ? matchingLines[0] : undefined;
-      if (!origLine) {
-        if (matchingLines.length > 1) {
-          res.status(400).json({ error: 'Refund must identify the exact sale line when the same variant appears more than once.' });
-          return;
-        }
-        continue;
+      if (!origLine || origLine.productId !== reqRet.productId || origLine.variantId !== reqRet.variantId) {
+        res.status(400).json({
+          error: matchingLines.length > 1 && !reqRet.orderLineId
+            ? 'Refund must identify the exact sale line when the same variant appears more than once.'
+            : 'The requested sale line does not belong to this order or does not match the selected product and variant.',
+        });
+        return;
       }
       const pair = `${origLine.productId}::${origLine.variantId}`;
       const legacyQty = lineCountByPair.get(pair) === 1 ? (legacyRefundedByPair.get(pair) || 0) : 0;
       const alreadyRefunded = (refundedByLine.get(origLine.id) || 0) + legacyQty;
       const remainingQty = Math.max(0, origLine.quantity - alreadyRefunded);
-      const returnQty = Math.min(remainingQty, Math.max(0, Math.round(reqRet.quantity || 0)));
+      if (reqRet.quantity > remainingQty) {
+        res.status(409).json({ error: `Requested refund quantity exceeds the remaining quantity for sale line ${origLine.id}.` });
+        return;
+      }
+      const returnQty = reqRet.quantity;
       if (returnQty <= 0) continue;
 
       const grossLineAmt = origLine.unitPriceMmk * returnQty;
