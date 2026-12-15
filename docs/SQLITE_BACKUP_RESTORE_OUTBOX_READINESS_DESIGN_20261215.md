@@ -118,3 +118,19 @@ CI:
 - Pull request Run #135: PASS — https://github.com/aungkhaingtun999/akt-mm-pos-v4/actions/runs/49574033873.
 
 Limitations: this is an initial synthetic WAL snapshot rehearsal, not a production backup service. It does not yet test application process locking, full restore replacement, disk-full/crash injection, Windows file replacement semantics, encryption packaging, or device-transfer recovery.
+## Tenant-scoped outbox sequence POC verification — 2026-12-15
+
+Code inspection found the isolated outbox POC keyed `device_sequences` by `device_id` alone. This did not match the design contract, which requires independent monotonic streams for each `(tenant_id, device_id)` pair.
+
+Correction made in the isolated POC only:
+- `device_sequences` now uses composite primary key `(tenant_id, device_id)`.
+- Outbox uniqueness now enforces `(tenant_id, device_id, local_sequence)`.
+- Pending index and list ordering now include tenant, device, and sequence.
+- A synthetic regression test reuses one device ID across two tenants and verifies each tenant independently receives sequence 1, then 2.
+
+Verification:
+- Push Run #143: PASS — https://github.com/aungkhaingtun999/akt-mm-pos-v4/actions/runs/49575648713.
+- Pull request Run #144: PASS — https://github.com/aungkhaingtun999/akt-mm-pos-v4/actions/runs/49575663422.
+- Typecheck, build, all schema/importer/value/WAL tests, and isolated outbox POC tests passed.
+
+Scope: this correction remains in `server/local-sqlite-outbox-poc.ts`, which is not imported by `server.ts` and is not runtime persistence. It does not yet implement cloud receipt validation, worker leasing, cross-process locks, or production idempotent ingestion.
