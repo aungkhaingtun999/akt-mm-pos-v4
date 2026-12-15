@@ -66,6 +66,10 @@ test('round-trip migration persists all optional PosDatabase collections', () =>
   assert.ok(roundTripSql.includes('create or replace function public.akt_mm_save_state'));
   assert.ok(roundTripSql.includes('AKT_MM_REFUND_IDEMPOTENCY_CONFLICT'));
   assert.ok(roundTripSql.includes('refund receipt must reference an order in the same tenant'));
+  for (const optionalKey of ['locations', 'pricingRules', 'planDefinitions', 'refundIdempotencyRecords']) {
+    assert.ok(roundTripSql.includes(`if p_state ? '${optionalKey}' then`),
+      `Missing backward-compatible presence guard for ${optionalKey}`);
+  }
   assert.ok(roundTripSql.includes('request_fingerprint is distinct from'));
   assert.ok(roundTripSql.includes('grant select, insert, update, delete on table public.%I to service_role'));
   assert.ok(roundTripSql.includes('revoke all on table public.%I from public, anon, authenticated'));
