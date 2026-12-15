@@ -862,6 +862,29 @@ test('bulk retail price request remains pending until Checker approves the whole
   assert.equal(after.products.find((item: any) => item.id === productId).variants.find((item: any) => item.id === variantId).priceMmk, nextPrice);
 });
 
+test('bulk retail price request rejects a positive amount that rounds to zero MMK', async () => {
+  await resetDb();
+  const db = await readDb();
+  const product = db.products.find((item: any) => item.id === productId);
+  const variant = product.variants.find((item: any) => item.id === variantId);
+  if (variant.costMmk !== 0) {
+    variant.costMmk = 0;
+    await writeDb(db);
+  }
+  const response = await api('/api/inventory-approvals', makerToken, 'POST', {
+    action: 'bulk_price_update', tenantId,
+    payload: {
+      minimumMarginPct: 0,
+      items: [{
+        productId, variantId, expectedPriceMmk: variant.priceMmk,
+        expectedCostMmk: 0, priceMmk: 0.001,
+      }],
+    },
+  });
+  assert.equal(response.status, 400);
+  assert.match(response.body.error, /greater than zero after MMK rounding/);
+});
+
 test('bulk retail price request rejects malformed item records', async () => {
   await resetDb();
   const malformed = await api('/api/inventory-approvals', makerToken, 'POST', {
