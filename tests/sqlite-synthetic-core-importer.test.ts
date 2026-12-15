@@ -95,6 +95,26 @@ test('synthetic core importer preserves core rows, money, quantities, flags and 
     const order = db.prepare('SELECT total_minor, refunded_items_json FROM orders WHERE id = ?').get('o-A') as { total_minor: number; refunded_items_json: string };
     assert.equal(order.total_minor, 672000);
     assert.deepEqual(JSON.parse(order.refunded_items_json), source.orders[0].refundedItems);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM staff_members').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM staff_permissions').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT password_hash FROM staff_local_credentials WHERE staff_id = ?').get('staff-A') as { password_hash: string }).password_hash, 'local-only-test-hash');
+    assert.equal((db.prepare('SELECT count(*) AS n FROM shift_sessions').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM restaurant_tables').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM credit_transactions').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM item_ledger').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM inventory_approval_requests').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM pricing_rules').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM expenses').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM held_tickets').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM admin_audit_logs').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM rental_invoices').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM branch_locations').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM platform_plan_definitions').get() as { n: number }).n, 1);
+    assert.equal((db.prepare('SELECT count(*) AS n FROM refund_idempotency_receipts').get() as { n: number }).n, 1);
+    const localConfig = db.prepare('SELECT super_admin_password_hash, super_admin_totp_secret_encrypted, super_admin_recovery_code_hashes_json FROM local_platform_config WHERE singleton_id = 1').get() as Record<string, unknown>;
+    assert.equal(localConfig.super_admin_password_hash, 'local-platform-hash');
+    assert.equal(localConfig.super_admin_totp_secret_encrypted, 'encrypted-local-secret');
+    assert.equal(localConfig.super_admin_recovery_code_hashes_json, JSON.stringify(['recovery-hash-local']));
   } finally {
     db.close();
   }
