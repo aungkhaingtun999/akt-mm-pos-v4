@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS staff_permissions (
   edit_settings INTEGER NOT NULL DEFAULT 0 CHECK (edit_settings IN (0, 1)),
   PRIMARY KEY (tenant_id, staff_id),
   FOREIGN KEY (tenant_id, staff_id) REFERENCES staff_members(tenant_id, id)
-    ON UPDATE RESTRICT ON DELETE RESTRICT,
+    ON UPDATE RESTRICT ON DELETE RESTRICT
 ) STRICT;
 
 -- Staff credentials are local-only and must never enter cloud snapshots/outbox.
