@@ -95,8 +95,14 @@ function fromMinorUnits(value: bigint): number {
 
 function isEffective(asOf: string, from?: string, to?: string): boolean {
   const instant = Date.parse(asOf);
-  if (from && instant < Date.parse(from)) return false;
-  if (to && instant > Date.parse(to)) return false;
+  if (!Number.isFinite(instant)) throw new Error('asOf must be a valid date or ISO timestamp.');
+  const start = from === undefined ? undefined : Date.parse(from);
+  const end = to === undefined ? undefined : Date.parse(to);
+  if (start !== undefined && !Number.isFinite(start)) throw new Error('Pricing rule effectiveFrom must be a valid date or ISO timestamp.');
+  if (end !== undefined && !Number.isFinite(end)) throw new Error('Pricing rule effectiveTo must be a valid date or ISO timestamp.');
+  if (start !== undefined && end !== undefined && end < start) throw new Error('Pricing rule effectiveTo cannot be earlier than effectiveFrom.');
+  if (start !== undefined && instant < start) return false;
+  if (end !== undefined && instant > end) return false;
   return true;
 }
 
