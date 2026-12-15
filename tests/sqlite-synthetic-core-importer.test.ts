@@ -1435,3 +1435,153 @@ test('synthetic SQLite reconstructs canonical expense and held-ticket projection
     db.close();
   }
 });
+
+test('synthetic SQLite reconstructs canonical audit, invoice, location, plan, refund and local-config projections', () => {
+  const db = openDb();
+  try {
+    const source = fixture();
+    source.adminAuditLogs.push({
+      id: 'audit-global', actorName: 'Platform Admin', actorRole: 'super_admin',
+      tenantName: '', action: 'GLOBAL_MAINTENANCE', detail: 'No tenant scope',
+      createdAt: '2026-12-15T11:00:00.000Z',
+    });
+    source.rentalInvoices.push({
+      id: 'invoice-pending', invoiceNumber: 'INV-PENDING', tenantId: 't-A',
+      tenantName: 'Synthetic Shop', planTier: 'pro', billingCycle: 'yearly',
+      amountMmk: 89999.995, paymentChannel: 'wavepay', referenceNo: '',
+      status: 'pending', periodLabel: '2027', createdAt: '2026-12-15T11:10:00.000Z',
+    });
+    source.locations!.push({
+      id: 'location-secondary', tenantId: 't-A', name: 'Secondary',
+      code: 'SECONDARY', isActive: false, createdAt: '2026-12-15T11:20:00.000Z',
+    });
+    source.planDefinitions!.push({
+      tier: 'enterprise', name: 'Enterprise', targetAudience: 'Large operators',
+      monthlyFeeMmk: 150000, maxProducts: 10000, maxStaff: 100,
+      maxLocations: 25, offlineSync: true,
+    });
+    source.refundIdempotencyRecords!.push({
+      tenantId: 't-A', orderId: 'o-A', requestId: 'refund-request-extra',
+      requestFingerprint: 'c'.repeat(64),
+      responseOrder: {
+        id: 'o-A', tenantId: 't-A', displayId: 'ORD-001', salesChannelId: 'channel-A',
+        customerName: 'Customer A', businessMode: 'retail', status: 'refunded',
+        paymentMethod: 'cash', subtotalMmk: 6400, discountMmk: 0, taxMmk: 320,
+        totalMmk: 6720, refundedAmountMmk: 6720, items: [], createdAt: '2026-12-15T00:00:00.000Z',
+      },
+      refundAmountMmk: 0.005, createdAt: '2026-12-15T11:30:00.000Z',
+    });
+    source.platformConfig = {
+      defaultTrialDays: 21, enforcePlanLimits: false, maintenanceReadOnly: true,
+      superAdminPasswordHash: 'local-platform-hash-2',
+      superAdminPasswordConfigured: true, superAdminEnvControlled: false,
+      superAdminName: 'Local Root', superAdminTotpEnabled: true,
+      superAdminTotpSecretEncrypted: 'encrypted-secret-2',
+      superAdminTotpSecretIv: 'iv-2', superAdminTotpSecretAuthTag: 'tag-2',
+      superAdminTotpLastCounter: 9876,
+      superAdminRecoveryCodeHashes: ['recovery-2a', 'recovery-2b'],
+      broadcastNotice: 'Local-only synthetic message',
+    };
+    importSyntheticCoreFixture(db, source);
+
+    const all = (sql: string) => db.prepare(sql).all().map((raw) => ({ ...(raw as Record<string, unknown>) }));
+    const audit = all(`SELECT id,actor_name,actor_role,tenant_id,tenant_name,action,detail,created_at
+      FROM admin_audit_logs ORDER BY id`).map((r) => ({
+        id: r.id, actorName: r.actor_name, actorRole: r.actor_role,
+        tenantId: r.tenant_id ?? undefined, tenantName: r.tenant_name,
+        action: r.action, detail: r.detail, createdAt: r.created_at,
+      }));
+    assert.deepEqual(audit, source.adminAuditLogs.map((a) => ({
+      id: a.id, actorName: a.actorName, actorRole: a.actorRole, tenantId: a.tenantId,
+      tenantName: a.tenantName, action: a.action, detail: a.detail, createdAt: a.createdAt,
+    })).sort((a, b) => a.id.localeCompare(b.id)));
+
+    const invoices = all(`SELECT id,tenant_id,invoice_number,tenant_name_snapshot,plan_tier,
+      billing_cycle,amount_minor,payment_channel,reference_no,status,period_label,paid_at,created_at
+      FROM rental_invoices ORDER BY id`).map((r) => ({
+        id: r.id, tenantId: r.tenant_id, invoiceNumber: r.invoice_number,
+        tenantName: r.tenant_name_snapshot, planTier: r.plan_tier,
+        billingCycle: r.billing_cycle, amountMmk: Number(r.amount_minor) / 100,
+        paymentChannel: r.payment_channel, referenceNo: r.reference_no, status: r.status,
+        periodLabel: r.period_label, paidAt: r.paid_at ?? undefined, createdAt: r.created_at,
+      }));
+    assert.deepEqual(invoices, source.rentalInvoices.map((i) => ({
+      id: i.id, tenantId: i.tenantId, invoiceNumber: i.invoiceNumber,
+      tenantName: i.tenantName, planTier: i.planTier, billingCycle: i.billingCycle,
+      amountMmk: Math.round(Number(String(i.amountMmk)) * 100) / 100,
+      paymentChannel: i.paymentChannel, referenceNo: i.referenceNo, status: i.status,
+      periodLabel: i.periodLabel, paidAt: i.paidAt, createdAt: i.createdAt,
+    })).sort((a, b) => a.id.localeCompare(b.id)));
+
+    const locations = all(`SELECT id,tenant_id,name,code,address,phone,is_active,created_at
+      FROM branch_locations ORDER BY id`).map((r) => ({
+        id: r.id, tenantId: r.tenant_id, name: r.name, code: r.code,
+        address: r.address ?? undefined, phone: r.phone ?? undefined,
+        isActive: Boolean(r.is_active), createdAt: r.created_at,
+      }));
+    assert.deepEqual(locations, source.locations!.map((l) => ({
+      id: l.id, tenantId: l.tenantId, name: l.name, code: l.code,
+      address: l.address, phone: l.phone, isActive: l.isActive, createdAt: l.createdAt,
+    })).sort((a, b) => a.id.localeCompare(b.id)));
+
+    const plans = all(`SELECT tier,name,target_audience,monthly_fee_minor,max_products,
+      max_staff,max_locations,offline_sync,is_active
+      FROM platform_plan_definitions ORDER BY tier`).map((r) => ({
+        tier: r.tier, name: r.name, targetAudience: r.target_audience,
+        monthlyFeeMmk: Number(r.monthly_fee_minor) / 100,
+        maxProducts: r.max_products, maxStaff: r.max_staff, maxLocations: r.max_locations,
+        offlineSync: Boolean(r.offline_sync), isActive: Boolean(r.is_active),
+      }));
+    assert.deepEqual(plans, source.planDefinitions!.map((p) => ({
+      tier: p.tier, name: p.name, targetAudience: p.targetAudience,
+      monthlyFeeMmk: p.monthlyFeeMmk, maxProducts: p.maxProducts,
+      maxStaff: p.maxStaff, maxLocations: p.maxLocations,
+      offlineSync: p.offlineSync, isActive: p.isActive ?? true,
+    })).sort((a, b) => a.tier.localeCompare(b.tier)));
+
+    const receipts = all(`SELECT tenant_id,order_id,request_id,request_fingerprint,response_json,
+      refund_amount_minor,created_at FROM refund_idempotency_receipts ORDER BY request_id`)
+      .map((r) => ({
+        tenantId: r.tenant_id, orderId: r.order_id, requestId: r.request_id,
+        requestFingerprint: r.request_fingerprint,
+        responseOrder: JSON.parse(r.response_json as string),
+        refundAmountMmk: Number(r.refund_amount_minor) / 100, createdAt: r.created_at,
+      }));
+    assert.deepEqual(receipts, source.refundIdempotencyRecords!.map((x) => ({
+      tenantId: x.tenantId, orderId: x.orderId, requestId: x.requestId,
+      requestFingerprint: x.requestFingerprint, responseOrder: x.responseOrder,
+      refundAmountMmk: Math.round(Number(String(x.refundAmountMmk)) * 100) / 100,
+      createdAt: x.createdAt,
+    })).sort((a, b) => a.requestId.localeCompare(b.requestId)));
+
+    const configRow = db.prepare(`SELECT default_trial_days,enforce_plan_limits,maintenance_read_only,
+      super_admin_password_hash,super_admin_password_configured,super_admin_env_controlled,
+      super_admin_name,super_admin_totp_enabled,super_admin_totp_secret_encrypted,
+      super_admin_totp_secret_iv,super_admin_totp_secret_auth_tag,super_admin_totp_last_counter,
+      super_admin_recovery_code_hashes_json,broadcast_notice
+      FROM local_platform_config WHERE singleton_id=1`).get() as Record<string, unknown>;
+    const reconstructedConfig = {
+      defaultTrialDays: configRow.default_trial_days,
+      enforcePlanLimits: Boolean(configRow.enforce_plan_limits),
+      maintenanceReadOnly: Boolean(configRow.maintenance_read_only),
+      superAdminPasswordHash: configRow.super_admin_password_hash ?? undefined,
+      superAdminPasswordConfigured: configRow.super_admin_password_configured === null
+        ? undefined : Boolean(configRow.super_admin_password_configured),
+      superAdminEnvControlled: configRow.super_admin_env_controlled === null
+        ? undefined : Boolean(configRow.super_admin_env_controlled),
+      superAdminName: configRow.super_admin_name ?? undefined,
+      superAdminTotpEnabled: configRow.super_admin_totp_enabled === null
+        ? undefined : Boolean(configRow.super_admin_totp_enabled),
+      superAdminTotpSecretEncrypted: configRow.super_admin_totp_secret_encrypted ?? undefined,
+      superAdminTotpSecretIv: configRow.super_admin_totp_secret_iv ?? undefined,
+      superAdminTotpSecretAuthTag: configRow.super_admin_totp_secret_auth_tag ?? undefined,
+      superAdminTotpLastCounter: configRow.super_admin_totp_last_counter ?? undefined,
+      superAdminRecoveryCodeHashes: configRow.super_admin_recovery_code_hashes_json === null
+        ? undefined : JSON.parse(configRow.super_admin_recovery_code_hashes_json as string),
+      broadcastNotice: configRow.broadcast_notice ?? undefined,
+    };
+    assert.deepEqual(reconstructedConfig, source.platformConfig);
+  } finally {
+    db.close();
+  }
+});
