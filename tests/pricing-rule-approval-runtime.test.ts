@@ -497,6 +497,14 @@ test('checkout rejects invalid discount and modifier amounts without changing st
   assert.equal(badModifier.status, 400);
   assert.match(badModifier.body.error, /Modifier price adjustments must be finite/);
 
+  const nullModifier = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: 'd1000000-0000-4000-8000-000000000003',
+    tenantId, customerName: 'Pricing Input Guard', paymentMethod: 'cash', discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [null] }],
+  });
+  assert.equal(nullModifier.status, 400);
+  assert.match(nullModifier.body.error, /Modifier price adjustments must be finite/);
+
   const after = await readDb();
   assert.equal(after.orders.length, ordersBefore);
   assert.equal(after.products.find((item: any) => item.id === productId).variants
