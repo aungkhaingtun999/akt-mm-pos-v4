@@ -33,6 +33,7 @@ import type {
 import type { CopyDict } from '../lib/i18n';
 import { formatMmk, formatTimeShort } from '../lib/format';
 import { calculatePriceFromRules } from '../core/pricing-rules';
+import { roundMmk } from '../core/pricing';
 import BarcodeCameraScanner from './BarcodeCameraScanner';
 
 interface PosTerminalProps {
@@ -315,8 +316,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
         customerId: selectedCustomer?.id, retailPriceMmk: variant.priceMmk, quantity: item.quantity,
         asOf: new Date().toISOString(),
       });
-      const modifierExtra = item.modifiers.reduce((sum, modifier) => sum + modifier.extraMmk, 0);
-      const unitPriceMmk = pricing.unitPriceMmk + modifierExtra;
+      const modifierExtra = item.modifiers.reduce((sum, modifier) => sum + roundMmk(modifier.extraMmk), 0);
+      const unitPriceMmk = roundMmk(pricing.unitPriceMmk + modifierExtra);
       if (unitPriceMmk < (pricing.minimumSellingPriceMmk ?? 0)) {
         throw new Error('Selected price including modifiers is below the minimum selling price.');
       }
@@ -333,7 +334,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
     const prod = products.find((p) => p.id === item.productId);
     return prod?.taxExempt ? sum + item.unitPriceMmk * item.quantity : sum;
   }, 0), [pricedCart, products]);
-  const discountMmk = Math.min(subtotalMmk, Math.max(0, Math.round(Number(discountInput) || 0)));
+  const discountMmk = Math.min(subtotalMmk, roundMmk(Math.max(0, Number(discountInput) || 0)));
   const maximumDiscountMinorUnits = useMemo(() => pricedCart.reduce((sum, item) => {
     const minimumPrice = 'minimumSellingPriceMmk' in item ? item.minimumSellingPriceMmk ?? 0 : 0;
     return sum + Math.max(0, Math.round((item.unitPriceMmk - minimumPrice) * 100)) * item.quantity;
