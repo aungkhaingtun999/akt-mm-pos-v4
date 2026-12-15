@@ -364,10 +364,10 @@ test('synthetic importer canonical relational projections match every source fie
     importSyntheticCoreFixture(db, source);
     const tenant = source.tenants[0];
     assert.deepEqual(
-      db.prepare(`SELECT id,name,city,owner_name,owner_email,business_mode,plan_tier,status,expires_at,
+      { ...db.prepare(`SELECT id,name,city,owner_name,owner_email,business_mode,plan_tier,status,expires_at,
         monthly_fee_minor,tax_rate_basis_points,receipt_footer,sales_channel_id,stock_location_id,
         staff_count,created_at,custom_max_products,custom_max_staff,feature_flags_json
-        FROM tenants WHERE id=?`).get(tenant.id),
+        FROM tenants WHERE id=?`).get(tenant.id) as Record<string, unknown> },
       {
         id: tenant.id, name: tenant.name, city: tenant.city, owner_name: tenant.ownerName,
         owner_email: tenant.ownerEmail, business_mode: tenant.businessMode, plan_tier: tenant.planTier,
@@ -382,9 +382,9 @@ test('synthetic importer canonical relational projections match every source fie
 
     const product = source.products[0];
     assert.deepEqual(
-      db.prepare(`SELECT id,tenant_id,title,handle,category,unit,supplier,batch_no,description,
+      { ...db.prepare(`SELECT id,tenant_id,title,handle,category,unit,supplier,batch_no,description,
         tax_exempt,thumbnail_url,expiry_date,modifiers_json,created_at,is_deleted
-        FROM products WHERE id=?`).get(product.id),
+        FROM products WHERE id=?`).get(product.id) as Record<string, unknown> },
       {
         id: product.id, tenant_id: product.tenantId, title: product.title, handle: product.handle,
         category: product.category, unit: null, supplier: null, batch_no: null, description: null,
@@ -395,8 +395,8 @@ test('synthetic importer canonical relational projections match every source fie
 
     const variant = product.variants[0];
     assert.deepEqual(
-      db.prepare(`SELECT id,tenant_id,product_id,title,sku,barcode,price_minor,cost_minor,
-        inventory_qty,low_stock_threshold,options_json FROM product_variants WHERE id=?`).get(variant.id),
+      { ...db.prepare(`SELECT id,tenant_id,product_id,title,sku,barcode,price_minor,cost_minor,
+        inventory_qty,low_stock_threshold,options_json FROM product_variants WHERE id=?`).get(variant.id) as Record<string, unknown> },
       {
         id: variant.id, tenant_id: product.tenantId, product_id: product.id, title: variant.title,
         sku: variant.sku, barcode: variant.barcode, price_minor: 320000, cost_minor: 210000,
@@ -406,8 +406,8 @@ test('synthetic importer canonical relational projections match every source fie
 
     const customer = source.customers[0];
     assert.deepEqual(
-      db.prepare(`SELECT id,tenant_id,name,phone,address,email,loyalty_points,total_spent_minor,
-        visit_count,credit_balance_minor,credit_limit_minor,notes,created_at FROM customers WHERE id=?`).get(customer.id),
+      { ...db.prepare(`SELECT id,tenant_id,name,phone,address,email,loyalty_points,total_spent_minor,
+        visit_count,credit_balance_minor,credit_limit_minor,notes,created_at FROM customers WHERE id=?`).get(customer.id) as Record<string, unknown> },
       {
         id: customer.id, tenant_id: customer.tenantId, name: customer.name, phone: customer.phone,
         address: null, email: null, loyalty_points: customer.loyaltyPoints, total_spent_minor: 1000000,
@@ -418,13 +418,13 @@ test('synthetic importer canonical relational projections match every source fie
 
     const order = source.orders[0];
     assert.deepEqual(
-      db.prepare(`SELECT id,tenant_id,checkout_request_id,checkout_request_fingerprint,display_id,
+      { ...db.prepare(`SELECT id,tenant_id,checkout_request_id,checkout_request_fingerprint,display_id,
         sales_channel_id,cashier_id,cashier_name,shift_id,customer_id,customer_name,customer_phone,
         customer_address,business_mode,table_id,table_label,service_type,kitchen_status,status,
         payment_method,payment_reference_no,cash_tendered_minor,change_minor,split_cash_minor,
         split_digital_minor,upfront_paid_minor,credit_due_minor,subtotal_minor,discount_minor,tax_minor,
         total_minor,refunded_amount_minor,refunded_at,refund_reason,refund_settlement,refunded_by,
-        created_at,refunded_items_json FROM orders WHERE id=?`).get(order.id),
+        created_at,refunded_items_json FROM orders WHERE id=?`).get(order.id) as Record<string, unknown> },
       {
         id: order.id, tenant_id: order.tenantId, checkout_request_id: null,
         checkout_request_fingerprint: null, display_id: order.displayId,
@@ -444,9 +444,9 @@ test('synthetic importer canonical relational projections match every source fie
 
     const item = order.items[0];
     assert.deepEqual(
-      db.prepare(`SELECT id,tenant_id,order_id,product_id,variant_id,title_snapshot,variant_title_snapshot,
+      { ...db.prepare(`SELECT id,tenant_id,order_id,product_id,variant_id,title_snapshot,variant_title_snapshot,
         sku_snapshot,quantity,unit_price_minor,applied_pricing_rule_id,applied_pricing_rule_version,
-        pricing_source,unit_cost_minor,total_minor,note FROM order_items WHERE id=?`).get(item.id),
+        pricing_source,unit_cost_minor,total_minor,note FROM order_items WHERE id=?`).get(item.id) as Record<string, unknown> },
       {
         id: item.id, tenant_id: order.tenantId, order_id: order.id, product_id: item.productId,
         variant_id: item.variantId, title_snapshot: item.title, variant_title_snapshot: item.variantTitle,
@@ -456,7 +456,7 @@ test('synthetic importer canonical relational projections match every source fie
       },
     );
     assert.deepEqual(
-      db.prepare('SELECT id,tenant_id,order_item_id,group_name,option_label,extra_minor FROM order_item_modifiers WHERE order_item_id=?').all(item.id),
+      db.prepare('SELECT id,tenant_id,order_item_id,group_name,option_label,extra_minor FROM order_item_modifiers WHERE order_item_id=?').all(item.id).map((row) => ({ ...row })),
       [{
         id: `${order.id}:${item.id}:0`, tenant_id: order.tenantId, order_item_id: item.id,
         group_name: 'Sugar', option_label: 'Less', extra_minor: 10000,
