@@ -565,8 +565,16 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
                           <div className="font-medium text-slate-900 truncate">{li.title}</div>
                           <div className="text-[11px] text-slate-500">
                             {li.variantTitle} · {formatMmk(li.unitPriceMmk)} each (Max {maxRem} of {li.quantity})
-                            {ambiguousLegacy && <span className="block text-amber-700">Legacy refund needs manual line reconciliation.</span>}
                           </div>
+                          <div className="mt-0.5 text-[10px] text-slate-400">
+                            Sale line {li.id.slice(0, 8)}
+                            {li.modifiers?.length ? ` · ${li.modifiers.map((modifier) => `${modifier.groupName}: ${modifier.optionLabel}`).join(', ')}` : ''}
+                          </div>
+                          {ambiguousLegacy && (
+                            <div className="mt-1 rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
+                              Previous refund records do not identify the original sale line. This item is locked to prevent an incorrect refund. Ask an Owner to reconcile the legacy refund before continuing.
+                            </div>
+                          )}
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
