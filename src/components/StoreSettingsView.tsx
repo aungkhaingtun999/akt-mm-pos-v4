@@ -571,7 +571,7 @@ export const StoreSettingsView: React.FC<StoreSettingsViewProps> = ({
                 {t.status === 'available' && (
                   <button
                     type="button"
-                    onClick={() => onDeleteTable(t.id)}
+                    onClick={() => { if (window.confirm(`Delete ${t.label}? This table will be removed from the store layout.`)) void onDeleteTable(t.id); }}
                     className="rounded p-1 text-slate-400 hover:text-red-600"
                     aria-label="Delete table"
                   >
