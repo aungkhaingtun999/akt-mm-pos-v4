@@ -145,6 +145,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
 
   const metrics = useMemo(() => {
     let grossBilled = 0;
+    let totalDiscounts = 0;
     let totalRefunds = 0;
     let netTax = 0;
     let totalCogs = 0;
@@ -167,6 +168,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
         qtySold: number;
         qtyReturned: number;
         grossSales: number;
+        discountAllocated: number;
         refundedAmt: number;
         cogs: number;
       }
@@ -179,6 +181,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
 
     for (const ord of scopedOrders) {
       grossBilled += ord.totalMmk;
+      totalDiscounts += ord.discountMmk || 0;
       const ordRefunded = ord.refundedAmountMmk || 0;
       totalRefunds += ordRefunded;
       const ordNetTotal = Math.max(0, ord.totalMmk - ordRefunded);
@@ -197,6 +200,10 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       }
 
       for (const item of ord.items) {
+        const lineDiscount = ord.subtotalMmk > 0
+          ? Math.round((item.totalMmk / ord.subtotalMmk) * (ord.discountMmk || 0))
+          : 0;
+        const discountedLineTotal = Math.max(0, item.totalMmk - lineDiscount);
         const unitCost = variantCostMap.get(item.variantId) ?? Math.round(item.unitPriceMmk * 0.6);
         const retInfo = returnedQtyByVar.get(`${item.productId}::${item.variantId}`);
         const restockedQty = retInfo?.restockedQty || 0;
@@ -212,12 +219,14 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
           qtySold: 0,
           qtyReturned: 0,
           grossSales: 0,
+          discountAllocated: 0,
           refundedAmt: 0,
           cogs: 0,
         };
         prevProd.qtySold += item.quantity;
         prevProd.qtyReturned += retInfo?.qty || 0;
         prevProd.grossSales += item.totalMmk;
+        prevProd.discountAllocated += lineDiscount;
         prevProd.refundedAmt += retInfo?.amt || 0;
         prevProd.cogs += lineCogs;
         prodMap.set(item.productId, prevProd);
@@ -229,7 +238,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
           cogs: 0,
         };
         prevCat.unitsNet += Math.max(0, item.quantity - (retInfo?.qty || 0));
-        prevCat.netRevenue += Math.max(0, item.totalMmk - (retInfo?.amt || 0));
+        prevCat.netRevenue += Math.max(0, discountedLineTotal - (retInfo?.amt || 0));
         prevCat.cogs += lineCogs;
         catMap.set(category, prevCat);
       }
@@ -244,7 +253,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
     const productPerformance = Array.from(prodMap.values())
       .map((p) => {
         const netQty = Math.max(0, p.qtySold - p.qtyReturned);
-        const netRev = Math.max(0, p.grossSales - p.refundedAmt);
+        const netRev = Math.max(0, p.grossSales - p.discountAllocated - p.refundedAmt);
         const profit = netRev - p.cogs;
         const marginPct = netRev > 0 ? Math.round((profit / netRev) * 100) : 0;
         return { ...p, netQty, netRev, profit, marginPct };
@@ -261,6 +270,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       orderCount: scopedOrders.length,
       activeOrderCount,
       grossBilled,
+      totalDiscounts,
       totalRefunds,
       netRevenue,
       netSalesExclTax,
@@ -430,8 +440,8 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
         headers,
         metrics.productPerformance.map((p) =>
           canViewCost
-            ? [p.title, p.category, p.qtySold, p.qtyReturned, p.netQty, p.grossSales, p.refundedAmt, p.netRev, p.cogs, p.profit, p.marginPct]
-            : [p.title, p.category, p.qtySold, p.qtyReturned, p.netQty, p.grossSales, p.refundedAmt, p.netRev]
+            ? [p.title, p.category, p.qtySold, p.qtyReturned, p.netQty, p.grossSales, p.discountAllocated, p.refundedAmt, p.netRev, p.cogs, p.profit, p.marginPct]
+            : [p.title, p.category, p.qtySold, p.qtyReturned, p.netQty, p.grossSales, p.discountAllocated, p.refundedAmt, p.netRev]
         )
       );
       return;
@@ -640,7 +650,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       {/* TAB 1: P&L, Payment Channels, Shifts & Expenses */}
       {reportTab === 'overview' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-6">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-7">
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <div className="text-xs text-slate-500">Net Sales (After Refunds, Excl. Tax)</div>
               <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900">
@@ -649,6 +659,13 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
               <div className="mt-1 text-[11px] text-slate-500">
                 {metrics.orderCount} orders · Refunds {formatMmk(metrics.totalRefunds)}
               </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="text-xs text-slate-500">Discount Given</div>
+              <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-700">
+                {formatMmk(metrics.totalDiscounts)}
+              </div>
+              <div className="mt-1 text-[11px] text-slate-500">Total discounts on completed orders</div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-4">
               <div className="text-xs text-slate-500">Tax Collected (After Refunds)</div>
