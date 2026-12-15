@@ -11,6 +11,157 @@ function requiredString(value: unknown, field: string): string {
   return value;
 }
 
+function assertKnownKeys(value: unknown, path: string, allowed: readonly string[]): asserts value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${path} must be an object`);
+  }
+  const unknown = Object.keys(value).filter((key) => !allowed.includes(key));
+  if (unknown.length) throw new Error(`${path} contains unknown field(s): ${unknown.join(', ')}`);
+}
+
+function validateArray(
+  value: unknown,
+  path: string,
+  allowed: readonly string[],
+  nested?: (record: Record<string, unknown>, itemPath: string) => void,
+): void {
+  if (!Array.isArray(value)) throw new Error(`${path} must be an array`);
+  value.forEach((item, index) => {
+    const itemPath = `${path}[${index}]`;
+    assertKnownKeys(item, itemPath, allowed);
+    nested?.(item, itemPath);
+  });
+}
+
+function validateModifierArray(value: unknown, path: string): void {
+  validateArray(value, path, ['groupName', 'optionLabel', 'extraMmk']);
+}
+
+function validateOrder(value: unknown, path: string): void {
+  const keys = [
+    'id','checkoutRequestId','checkoutRequestFingerprint','displayId','tenantId','salesChannelId',
+    'cashierId','cashierName','shiftId','customerId','customerName','customerPhone','customerAddress',
+    'businessMode','tableId','tableLabel','serviceType','kitchenStatus','status','paymentMethod',
+    'paymentReferenceNo','cashTenderedMmk','changeMmk','splitCashMmk','splitDigitalMmk','upfrontPaidMmk',
+    'creditDueMmk','subtotalMmk','discountMmk','taxMmk','totalMmk','refundedAmountMmk','refundedAt',
+    'refundReason','refundSettlement','refundedBy','refundedItems','items','createdAt',
+  ];
+  assertKnownKeys(value, path, keys);
+  validateArray(value.items, `${path}.items`, [
+    'id','productId','variantId','title','variantTitle','sku','quantity','unitPriceMmk',
+    'appliedPricingRuleId','appliedPricingRuleVersion','pricingSource','unitCostMmk','totalMmk','modifiers','note',
+  ], (item, itemPath) => {
+    if (item.modifiers !== undefined) validateModifierArray(item.modifiers, `${itemPath}.modifiers`);
+  });
+  if (value.refundedItems !== undefined) {
+    validateArray(value.refundedItems, `${path}.refundedItems`, [
+      'productId','variantId','title','variantTitle','quantity','amountMmk','restocked',
+    ]);
+  }
+}
+
+function validatePosDatabaseShape(source: unknown): asserts source is PosDatabase {
+  const rootKeys = [
+    'tenants','locations','planDefinitions','products','orders','tables','shifts','staff','customers',
+    'creditTransactions','itemLedger','inventoryApprovalRequests','pricingRules','refundIdempotencyRecords',
+    'expenses','heldTickets','adminAuditLogs','rentalInvoices','platformConfig',
+  ];
+  assertKnownKeys(source, 'PosDatabase', rootKeys);
+  const root = source;
+
+  validateArray(root.tenants, 'tenants', [
+    'id','name','city','ownerName','ownerEmail','businessMode','planTier','assignedPlan','status','expiresAt',
+    'monthlyFeeMmk','taxRatePercent','receiptFooter','salesChannelId','stockLocationId','staffCount',
+    'customMaxProducts','customMaxStaff','featureFlags','createdAt',
+  ], (tenant, path) => {
+    if (tenant.featureFlags !== undefined) assertKnownKeys(tenant.featureFlags, `${path}.featureFlags`,
+      ['retailMode','restaurantMode','fashionMode','receiptPrinting','staffRbac']);
+    if (tenant.assignedPlan !== undefined) assertKnownKeys(tenant.assignedPlan, `${path}.assignedPlan`,
+      ['tier','name','targetAudience','monthlyFeeMmk','maxProducts','maxStaff','maxLocations','offlineSync','isActive']);
+  });
+  validateArray(root.products, 'products', [
+    'id','tenantId','title','handle','category','unit','supplier','batchNo','description','taxExempt',
+    'thumbnailUrl','expiryDate','modifiers','variants','createdAt',
+  ], (product, path) => {
+    if (product.modifiers !== undefined) validateArray(product.modifiers, `${path}.modifiers`,
+      ['id','name','required','options'], (group, groupPath) => {
+        validateArray(group.options, `${groupPath}.options`, ['id','label','extraMmk']);
+      });
+    validateArray(product.variants, `${path}.variants`,
+      ['id','title','sku','barcode','priceMmk','costMmk','inventoryQty','lowStockThreshold','options']);
+    for (const [index, variant] of (product.variants as unknown[]).entries()) {
+      const v = variant as Record<string, unknown>;
+      assertKnownKeys(v.options, `${path}.variants[${index}].options`, Object.keys((v.options ?? {}) as object));
+      if (v.options !== null && typeof v.options !== 'object') throw new Error(`${path}.variants[${index}].options must be an object`);
+    }
+  });
+  validateArray(root.orders, 'orders', [], (order, path) => validateOrder(order, path));
+  validateArray(root.tables, 'tables', ['id','tenantId','label','seats','status','activeOrderId']);
+  validateArray(root.shifts, 'shifts', [
+    'id','tenantId','cashierId','cashierName','status','openedAt','closedAt','openingCashMmk','cashSalesMmk',
+    'digitalSalesMmk','creditSalesMmk','refundCashMmk','creditCollectedCashMmk','expectedCashMmk',
+    'actualCashMmk','varianceMmk','orderCount',
+  ]);
+  validateArray(root.staff, 'staff', [
+    'id','tenantId','name','email','role','passwordHash','hasPassword','active','permissions','createdAt',
+  ], (staff, path) => assertKnownKeys(staff.permissions, `${path}.permissions`, [
+    'viewCostPrice','applyDiscount','processRefund','manageCatalog','requestCatalogChanges',
+    'approveCatalogChanges','closeShift','editSettings',
+  ]));
+  validateArray(root.customers, 'customers', [
+    'id','tenantId','name','phone','address','email','loyaltyPoints','totalSpentMmk','visitCount',
+    'creditBalanceMmk','creditLimitMmk','notes','createdAt',
+  ]);
+  validateArray(root.creditTransactions, 'creditTransactions', [
+    'id','tenantId','customerId','customerName','type','amountMmk','balanceAfterMmk','paymentChannel',
+    'orderId','orderDisplayId','note','recordedBy','createdAt',
+  ]);
+  validateArray(root.itemLedger, 'itemLedger', [
+    'id','tenantId','productId','productTitle','variantId','variantTitle','sku','type','qtyDelta',
+    'balanceAfter','unitCostMmk','unitPriceMmk','referenceId','note','actorName','createdAt',
+  ]);
+  validateArray(root.inventoryApprovalRequests, 'inventoryApprovalRequests', [
+    'id','tenantId','action','status','makerId','makerName','makerRole','summary','payload','beforeSnapshot',
+    'createdAt','checkerId','checkerName','reviewedAt','reviewNote','appliedAt',
+  ]);
+  validateArray(root.pricingRules ?? [], 'pricingRules', [
+    'id','tenantId','productId','variantId','kind','version','unitPriceMmk','minimumSellingPriceMmk',
+    'customerId','minQuantity','status','effectiveFrom','effectiveTo','createdAt','updatedAt',
+  ]);
+  validateArray(root.expenses, 'expenses', [
+    'id','tenantId','category','title','amountMmk','paidFromCashDrawer','recordedBy','createdAt',
+  ]);
+  validateArray(root.heldTickets, 'heldTickets', [
+    'id','tenantId','label','customerName','customerPhone','tableId','serviceType','discountMmk','items','createdAt',
+  ], (ticket, path) => validateArray(ticket.items, `${path}.items`, [
+    'cartKey','productId','variantId','title','variantTitle','sku','unitPriceMmk','quantity','modifiers','note',
+  ], (item, itemPath) => {
+    if (item.modifiers !== undefined) validateModifierArray(item.modifiers, `${itemPath}.modifiers`);
+  }));
+  validateArray(root.adminAuditLogs, 'adminAuditLogs', [
+    'id','actorName','actorRole','tenantId','tenantName','action','detail','createdAt',
+  ]);
+  validateArray(root.rentalInvoices, 'rentalInvoices', [
+    'id','invoiceNumber','tenantId','tenantName','planTier','billingCycle','amountMmk','paymentChannel',
+    'referenceNo','status','periodLabel','paidAt','createdAt',
+  ]);
+  validateArray(root.locations ?? [], 'locations', [
+    'id','tenantId','name','code','address','phone','isActive','createdAt',
+  ]);
+  validateArray(root.planDefinitions ?? [], 'planDefinitions', [
+    'tier','name','targetAudience','monthlyFeeMmk','maxProducts','maxStaff','maxLocations','offlineSync','isActive',
+  ]);
+  validateArray(root.refundIdempotencyRecords ?? [], 'refundIdempotencyRecords', [
+    'tenantId','orderId','requestId','requestFingerprint','responseOrder','refundAmountMmk','createdAt',
+  ], (receipt, path) => validateOrder(receipt.responseOrder, `${path}.responseOrder`));
+  assertKnownKeys(root.platformConfig, 'platformConfig', [
+    'defaultTrialDays','enforcePlanLimits','maintenanceReadOnly','superAdminPasswordHash',
+    'superAdminPasswordConfigured','superAdminEnvControlled','superAdminName','superAdminTotpEnabled',
+    'superAdminTotpSecretEncrypted','superAdminTotpSecretIv','superAdminTotpSecretAuthTag',
+    'superAdminTotpLastCounter','superAdminRecoveryCodeHashes','broadcastNotice',
+  ]);
+}
+
 /**
  * Test-only importer for synthetic fixtures. It is not wired into server.ts and
  * must not be used on customer JSON files. Local credentials/platform secrets are
@@ -21,6 +172,7 @@ export function importSyntheticCoreFixture(db: SqliteDatabase, source: PosDataba
       !Array.isArray(source.customers) || !Array.isArray(source.orders)) {
     throw new Error('Synthetic fixture is missing one or more required core collections');
   }
+  validatePosDatabaseShape(source);
 
   const tenantInsert = db.prepare(`
     INSERT INTO tenants (
