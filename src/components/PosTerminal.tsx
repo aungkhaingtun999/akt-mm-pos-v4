@@ -49,9 +49,11 @@ interface PosTerminalProps {
     customerId?: string;
     customerName: string;
     customerPhone?: string;
+    customerAddress?: string;
     tableId?: string;
     serviceType?: 'dine_in' | 'takeaway';
     paymentMethod: PaymentMethod;
+    paymentReferenceNo?: string;
     cashTenderedMmk?: number;
     splitCashMmk?: number;
     splitDigitalMmk?: number;
@@ -112,6 +114,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [customerAddress, setCustomerAddress] = useState<string>('');
+  const [paymentReferenceNo, setPaymentReferenceNo] = useState<string>('');
   const [selectedTableId, setSelectedTableId] = useState<string>('');
   const [serviceType, setServiceType] = useState<'dine_in' | 'takeaway'>('dine_in');
   const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
@@ -358,9 +362,13 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
         customerId: selectedCustomerId || undefined,
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim() || undefined,
+        customerAddress: customerAddress.trim() || selectedCustomer?.address || undefined,
         tableId: tenant.businessMode === 'restaurant' && serviceType === 'dine_in' ? selectedTableId || undefined : undefined,
         serviceType: tenant.businessMode === 'restaurant' ? serviceType : undefined,
         paymentMethod,
+        paymentReferenceNo: ['kbzpay', 'wavepay', 'card', 'split'].includes(paymentMethod)
+          ? paymentReferenceNo.trim() || undefined
+          : undefined,
         cashTenderedMmk: paymentMethod === 'cash' ? cashTenderedMmk : undefined,
         splitCashMmk: paymentMethod === 'split' ? Number(splitCashInput) || Math.round(totalMmk / 2) : undefined,
         splitDigitalMmk:
@@ -387,6 +395,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       setSelectedCustomerId('');
       setCustomerName('');
       setCustomerPhone('');
+      setCustomerAddress('');
+      setPaymentReferenceNo('');
       setFeedback({ type: 'success', message: `Order ${order.displayId} completed.` });
       onShowReceipt(order);
     } catch (err) {
@@ -779,9 +789,11 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                     if (found) {
                       setCustomerName(found.name);
                       setCustomerPhone(found.phone);
+                      setCustomerAddress(found.address || '');
                     } else {
                       setCustomerName('');
                       setCustomerPhone('');
+                      setCustomerAddress('');
                     }
                   }}
                   className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 focus:border-blue-600 focus:bg-white focus:outline-none"
@@ -810,6 +822,12 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                   className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
                 />
               </div>
+              {paymentMethod === 'credit' && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-600">Customer Address</label>
+                  <textarea rows={2} value={customerAddress} onChange={(e) => setCustomerAddress(e.target.value)} placeholder="Enter credit customer address" className="w-full resize-y rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none" />
+                </div>
+              )}
             </div>
 
             {tenant.businessMode === 'restaurant' && serviceType === 'dine_in' && (
@@ -983,6 +1001,13 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       {formatMmk(changeDueMmk)}
                     </span>
                   </div>
+                </div>
+              )}
+
+              {(['kbzpay', 'wavepay', 'card', 'split'] as PaymentMethod[]).includes(paymentMethod) && totalMmk > 0 && (
+                <div className="space-y-1 rounded-lg border border-blue-100 bg-blue-50/60 p-3">
+                  <label className="block text-xs font-medium text-slate-700">Transaction ID / Reference No. (Optional)</label>
+                  <input type="text" value={paymentReferenceNo} onChange={(e) => setPaymentReferenceNo(e.target.value)} placeholder={paymentMethod === 'card' ? 'Enter card transaction / approval reference' : paymentMethod === 'kbzpay' ? 'Enter KBZPay transaction ID' : paymentMethod === 'wavepay' ? 'Enter WavePay transaction ID' : 'Enter digital payment reference'} className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none" />
                 </div>
               )}
 

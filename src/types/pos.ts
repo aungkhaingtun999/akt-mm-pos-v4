@@ -156,6 +156,7 @@ export interface Order {
   customerId?: string;
   customerName: string;
   customerPhone?: string;
+  customerAddress?: string;
   businessMode: BusinessMode;
   tableId?: string;
   tableLabel?: string;
@@ -163,6 +164,7 @@ export interface Order {
   kitchenStatus?: KitchenStatus;
   status: OrderStatus;
   paymentMethod: PaymentMethod;
+  paymentReferenceNo?: string;
   cashTenderedMmk?: number;
   changeMmk?: number;
   splitCashMmk?: number;
@@ -188,6 +190,7 @@ export interface Customer {
   tenantId: string;
   name: string;
   phone: string;
+  address?: string;
   email?: string;
   loyaltyPoints: number;
   totalSpentMmk: number;
