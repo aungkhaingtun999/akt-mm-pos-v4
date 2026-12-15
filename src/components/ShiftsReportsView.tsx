@@ -148,8 +148,10 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
     const byDay = new Map<string, { day: string; orders: number; gross: number; refunds: number; net: number }>();
     const paymentTotals: Record<PaymentMethod, number> = { cash: 0, kbzpay: 0, wavepay: 0, card: 0, split: 0, credit: 0 };
     let gross = 0;
+    let discounts = 0;
     let refunds = 0;
     let tax = 0;
+    let noShiftOrders = 0;
     let cashGross = 0;
     let digitalGross = 0;
     let creditGross = 0;
@@ -157,6 +159,8 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       const refunded = Math.min(order.totalMmk, Math.max(0, order.refundedAmountMmk || 0));
       const net = Math.max(0, order.totalMmk - refunded);
       gross += order.totalMmk;
+      discounts += order.discountMmk || 0;
+      if (!order.shiftId) noShiftOrders += 1;
       refunds += refunded;
       tax += order.totalMmk > 0 ? Math.round(order.taxMmk * net / order.totalMmk) : 0;
       paymentTotals[order.paymentMethod] += net;
@@ -197,7 +201,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       byDay.set(day, daily);
     }
     return {
-      count: salesOrders.length, gross, refunds, net: Math.max(0, gross - refunds), tax,
+      count: salesOrders.length, gross, discounts, noShiftOrders, refunds, net: Math.max(0, gross - refunds), tax,
       cash: cashGross, digital: digitalGross, credit: creditGross, paymentTotals,
       byCashier: Array.from(byCashier.values()).sort((a, b) => b.net - a.net),
       byDay: Array.from(byDay.values()).sort((a, b) => a.day.localeCompare(b.day)),
@@ -516,9 +520,9 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
     if (reportTab === 'sales') {
       exportCsv(
         `${slug}-sales-detail-report.csv`,
-        ['Order ID', 'Date', 'Cashier', 'Cashier ID', 'Customer', 'Payment', 'Status', 'Subtotal MMK', 'Discount MMK', 'Tax MMK', 'Gross MMK', 'Refunded MMK', 'Net MMK'],
+        ['Order ID', 'Date', 'Cashier', 'Cashier ID', 'Shift ID', 'Shift Status', 'Customer', 'Payment', 'Status', 'Subtotal MMK', 'Discount MMK', 'Tax MMK', 'Gross MMK', 'Refunded MMK', 'Net MMK'],
         salesOrders.map((o) => [
-          o.displayId, o.createdAt, o.cashierName || 'Unassigned (legacy)', o.cashierId || '',
+          o.displayId, o.createdAt, o.cashierName || 'Unassigned (legacy)', o.cashierId || '', o.shiftId || '', o.shiftId ? 'Shift assigned' : 'No shift',
           o.customerName, o.paymentMethod, o.status, o.subtotalMmk, o.discountMmk, o.taxMmk,
           o.totalMmk, Math.min(o.totalMmk, Math.max(0, o.refundedAmountMmk || 0)),
           Math.max(0, o.totalMmk - (o.refundedAmountMmk || 0)),
@@ -767,8 +771,10 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
             {[
               ['Orders', String(salesSummary.count)],
               ['Gross Sales', formatMmk(salesSummary.gross)],
+              ['Discounts', formatMmk(salesSummary.discounts)],
               ['Refunds', formatMmk(salesSummary.refunds)],
               ['Net Sales', formatMmk(salesSummary.net)],
+              ['Sales without Shift', String(salesSummary.noShiftOrders)],
               ['Cash / Digital / Credit', `${formatMmk(salesSummary.cash)} / ${formatMmk(salesSummary.digital)} / ${formatMmk(salesSummary.credit)}`],
             ].map(([label, value]) => (
               <div key={label} className="rounded-xl border border-slate-200 bg-white p-4">
@@ -809,10 +815,10 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
             <div className="border-b border-slate-200 px-5 py-3.5"><h3 className="text-sm font-semibold text-slate-900">Order-by-Order Sales Detail</h3><p className="mt-1 text-xs text-slate-500">Date range, cashier, payment and search filters apply to this table and CSV export.</p></div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-slate-500"><tr><th className="p-3">Date / Time</th><th className="p-3">Order</th><th className="p-3">Cashier</th><th className="p-3">Customer</th><th className="p-3">Payment</th><th className="p-3 text-right">Gross</th><th className="p-3 text-right">Refund</th><th className="p-3 text-right">Net</th><th className="p-3">Status</th></tr></thead>
+                <thead className="bg-slate-50 text-slate-500"><tr><th className="p-3">Date / Time</th><th className="p-3">Order</th><th className="p-3">Cashier</th><th className="p-3">Customer</th><th className="p-3">Payment</th><th className="p-3">Shift</th><th className="p-3 text-right">Discount</th><th className="p-3 text-right">Gross</th><th className="p-3 text-right">Refund</th><th className="p-3 text-right">Net</th><th className="p-3">Status</th></tr></thead>
                 <tbody className="divide-y divide-slate-100">
-                  {salesOrders.length === 0 ? <tr><td colSpan={9} className="p-8 text-center text-slate-500">No matching sales records.</td></tr> : [...salesOrders].sort((a,b) => b.createdAt.localeCompare(a.createdAt)).map((o) => (
-                    <tr key={o.id} className="hover:bg-slate-50"><td className="p-3 whitespace-nowrap">{formatShortDate(o.createdAt)} {formatTimeShort(o.createdAt)}</td><td className="p-3 font-semibold">{o.displayId}</td><td className="p-3">{o.cashierName || <span className="text-amber-700">Unassigned (legacy)</span>}</td><td className="p-3">{o.customerName}</td><td className="p-3 capitalize">{o.paymentMethod.replace('_',' ')}</td><td className="p-3 text-right tabular-nums">{formatMmk(o.totalMmk)}</td><td className="p-3 text-right tabular-nums text-red-600">{formatMmk(o.refundedAmountMmk || 0)}</td><td className="p-3 text-right font-semibold tabular-nums">{formatMmk(Math.max(0,o.totalMmk-(o.refundedAmountMmk||0)))}</td><td className="p-3 capitalize">{o.status.replace('_',' ')}</td></tr>
+                  {salesOrders.length === 0 ? <tr><td colSpan={11} className="p-8 text-center text-slate-500">No matching sales records.</td></tr> : [...salesOrders].sort((a,b) => b.createdAt.localeCompare(a.createdAt)).map((o) => (
+                    <tr key={o.id} className="hover:bg-slate-50"><td className="p-3 whitespace-nowrap">{formatShortDate(o.createdAt)} {formatTimeShort(o.createdAt)}</td><td className="p-3 font-semibold">{o.displayId}</td><td className="p-3">{o.cashierName || <span className="text-amber-700">Unassigned (legacy)</span>}</td><td className="p-3">{o.customerName}</td><td className="p-3 capitalize">{o.paymentMethod.replace('_',' ')}</td><td className="p-3">{o.shiftId ? 'Assigned' : <span className="text-amber-700">No shift</span>}</td><td className="p-3 text-right tabular-nums">{formatMmk(o.discountMmk || 0)}</td><td className="p-3 text-right tabular-nums">{formatMmk(o.totalMmk)}</td><td className="p-3 text-right tabular-nums text-red-600">{formatMmk(o.refundedAmountMmk || 0)}</td><td className="p-3 text-right font-semibold tabular-nums">{formatMmk(Math.max(0,o.totalMmk-(o.refundedAmountMmk||0)))}</td><td className="p-3 capitalize">{o.status.replace('_',' ')}</td></tr>
                   ))}
                 </tbody>
               </table>
