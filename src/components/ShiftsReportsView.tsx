@@ -112,7 +112,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       return true;
     }
     const diffDays = (now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24);
-    return dateRange === '7d' ? diffDays <= 7 : diffDays <= 30;
+    return diffDays >= 0 && (dateRange === '7d' ? diffDays < 7 : diffDays < 30);
   };
 
   const scopedOrders = useMemo(
@@ -162,7 +162,14 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       paymentTotals[order.paymentMethod] += net;
       if (order.paymentMethod === 'cash') cashGross += net;
       else if (order.paymentMethod === 'credit') creditGross += net;
-      else digitalGross += net;
+      else if (order.paymentMethod === 'split') {
+        const splitTotal = Math.max(0, (order.splitCashMmk || 0) + (order.splitDigitalMmk || 0));
+        if (splitTotal > 0) {
+          const splitCashNet = Math.round(net * (order.splitCashMmk || 0) / splitTotal);
+          cashGross += splitCashNet;
+          digitalGross += net - splitCashNet;
+        } else digitalGross += net;
+      } else digitalGross += net;
       const key = order.cashierId || (order.cashierName ? `legacy-name:${order.cashierName}` : 'unassigned');
       const name = order.cashierName || 'Unassigned (legacy)';
       const cashier = byCashier.get(key) || { key, name, orders: 0, gross: 0, refunds: 0, net: 0, cash: 0, digital: 0, credit: 0 };
@@ -172,7 +179,14 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
       cashier.net += net;
       if (order.paymentMethod === 'cash') cashier.cash += net;
       else if (order.paymentMethod === 'credit') cashier.credit += net;
-      else cashier.digital += net;
+      else if (order.paymentMethod === 'split') {
+        const splitTotal = Math.max(0, (order.splitCashMmk || 0) + (order.splitDigitalMmk || 0));
+        if (splitTotal > 0) {
+          const splitCashNet = Math.round(net * (order.splitCashMmk || 0) / splitTotal);
+          cashier.cash += splitCashNet;
+          cashier.digital += net - splitCashNet;
+        } else cashier.digital += net;
+      } else cashier.digital += net;
       byCashier.set(key, cashier);
       const day = order.createdAt.slice(0, 10);
       const daily = byDay.get(day) || { day, orders: 0, gross: 0, refunds: 0, net: 0 };
