@@ -4,8 +4,9 @@ type DetectedBarcode = { rawValue?: string };
 type BarcodeDetectorLike = {
   detect: (source: HTMLVideoElement) => Promise<DetectedBarcode[]>;
 };
-type BarcodeDetectorConstructor = new (options?: { formats?: string[] }) => BarcodeDetectorLike & {
-  detect: (source: HTMLVideoElement) => Promise<DetectedBarcode[]>;
+type BarcodeDetectorConstructor = {
+  new (options?: { formats?: string[] }): BarcodeDetectorLike;
+  getSupportedFormats?: () => Promise<string[]>;
 };
 
 type Props = {
@@ -21,6 +22,8 @@ export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
   const activeRef = useRef(true);
   const [error, setError] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
+  const onDetectedRef = useRef(onDetected);
+  onDetectedRef.current = onDetected;
 
   useEffect(() => {
     activeRef.current = true;
@@ -84,7 +87,7 @@ export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
               const value = results.find((item) => item.rawValue?.trim())?.rawValue?.trim();
               if (value && activeRef.current) {
                 stopCamera();
-                onDetected(value);
+                onDetectedRef.current(value);
                 return;
               }
             } catch {
@@ -112,7 +115,7 @@ export default function BarcodeCameraScanner({ onDetected, onClose }: Props) {
 
     void start();
     return stopCamera;
-  }, [onDetected]);
+  }, []);
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/80 p-3 sm:p-6" role="dialog" aria-modal="true" aria-label="Camera barcode scanner">
