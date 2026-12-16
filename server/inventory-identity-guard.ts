@@ -3,12 +3,12 @@ import type { Product, ProductVariant } from '../src/types/pos.ts';
 export type VariantIdentityInput = Pick<ProductVariant, 'sku' | 'barcode'> & { id?: string };
 
 export function normalizeSkuIdentity(value: unknown): string {
-  return String(value ?? '').trim().replace(/\\s+/g, '').toUpperCase();
+  return String(value ?? '').trim().replace(/\s+/g, '').toUpperCase();
 }
 
 export function normalizeBarcodeIdentity(value: unknown): string {
   // Preserve punctuation and leading zeroes; only remove scanner/input whitespace.
-  return String(value ?? '').trim().replace(/\\s+/g, '');
+  return String(value ?? '').trim().replace(/\s+/g, '');
 }
 
 /**
