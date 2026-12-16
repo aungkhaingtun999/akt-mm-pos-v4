@@ -25,6 +25,7 @@ test('full restore preserves the currently active Super Admin credentials and MF
     'superAdminTotpSecretAuthTag',
     'superAdminTotpLastCounter',
     'superAdminRecoveryCodeHashes',
+    'superAdminRecoveryTokenHash',
   ]) {
     assert.ok(route.includes("'" + key + "'"), 'missing preserved security field: ' + key);
   }

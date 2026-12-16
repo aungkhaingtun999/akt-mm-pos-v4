@@ -406,6 +406,8 @@ export interface PlatformConfig {
   superAdminTotpSecretAuthTag?: string;
   superAdminTotpLastCounter?: number;
   superAdminRecoveryCodeHashes?: string[];
+  /** SHA-256 hash of the last consumed one-time environment recovery token. */
+  superAdminRecoveryTokenHash?: string;
   broadcastNotice?: string;
 }
 

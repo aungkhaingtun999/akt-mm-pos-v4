@@ -1295,6 +1295,72 @@ export async function startServer() {
     res.json({ token, user });
   });
 
+  // Explicit, one-time Super Admin MFA recovery. This resets only MFA enrollment;
+  // it never changes the password or creates an authenticated session.
+  app.post('/api/auth/super-admin/2fa/recover', (req, res) => {
+    const db = ensureDb();
+    const rateKey = `${SUPER_ADMIN_MFA_RATE_PREFIX}recovery::${req.ip || 'local'}`;
+    const lock = checkLoginLockout(rateKey);
+    if (lock.locked) {
+      res.status(429).json({ error: `Too many recovery attempts. Try again in ${lock.retryAfterSec} seconds.` });
+      return;
+    }
+
+    const body = req.body as {
+      password?: string;
+      recoveryToken?: string;
+      confirmationText?: string;
+    };
+    const configuredToken = process.env.SUPER_ADMIN_2FA_RECOVERY_TOKEN?.trim() || '';
+    if (Buffer.byteLength(configuredToken, 'utf8') < 32) {
+      res.status(503).json({ error: 'Super Admin recovery is not configured. Set SUPER_ADMIN_2FA_RECOVERY_TOKEN to a random value of at least 32 characters.' });
+      return;
+    }
+
+    const suppliedToken = typeof body.recoveryToken === 'string' ? body.recoveryToken.trim() : '';
+    const suppliedPassword = typeof body.password === 'string' ? body.password : '';
+    const tokenHash = crypto.createHash('sha256').update(configuredToken, 'utf8').digest('hex');
+    const tokenValid = verifySecretConstantTime(suppliedToken, configuredToken);
+    const tokenUnused = !db.platformConfig.superAdminRecoveryTokenHash ||
+      !verifySecretConstantTime(tokenHash, db.platformConfig.superAdminRecoveryTokenHash);
+    const envPass = getEnvSuperAdminPassword();
+    const passwordValid = envPass
+      ? verifySecretConstantTime(suppliedPassword, envPass)
+      : verifyPassword(suppliedPassword, db.platformConfig?.superAdminPasswordHash);
+
+    if (body.confirmationText !== 'RESET SUPER ADMIN 2FA' ||
+        !tokenValid || !tokenUnused || !passwordValid ||
+        db.platformConfig.superAdminTotpEnabled !== true) {
+      const fail = recordFailedLogin(rateKey);
+      res.status(fail.locked ? 429 : 401).json({
+        error: fail.locked
+          ? `Too many recovery attempts. Locked for ${fail.retryAfterSec} seconds.`
+          : 'Super Admin recovery authorization failed.',
+      });
+      return;
+    }
+
+    // Persist the consumed-token hash with the MFA reset so the same token cannot
+    // be replayed after a server restart. A newly generated token is required
+    // for any later recovery operation.
+    db.platformConfig.superAdminRecoveryTokenHash = tokenHash;
+    db.platformConfig.superAdminTotpEnabled = false;
+    delete db.platformConfig.superAdminTotpSecretEncrypted;
+    delete db.platformConfig.superAdminTotpSecretIv;
+    delete db.platformConfig.superAdminTotpSecretAuthTag;
+    delete db.platformConfig.superAdminTotpLastCounter;
+    delete db.platformConfig.superAdminRecoveryCodeHashes;
+    clearFailedLogins(rateKey);
+    recordSuperAdminAudit(
+      db,
+      'Super Admin 2FA Recovery Authorized',
+      'A one-time environment recovery token and the existing Super Admin password were verified. Previous MFA credentials were invalidated; password credentials were retained.',
+      db.platformConfig.superAdminName,
+    );
+    saveDb(db);
+    res.json({ ok: true, requiresEnrollment: true, message: 'MFA recovery completed. Sign in with the existing Super Admin password to enroll a new authenticator.' });
+  });
+
   // Confirm a first-time or migrated Super Admin authenticator enrollment.
   app.post('/api/auth/super-admin/2fa/enroll/confirm', (req, res) => {
     const db = ensureDb();
@@ -1775,6 +1841,7 @@ export async function startServer() {
       'superAdminTotpSecretAuthTag',
       'superAdminTotpLastCounter',
       'superAdminRecoveryCodeHashes',
+      'superAdminRecoveryTokenHash',
     ] as const;
     for (const key of securityKeys) {
       const currentValue = currentSecurity?.[key];
