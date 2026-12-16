@@ -198,20 +198,21 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
               <div className="p-4">
                 <div className="flex items-start gap-3">
                   {reviewable && (
-                    <label
-                      htmlFor={`approval-select-${request.id}`}
-                      className="mt-0.5 flex h-11 w-11 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-xl border border-slate-200 bg-white active:bg-emerald-50"
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={selected}
                       aria-label={`Select ${request.summary}`}
+                      onClick={() => toggleSelected(request.id)}
+                      disabled={batchBusy || Boolean(busyId)}
+                      className={`mt-0.5 flex h-12 w-12 shrink-0 touch-manipulation items-center justify-center rounded-xl border-2 transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                        selected
+                          ? 'border-emerald-700 bg-emerald-700 text-white'
+                          : 'border-slate-400 bg-white text-transparent active:border-emerald-600'
+                      }`}
                     >
-                      <input
-                        id={`approval-select-${request.id}`}
-                        type="checkbox"
-                        checked={selected}
-                        onChange={() => toggleSelected(request.id)}
-                        disabled={batchBusy || Boolean(busyId)}
-                        className="h-6 w-6 cursor-pointer rounded border-slate-300 accent-emerald-700"
-                      />
-                    </label>
+                      <Check className="h-6 w-6" aria-hidden="true" />
+                    </button>
                   )}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-start justify-between gap-2">
