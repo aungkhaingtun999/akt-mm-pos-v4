@@ -53,3 +53,13 @@ jobs:
       - run: node --experimental-strip-types --test tests/sqlite-restore-safety-rehearsal.test.ts
       - run: node --experimental-strip-types --test tests/sqlite-outbox-poc.test.ts
       - run: node --experimental-strip-types --test tests/sqlite-cloud-reconnect-idempotency.test.ts
+
+  sqlite-restore-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+      - name: Run SQLite restore safety rehearsal on Windows
+        run: node --experimental-strip-types --test tests/sqlite-restore-safety-rehearsal.test.ts
