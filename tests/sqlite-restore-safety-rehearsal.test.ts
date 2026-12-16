@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 
-type RestoreHooks = { beforeSwap?: () => void; afterLiveMoved?: () => void; afterCandidatePromoted?: () => void; beforeSnapshot?: () => void; beforeStageCopy?: () => void };
+type RestoreHooks = { beforeSwap?: () => void; afterLiveMoved?: () => void; afterCandidatePromoted?: () => void; beforeSnapshot?: () => void; beforeStageCopy?: () => void; afterStageCopy?: (stagedPath: string) => void };
 
 function withDirectory(run: (directory: string) => void): void {
   const directory = mkdtempSync(path.join(tmpdir(), 'akt-mm-restore-'));
@@ -83,6 +83,8 @@ function restoreForTest(live: string, candidate: string, expectedSha256: string,
     snapshot(live, safety);
     hooks.beforeStageCopy?.();
     copyFileSync(candidate, staged);
+    hooks.afterStageCopy?.(staged);
+    assert.equal(sha256(staged), expectedSha256, 'staged restore copy must still match the independently supplied manifest digest');
     assertHealthy(staged);
     hooks.beforeSwap?.();
     renameSync(live, displaced);
@@ -404,6 +406,30 @@ test('staging ENOSPC failure preserves live DB and keeps the verified safety sna
     assert.equal(readValue(live, 'candidate-row'), undefined);
     assertHealthy(live);
     assertHealthy(safety);
+    assert.equal(existsSync(lock), false);
+  });
+});
+
+
+test('staged restore copy is re-hashed before promotion to prevent candidate change between validation and copy', () => {
+  withDirectory((directory) => {
+    const live = path.join(directory, 'live.sqlite');
+    const candidateSource = path.join(directory, 'candidate-source.sqlite');
+    const candidate = path.join(directory, 'candidate.sqlite');
+    const lock = path.join(directory, 'app.lock');
+    addRow(live, 'tenant-A', 'live-row', 'original');
+    addRow(candidateSource, 'tenant-A', 'candidate-row', 'candidate');
+    snapshot(candidateSource, candidate);
+    const expectedDigest = sha256(candidate);
+
+    assert.throws(() => restoreForTest(live, candidate, expectedDigest, lock, {
+      afterStageCopy: (stagedPath) => writeFileSync(stagedPath, 'tampered after initial candidate validation'),
+    }), /staged restore copy must still match/u);
+
+    assert.equal(readValue(live, 'live-row'), 'original');
+    assert.equal(readValue(live, 'candidate-row'), undefined);
+    assertHealthy(live);
+    assertHealthy(path.join(directory, 'pre-restore-live.sqlite'));
     assert.equal(existsSync(lock), false);
   });
 });
