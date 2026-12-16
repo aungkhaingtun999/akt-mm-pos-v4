@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -61,7 +61,7 @@ function assertHealthy(file: string): void {
 function acquireProcessLock(lockPath: string): () => void {
   const fd = openSync(lockPath, 'wx');
   writeFileSync(fd, String(process.pid));
-  return () => closeSync(fd);
+  return () => { closeSync(fd); unlinkSync(lockPath); };
 }
 
 /**
@@ -121,7 +121,6 @@ test('restore validates candidate, snapshots live DB, and atomically promotes st
     assert.equal(readValue(live, 'old-row'), undefined);
     assertHealthy(live);
     assertHealthy(path.join(directory, 'pre-restore-live.sqlite'));
-    assert.equal(existsSync(lock), true, 'lock file remains as an observable lock artifact in this test harness');
   });
 });
 
