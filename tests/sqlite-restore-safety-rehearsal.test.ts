@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-type RestoreHooks = { beforeSwap?: () => void; afterLiveMoved?: () => void };
+type RestoreHooks = { beforeSwap?: () => void; afterLiveMoved?: () => void; afterCandidatePromoted?: () => void };
 
 function withDirectory(run: (directory: string) => void): void {
   const directory = mkdtempSync(path.join(tmpdir(), 'akt-mm-restore-'));
@@ -86,6 +86,7 @@ function restoreForTest(live: string, candidate: string, expectedSha256: string,
     liveMoved = true;
     hooks.afterLiveMoved?.();
     renameSync(staged, live);
+    hooks.afterCandidatePromoted?.();
     assertHealthy(live);
     rmSync(displaced, { force: true });
   } catch (error) {
@@ -96,6 +97,7 @@ function restoreForTest(live: string, candidate: string, expectedSha256: string,
     if (!existsSync(live) && existsSync(safety)) copyFileSync(safety, live);
     throw error;
   } finally {
+    if (existsSync(staged)) rmSync(staged, { force: true });
     release();
   }
 }
@@ -211,5 +213,30 @@ test('restore lock is released after validation failure', () => {
     release();
     assert.equal(existsSync(lock), false);
     assert.equal(readValue(live, 'live-row'), 'must-survive');
+  });
+});
+
+
+test('failure after candidate promotion rolls back to the original live database', () => {
+  withDirectory((directory) => {
+    const live = path.join(directory, 'live.sqlite');
+    const candidateSource = path.join(directory, 'candidate-source.sqlite');
+    const candidate = path.join(directory, 'candidate.sqlite');
+    const lock = path.join(directory, 'app.lock');
+    const staged = path.join(directory, 'staged-live.sqlite');
+    addRow(live, 'tenant-A', 'live-row', 'original');
+    addRow(candidateSource, 'tenant-A', 'new-row', 'candidate');
+    snapshot(candidateSource, candidate);
+
+    assert.throws(() => restoreForTest(live, candidate, sha256(candidate), lock, {
+      afterCandidatePromoted: () => { throw new Error('injected failure after candidate promotion'); },
+    }), /injected failure after candidate promotion/u);
+
+    assert.equal(readValue(live, 'live-row'), 'original');
+    assert.equal(readValue(live, 'new-row'), undefined);
+    assert.equal(existsSync(staged), false);
+    assert.equal(existsSync(lock), false);
+    assertHealthy(live);
+    assertHealthy(path.join(directory, 'pre-restore-live.sqlite'));
   });
 });
