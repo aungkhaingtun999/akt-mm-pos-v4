@@ -254,6 +254,10 @@ try {
 
   const checkerContext = await browser.newContext();
   const checkerPage = await checkerContext.newPage();
+  checkerPage.on('close', () => console.error('E2E: checker page closed unexpectedly'));
+  checkerPage.on('crash', () => console.error('E2E: checker page crashed'));
+  checkerPage.on('pageerror', (error) => console.error('E2E CHECKER PAGE ERROR:', error.message));
+  checkerPage.on('console', (message) => { if (message.type() === 'error') console.error('E2E CHECKER CONSOLE ERROR:', message.text()); });
   checkerPage.setDefaultTimeout(12000);
   await checkerPage.goto(baseUrl, { waitUntil: 'commit' });
   await checkerPage.locator('input[type="email"]').waitFor({ timeout: 15000 });
