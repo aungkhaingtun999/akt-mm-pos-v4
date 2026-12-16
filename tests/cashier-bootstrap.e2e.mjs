@@ -313,6 +313,31 @@ try {
     const otherVariant = otherProduct.variants.find((variant) => variant.id === remainingItem.variantId);
     assert.equal(otherVariant.priceMmk, remainingItem.expectedPriceMmk,
       'An unreviewed variant price must remain unchanged.');
+
+    // Reject the remaining variant independently and prove its POS price is untouched.
+    const rejectVariantButton = requestArticle.getByRole('button', { name: 'Reject this variant', exact: true }).first();
+    await rejectVariantButton.waitFor({ state: 'visible' });
+    const rejectResponsePromise = checkerPage.waitForResponse((response) =>
+      response.url().endsWith(`/api/inventory-approvals/${bulkRequest.id}/review`) &&
+      response.request().method() === 'POST'
+    );
+    const [rejectResponse] = await Promise.all([
+      rejectResponsePromise,
+      rejectVariantButton.click(),
+    ]);
+    assert.equal(rejectResponse.status(), 200, 'Independent Checker rejection should succeed.');
+    const rejectBody = await rejectResponse.json();
+    const rejectedItemKey = `${remainingItem.productId}:${remainingItem.variantId}`;
+    assert.equal(rejectBody.request.itemReviews[rejectedItemKey].status, 'rejected',
+      'The remaining variant must receive its own rejected decision.');
+    assert.equal(rejectBody.request.status, 'rejected',
+      'The parent request must become rejected after the remaining variant is rejected.');
+    const rejectedDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
+    const rejectedProduct = rejectedDb.products.find((product) => product.id === remainingItem.productId);
+    const rejectedVariant = rejectedProduct.variants.find((variant) => variant.id === remainingItem.variantId);
+    assert.equal(rejectedVariant.priceMmk, remainingItem.expectedPriceMmk,
+      'A rejected variant price must remain unchanged.');
+    console.log('E2E: independently rejected variant remains at its original POS price');
   }
   await makerContext.close();
   await checkerContext.close();
