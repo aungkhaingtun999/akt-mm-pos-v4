@@ -1759,6 +1759,29 @@ export async function startServer() {
       return;
     }
     const restoredDatabase = backup.database as PosDatabase;
+    // Full business restore must never roll back the currently active Super Admin
+    // credentials or MFA state. Backups may be older than a later password/2FA
+    // enrollment, rotation, recovery-code use, or replay-counter update.
+    const currentSecurity = currentDb.platformConfig;
+    const restoredPlatformConfig = { ...restoredDatabase.platformConfig };
+    const securityKeys = [
+      'superAdminPasswordHash',
+      'superAdminPasswordConfigured',
+      'superAdminEnvControlled',
+      'superAdminName',
+      'superAdminTotpEnabled',
+      'superAdminTotpSecretEncrypted',
+      'superAdminTotpSecretIv',
+      'superAdminTotpSecretAuthTag',
+      'superAdminTotpLastCounter',
+      'superAdminRecoveryCodeHashes',
+    ] as const;
+    for (const key of securityKeys) {
+      const currentValue = currentSecurity?.[key];
+      if (currentValue === undefined) delete restoredPlatformConfig[key];
+      else restoredPlatformConfig[key] = currentValue as never;
+    }
+    restoredDatabase.platformConfig = restoredPlatformConfig;
     recordAudit(restoredDatabase, req, {
       tenantName: 'Platform Global',
       action: 'Full Application Backup Restored',
