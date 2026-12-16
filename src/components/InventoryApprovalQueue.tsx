@@ -30,7 +30,7 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
   const reviewableRequests = useMemo(() => requests.filter((request) =>
     canReview && request.status === 'pending' && request.makerId !== currentUserId
   ), [requests, canReview, currentUserId]);
-  const reviewTargets = reviewableRequests.flatMap((request) => {
+  const reviewTargets: Array<{ token: string; requestId: string; itemKey?: string; label: string }> = reviewableRequests.flatMap((request) => {
     if (request.action === 'bulk_price_update' && Array.isArray(request.payload.items)) {
       return (request.payload.items as Array<Record<string, unknown>>).flatMap((item) => {
         const itemKey = `${String(item.productId)}:${String(item.variantId)}`;
