@@ -258,25 +258,44 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                     customer_special: 'Customer Special', promotion: 'Promotion',
                     wholesale: 'Wholesale Tier', minimum: 'Minimum Selling Price',
                   };
-                  const date = (value: unknown) => value ? new Date(String(value)).toLocaleDateString() : '—';
+                  const date = (value: unknown) => value ? new Date(String(value)).toLocaleString() : '—';
                   const product = products.find((item) => item.id === payload.productId);
                   const variant = product?.variants.find((item) => item.id === payload.variantId);
                   const customer = payload.customerId ? customers.find((item) => item.id === payload.customerId) : undefined;
                   const oldPrice = before.kind === 'minimum' ? before.minimumSellingPriceMmk : before.unitPriceMmk;
                   const newPrice = payload.kind === 'minimum' ? payload.minimumSellingPriceMmk : payload.unitPriceMmk;
                   return (
-                    <div className="mt-4 rounded-xl bg-slate-50 p-3">
-                      <div className="flex flex-wrap justify-between gap-2 text-xs font-semibold text-slate-800">
-                        <span>{kindLabels[String(payload.kind)] || String(payload.kind)}</span>
-                        <span>Version {String(payload.version ?? '—')}</span>
+                    <div className="mt-4 space-y-3 rounded-xl border border-blue-100 bg-blue-50/50 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">Pricing Rule Comparison</span>
+                        <span className="text-[10px] text-slate-500">{kindLabels[String(payload.kind)] || String(payload.kind)}</span>
                       </div>
-                      <div className="mt-3 grid grid-cols-2 gap-2">
-                        <div className="rounded-lg bg-white p-3"><p className="text-[10px] text-slate-500">Previous</p><p className="mt-1 text-sm font-bold">{before.id ? money(oldPrice) : 'New rule'}</p></div>
-                        <div className="rounded-lg bg-white p-3"><p className="text-[10px] text-emerald-700">Proposed</p><p className="mt-1 text-sm font-bold text-emerald-800">{money(newPrice)}</p></div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="rounded-lg bg-white p-3">
+                          <p className="text-[10px] font-semibold uppercase text-slate-500">Previous approved rule</p>
+                          <p className="mt-1 text-xs font-semibold text-slate-800">{before.id ? `Version ${String(before.version ?? '—')}` : 'New rule — no previous version'}</p>
+                          <p className="mt-1 text-sm font-bold text-slate-700">{before.id ? money(oldPrice) : '—'}</p>
+                          <p className="mt-1 text-[10px] text-slate-500">Effective: {before.id ? date(before.effectiveFrom) : '—'}{before.effectiveTo ? ` → ${date(before.effectiveTo)}` : ''}</p>
+                        </div>
+                        <div className="rounded-lg bg-white p-3">
+                          <p className="text-[10px] font-semibold uppercase text-blue-700">Proposed rule</p>
+                          <p className="mt-1 text-xs font-semibold text-slate-800">Version {String(payload.version ?? '—')}</p>
+                          <p className="mt-1 text-sm font-bold text-blue-800">{money(newPrice)}</p>
+                          <p className="mt-1 text-[10px] text-slate-500">Effective: {date(payload.effectiveFrom)}{payload.effectiveTo ? ` → ${date(payload.effectiveTo)}` : ''}</p>
+                        </div>
                       </div>
-                      <p className="mt-3 text-xs text-slate-600">{product?.title || 'Unknown product'} · {variant?.title || 'Unknown variant'}</p>
-                      {customer && <p className="mt-1 text-xs text-slate-600">Customer: {customer.name}</p>}
-                      <p className="mt-1 text-[11px] text-slate-500">Effective: {date(payload.effectiveFrom)}{payload.effectiveTo ? ` – ${date(payload.effectiveTo)}` : ''}</p>
+                      <div className="grid grid-cols-1 gap-1 text-[11px] text-slate-600">
+                        <div>Product: <strong className="text-slate-800">{product?.title || 'Unknown product'}</strong></div>
+                        <div>Variant: <strong className="text-slate-800">{variant?.title || 'Unknown variant'}</strong></div>
+                        {Boolean(payload.customerId) && <div>Customer: <strong className="text-slate-800">{customer?.name || 'Unknown customer'}</strong></div>}
+                        {Boolean(payload.minQuantity !== undefined) && <div>Minimum quantity: <strong>{String(payload.minQuantity)}</strong></div>}
+                        <div>Rule ID: <span className="font-mono">{String(payload.ruleId || '—')}</span></div>
+                      </div>
+                      {Boolean(before.id) && oldPrice !== undefined && newPrice !== undefined && (
+                        <div className="text-[11px] font-medium text-slate-700">
+                          Price change: {Number(newPrice) > Number(oldPrice) ? 'Increase' : Number(newPrice) < Number(oldPrice) ? 'Decrease' : 'No price change'}
+                        </div>
+                      )}
                     </div>
                   );
                 })() : (
