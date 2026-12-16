@@ -254,11 +254,12 @@ try {
 
   const checkerContext = await browser.newContext();
   const checkerPage = await checkerContext.newPage();
-  checkerPage.on('close', () => console.error('E2E: checker page closed unexpectedly'));
+  checkerPage.on('close', () => console.error('E2E: checker page closed during cleanup or test'));
   checkerPage.on('crash', () => console.error('E2E: checker page crashed'));
   checkerPage.on('pageerror', (error) => console.error('E2E CHECKER PAGE ERROR:', error.message));
   checkerPage.on('console', (message) => { if (message.type() === 'error') console.error('E2E CHECKER CONSOLE ERROR:', message.text()); });
   checkerPage.setDefaultTimeout(12000);
+  console.log('E2E: Checker page created; navigating to login');
   await checkerPage.goto(baseUrl, { waitUntil: 'commit' });
   await checkerPage.locator('input[type="email"]').waitFor({ timeout: 15000 });
   await checkerPage.locator('input[type="email"]').fill(owner.email);
@@ -266,19 +267,29 @@ try {
   const checkerBootstrapPromise = checkerPage.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
   );
+  console.log('E2E: Checker login submitted');
   await checkerPage.getByRole('button', { name: 'Continue' }).click();
   const checkerBootstrapResponse = await checkerBootstrapPromise;
   assert.equal(checkerBootstrapResponse.status(), 200, 'Checker bootstrap should succeed.');
+  console.log('E2E: Checker bootstrap succeeded');
   await checkerPage.getByRole('button', { name: 'Admin Control' }).click();
+  console.log('E2E: Checker opened Admin Control');
   await checkerPage.getByRole('button', { name: /Approval Queue/ }).click();
+  console.log('E2E: Checker opened Approval Queue');
   const requestArticle = checkerPage.locator('article').filter({ hasText: bulkRequest.summary });
   await requestArticle.waitFor({ state: 'visible' });
+  const approveVariantButton = requestArticle.getByRole('button', { name: 'Approve this variant', exact: true });
+  const approveVariantCount = await approveVariantButton.count();
+  console.log(`E2E: Matching request visible; approve-variant button count=${approveVariantCount}`);
+  assert.equal(approveVariantCount, 1, 'Expected exactly one independently approvable variant in the bulk request.');
   const reviewResponsePromise = checkerPage.waitForResponse((response) =>
     response.url().endsWith(`/api/inventory-approvals/${bulkRequest.id}/review`) &&
     response.request().method() === 'POST'
   );
-  await requestArticle.getByRole('button', { name: 'Approve this variant', exact: true }).click();
-  const reviewResponse = await reviewResponsePromise;
+  const [reviewResponse] = await Promise.all([
+    reviewResponsePromise,
+    approveVariantButton.click(),
+  ]);
   assert.equal(reviewResponse.status(), 200, 'Independent Checker approval should succeed.');
   const reviewBody = await reviewResponse.json();
   assert.equal(reviewBody.request.status, 'approved');
