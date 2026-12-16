@@ -164,8 +164,8 @@ test('bulk pricing approval card summarizes variants and hides raw JSON by defau
 
 test('mobile approval selection has a 44px touch target and remains associated with its checkbox', () => {
   assert.match(queue, /h-11 w-11 shrink-0 cursor-pointer touch-manipulation/u);
-  assert.match(queue, /htmlFor=\{\`approval-select-\$\{request\.id\}\`\}/u);
-  assert.match(queue, /id=\{\`approval-select-\$\{request\.id\}\`\}/u);
+  assert.ok(queue.includes('htmlFor={`approval-select-${request.id}`}'));
+  assert.ok(queue.includes('id={`approval-select-${request.id}`}'));
   assert.match(queue, /onChange=\{\(\) => toggleSelected\(request\.id\)\}/u);
 });
 
