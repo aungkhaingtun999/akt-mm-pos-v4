@@ -161,3 +161,18 @@ test('bulk pricing approval card summarizes variants and hides raw JSON by defau
   assert.match(queue, /more variants/u);
   assert.doesNotMatch(queue, /JSON\.stringify\(request\.payload, null, 2\)[\s\S]*bulk_price_update/u);
 });
+
+test('mobile approval selection has a 44px touch target and remains associated with its checkbox', () => {
+  assert.match(queue, /h-11 w-11 shrink-0 cursor-pointer touch-manipulation/u);
+  assert.ok(queue.includes('htmlFor={`approval-select-${request.id}`}'));
+  assert.ok(queue.includes('id={`approval-select-${request.id}`}'));
+  assert.match(queue, /onChange=\{\(\) => toggleSelected\(request\.id\)\}/u);
+});
+
+test('bulk pricing variants can be expanded and collapsed on mobile', () => {
+  assert.match(queue, /expandedBulkIds\.includes\(request\.id\) \? bulkItems : bulkItems\.slice\(0, 4\)/u);
+  assert.match(queue, /aria-expanded=\{expandedBulkIds\.includes\(request\.id\)\}/u);
+  assert.match(queue, /Show \$\{bulkItems\.length - 4\} more variants/u);
+  assert.match(queue, /Show fewer variants/u);
+  assert.match(queue, /setExpandedBulkIds/u);
+});
