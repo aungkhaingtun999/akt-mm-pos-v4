@@ -433,3 +433,29 @@ test('staged restore copy is re-hashed before promotion to prevent candidate cha
     assert.equal(existsSync(lock), false);
   });
 });
+
+
+test('existing pre-restore safety snapshot is never overwritten by a new restore attempt', () => {
+  withDirectory((directory) => {
+    const live = path.join(directory, 'live.sqlite');
+    const candidateSource = path.join(directory, 'candidate-source.sqlite');
+    const candidate = path.join(directory, 'candidate.sqlite');
+    const lock = path.join(directory, 'app.lock');
+    const safety = path.join(directory, 'pre-restore-live.sqlite');
+    addRow(live, 'tenant-A', 'live-row', 'original');
+    addRow(candidateSource, 'tenant-A', 'candidate-row', 'candidate');
+    addRow(safety, 'tenant-A', 'previous-safety-row', 'preserve-this-backup');
+    snapshot(candidateSource, candidate);
+    const priorSafetyDigest = sha256(safety);
+
+    assert.throws(() => restoreForTest(live, candidate, sha256(candidate), lock));
+
+    assert.equal(readValue(live, 'live-row'), 'original');
+    assert.equal(readValue(live, 'candidate-row'), undefined);
+    assert.equal(readValue(safety, 'previous-safety-row'), 'preserve-this-backup');
+    assert.equal(sha256(safety), priorSafetyDigest);
+    assertHealthy(live);
+    assertHealthy(safety);
+    assert.equal(existsSync(lock), false);
+  });
+});
