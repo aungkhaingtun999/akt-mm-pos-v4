@@ -68,7 +68,7 @@ function acquireProcessLock(lockPath: string): () => void {
  * Test-only restore rehearsal. This is deliberately not imported by server.ts.
  * It models validation + safety snapshot + same-volume rename and rollback.
  */
-function restoreForTest(live: string, candidate: string, lockPath: string, hooks: RestoreHooks = {}): void {
+function restoreForTest(live: string, candidate: string, expectedSha256: string, lockPath: string, hooks: RestoreHooks = {}): void {
   const release = acquireProcessLock(lockPath);
   const directory = path.dirname(live);
   const safety = path.join(directory, `pre-restore-${path.basename(live)}`);
@@ -77,8 +77,7 @@ function restoreForTest(live: string, candidate: string, lockPath: string, hooks
   let liveMoved = false;
   try {
     assertHealthy(candidate);
-    const expectedDigest = sha256(candidate);
-    assert.equal(sha256(candidate), expectedDigest);
+    assert.equal(sha256(candidate), expectedSha256, 'candidate SHA-256 must match the independently supplied manifest digest');
     snapshot(live, safety);
     copyFileSync(candidate, staged);
     assertHealthy(staged);
@@ -90,7 +89,10 @@ function restoreForTest(live: string, candidate: string, lockPath: string, hooks
     assertHealthy(live);
     rmSync(displaced, { force: true });
   } catch (error) {
-    if (liveMoved && !existsSync(live) && existsSync(displaced)) renameSync(displaced, live);
+    if (liveMoved && existsSync(displaced)) {
+      if (existsSync(live)) rmSync(live, { force: true });
+      renameSync(displaced, live);
+    }
     if (!existsSync(live) && existsSync(safety)) copyFileSync(safety, live);
     throw error;
   } finally {
@@ -115,7 +117,7 @@ test('restore validates candidate, snapshots live DB, and atomically promotes st
     addRow(candidateSource, 'tenant-A', 'new-row', 'restored-value');
     snapshot(candidateSource, candidate);
 
-    restoreForTest(live, candidate, lock);
+    restoreForTest(live, candidate, sha256(candidate), lock);
 
     assert.equal(readValue(live, 'new-row'), 'restored-value');
     assert.equal(readValue(live, 'old-row'), undefined);
@@ -132,7 +134,7 @@ test('invalid candidate is rejected before live database is changed', () => {
     addRow(live, 'tenant-A', 'live-row', 'must-survive');
     writeFileSync(candidate, 'not a sqlite database');
 
-    assert.throws(() => restoreForTest(live, candidate, lock));
+    assert.throws(() => restoreForTest(live, candidate, '0'.repeat(64), lock));
     assert.equal(readValue(live, 'live-row'), 'must-survive');
     assertHealthy(live);
   });
@@ -148,7 +150,7 @@ test('failure after live file is displaced restores the original live database',
     addRow(candidateSource, 'tenant-A', 'new-row', 'candidate');
     snapshot(candidateSource, candidate);
 
-    assert.throws(() => restoreForTest(live, candidate, lock, {
+    assert.throws(() => restoreForTest(live, candidate, sha256(candidate), lock, {
       afterLiveMoved: () => { throw new Error('injected failure after live displacement'); },
     }), /injected failure/u);
 
