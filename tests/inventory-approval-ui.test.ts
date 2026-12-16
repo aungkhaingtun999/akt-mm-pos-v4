@@ -162,11 +162,12 @@ test('bulk pricing approval card summarizes variants and hides raw JSON by defau
   assert.doesNotMatch(queue, /JSON\.stringify\(request\.payload, null, 2\)[\s\S]*bulk_price_update/u);
 });
 
-test('mobile approval selection has a 44px touch target and remains associated with its checkbox', () => {
-  assert.match(queue, /h-11 w-11 shrink-0 cursor-pointer touch-manipulation/u);
-  assert.ok(queue.includes('htmlFor={`approval-select-${request.id}`}'));
-  assert.ok(queue.includes('id={`approval-select-${request.id}`}'));
-  assert.match(queue, /onChange=\{\(\) => toggleSelected\(request\.id\)\}/u);
+test('mobile approval selection uses an accessible touch-friendly button checkbox', () => {
+  assert.match(queue, /type="button"[\s\S]*?role="checkbox"/u);
+  assert.match(queue, /aria-checked=\{selected\}/u);
+  assert.match(queue, /h-12 w-12 shrink-0 touch-manipulation/u);
+  assert.match(queue, /onClick=\{\(\) => toggleSelected\(request\.id\)\}/u);
+  assert.match(queue, /disabled=\{batchBusy \|\| Boolean\(busyId\)\}/u);
 });
 
 test('bulk pricing variants can be expanded and collapsed on mobile', () => {
