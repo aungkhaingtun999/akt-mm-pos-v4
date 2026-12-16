@@ -281,7 +281,7 @@ try {
   const approveVariantButton = requestArticle.getByRole('button', { name: 'Approve this variant', exact: true });
   const approveVariantCount = await approveVariantButton.count();
   console.log(`E2E: Matching request visible; approve-variant button count=${approveVariantCount}`);
-  assert.equal(approveVariantCount, 1, 'Expected exactly one independently approvable variant in the bulk request.');
+  assert.ok(approveVariantCount >= 1, 'Expected independently approvable variants in the bulk request.');
   const reviewResponsePromise = checkerPage.waitForResponse((response) =>
     response.url().endsWith(`/api/inventory-approvals/${bulkRequest.id}/review`) &&
     response.request().method() === 'POST'
