@@ -172,3 +172,44 @@ test('exclusive process lock refuses a second holder', () => {
     releaseAgain();
   });
 });
+
+
+test('candidate with a mismatched independently supplied digest is rejected before snapshot or swap', () => {
+  withDirectory((directory) => {
+    const live = path.join(directory, 'live.sqlite');
+    const candidateSource = path.join(directory, 'candidate-source.sqlite');
+    const candidate = path.join(directory, 'candidate.sqlite');
+    const lock = path.join(directory, 'app.lock');
+    addRow(live, 'tenant-A', 'live-row', 'must-survive');
+    addRow(candidateSource, 'tenant-A', 'candidate-row', 'candidate');
+    snapshot(candidateSource, candidate);
+    const independentlyExpectedDigest = 'f'.repeat(64);
+
+    assert.notEqual(sha256(candidate), independentlyExpectedDigest);
+    assert.throws(
+      () => restoreForTest(live, candidate, independentlyExpectedDigest, lock),
+      /candidate SHA-256 must match/u,
+    );
+    assert.equal(readValue(live, 'live-row'), 'must-survive');
+    assert.equal(existsSync(path.join(directory, 'pre-restore-live.sqlite')), false);
+    assert.equal(existsSync(lock), false);
+    assertHealthy(live);
+  });
+});
+
+test('restore lock is released after validation failure', () => {
+  withDirectory((directory) => {
+    const live = path.join(directory, 'live.sqlite');
+    const invalidCandidate = path.join(directory, 'invalid.sqlite');
+    const lock = path.join(directory, 'app.lock');
+    addRow(live, 'tenant-A', 'live-row', 'must-survive');
+    writeFileSync(invalidCandidate, 'invalid sqlite bytes');
+
+    assert.throws(() => restoreForTest(live, invalidCandidate, '0'.repeat(64), lock));
+    assert.equal(existsSync(lock), false);
+    const release = acquireProcessLock(lock);
+    release();
+    assert.equal(existsSync(lock), false);
+    assert.equal(readValue(live, 'live-row'), 'must-survive');
+  });
+});
