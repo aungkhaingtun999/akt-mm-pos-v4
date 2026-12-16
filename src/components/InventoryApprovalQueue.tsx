@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, RefreshCw, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Check, CheckCheck, RefreshCw, X } from 'lucide-react';
 import type { Customer, InventoryApprovalRequest, Product } from '../types/pos';
 
 interface InventoryApprovalQueueProps {
@@ -14,18 +14,52 @@ interface InventoryApprovalQueueProps {
   onReview: (requestId: string, decision: 'approve' | 'reject', note: string) => Promise<void>;
 }
 
+type Decision = 'approve' | 'reject';
+
 export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
   requests, products, customers, canReview, currentUserId, loading, error, onRefresh, onReview,
 }) => {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
 
-  const submitReview = async (id: string, decision: 'approve' | 'reject') => {
+  const reviewableRequests = useMemo(() => requests.filter((request) =>
+    canReview && request.status === 'pending' && request.makerId !== currentUserId
+  ), [requests, canReview, currentUserId]);
+  const reviewableIds = reviewableRequests.map((request) => request.id);
+  const selectedReviewableIds = selectedIds.filter((id) => reviewableIds.includes(id));
+  const allSelected = reviewableIds.length > 0 && selectedReviewableIds.length === reviewableIds.length;
+
+  const toggleSelected = (id: string) => {
+    setSelectedIds((current) => current.includes(id)
+      ? current.filter((item) => item !== id)
+      : [...current, id]);
+    setActionError(null);
+    setActionMessage(null);
+  };
+
+  const selectAll = () => {
+    setSelectedIds(reviewableIds);
+    setActionError(null);
+    setActionMessage(null);
+  };
+
+  const clearSelection = () => {
+    setSelectedIds([]);
+    setActionError(null);
+    setActionMessage(null);
+  };
+
+  const submitReview = async (id: string, decision: Decision) => {
     setBusyId(id);
     setActionError(null);
+    setActionMessage(null);
     try {
       await onReview(id, decision, notes[id] || '');
+      setSelectedIds((current) => current.filter((item) => item !== id));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Unable to review this request.');
     } finally {
@@ -33,137 +67,268 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
     }
   };
 
+  const submitBatch = async (decision: Decision) => {
+    const targets = reviewableRequests.filter((request) => selectedReviewableIds.includes(request.id));
+    if (!targets.length || batchBusy) return;
+    const confirmed = window.confirm(
+      decision === 'approve'
+        ? `Approve all ${targets.length} selected request(s)? Each request will be checked and saved separately.`
+        : `Reject all ${targets.length} selected request(s)? Each request will be saved separately.`
+    );
+    if (!confirmed) return;
+
+    setBatchBusy(true);
+    setActionError(null);
+    setActionMessage(null);
+    const failed: string[] = [];
+    let completed = 0;
+    for (const request of targets) {
+      try {
+        await onReview(request.id, decision, notes[request.id] || '');
+        completed += 1;
+        setSelectedIds((current) => current.filter((id) => id !== request.id));
+      } catch (err) {
+        failed.push(`${request.summary}: ${err instanceof Error ? err.message : 'Review failed'}`);
+      }
+    }
+    setBatchBusy(false);
+    if (failed.length) {
+      setActionError(`${completed} completed; ${failed.length} failed. ${failed.slice(0, 2).join(' | ')}`);
+    } else {
+      setActionMessage(`${completed} request(s) ${decision === 'approve' ? 'approved' : 'rejected'} successfully.`);
+    }
+  };
+
+  const money = (value: unknown) => value === undefined || value === null || value === ''
+    ? '—' : `${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MMK`;
+
   return (
-    <section className="space-y-3">
-      <div className="flex items-center justify-between">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-900">
-            {canReview ? 'Maker–Checker Review Queue' : 'My Change Requests'}
-          </h3>
-          <p className="text-[11px] text-slate-500">
-            {canReview
-              ? 'Review requests submitted by other staff. Your own requests cannot be approved.'
-              : 'Your requests remain pending until a different Checker reviews them.'}
-          </p>
+    <section className="space-y-4">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              {canReview ? 'Approval Center' : 'My Change Requests'}
+            </h3>
+            <p className="mt-1 text-xs leading-5 text-slate-500">
+              {canReview
+                ? 'Choose requests to review. Your own requests are excluded.'
+                : 'Your requests remain pending until another Checker reviews them.'}
+            </p>
+          </div>
+          <button type="button" onClick={onRefresh} disabled={loading || batchBusy}
+            aria-label="Refresh approval requests"
+            className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-semibold text-slate-700 disabled:opacity-50">
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
         </div>
-        <button type="button" onClick={onRefresh} disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 disabled:opacity-50">
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </button>
+
+        {canReview && reviewableRequests.length > 0 && (
+          <div className="mt-4 rounded-xl bg-slate-50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-700">
+                {selectedReviewableIds.length} of {reviewableRequests.length} selected
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={selectAll} disabled={batchBusy || allSelected}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-40">
+                  All
+                </button>
+                <button type="button" onClick={clearSelection} disabled={batchBusy || selectedReviewableIds.length === 0}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-40">
+                  Cancel
+                </button>
+              </div>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => void submitBatch('approve')}
+                disabled={batchBusy || selectedReviewableIds.length === 0}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-3 py-3 text-sm font-bold text-white disabled:opacity-40">
+                <CheckCheck className="h-4 w-4" /> Approve selected
+              </button>
+              <button type="button" onClick={() => void submitBatch('reject')}
+                disabled={batchBusy || selectedReviewableIds.length === 0}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-3 py-3 text-sm font-bold text-red-700 disabled:opacity-40">
+                <X className="h-4 w-4" /> Reject selected
+              </button>
+            </div>
+            {batchBusy && <p className="mt-2 text-xs text-slate-500">Reviewing selected requests one by one… Please keep this page open.</p>}
+          </div>
+        )}
       </div>
+
       {(error || actionError) && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-3 text-xs leading-5 text-red-700">
           {actionError || error}
         </div>
       )}
+      {actionMessage && (
+        <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-3 text-xs text-emerald-800">
+          {actionMessage}
+        </div>
+      )}
       {loading && requests.length === 0 && (
-        <div className="rounded-lg border border-slate-200 bg-white p-4 text-xs text-slate-500">Loading approval requests…</div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">Loading approval requests…</div>
       )}
       {!loading && requests.length === 0 && (
-        <div className="rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-500">
           No approval requests found for this store.
         </div>
       )}
+
       <div className="space-y-3">
         {requests.map((request) => {
           const ownRequest = request.makerId === currentUserId;
           const reviewable = canReview && request.status === 'pending' && !ownRequest;
+          const selected = selectedReviewableIds.includes(request.id);
+          const bulkItems = request.action === 'bulk_price_update' && Array.isArray(request.payload.items)
+            ? request.payload.items as Array<Record<string, unknown>> : [];
+          const isBulkPricing = request.action === 'bulk_price_update';
+          const scope = String(request.payload.scope || 'selected');
+          const formula = String(request.payload.formula || 'price adjustment');
+          const amount = Number(request.payload.amount || 0);
+          const formulaLabel = formula === 'increase' ? `Increase ${amount}%`
+            : formula === 'decrease' ? `Decrease ${amount}%`
+            : formula === 'margin' ? `Cost + ${amount}% margin`
+            : formula === 'fixed' ? `Set fixed price: ${money(amount)}` : formula;
           return (
-            <article key={request.id} className="rounded-xl border border-slate-200 bg-white p-4">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <div className="text-xs font-semibold text-slate-900">{request.summary}</div>
-                  <div className="mt-1 text-[11px] text-slate-500">
-                    {request.makerName} · {request.action.replaceAll('_', ' ')} · {new Date(request.createdAt).toLocaleString()}
+            <article key={request.id} className={`overflow-hidden rounded-2xl border bg-white shadow-sm ${selected ? 'border-emerald-400 ring-2 ring-emerald-100' : 'border-slate-200'}`}>
+              <div className="p-4">
+                <div className="flex items-start gap-3">
+                  {reviewable && (
+                    <input type="checkbox" aria-label={`Select ${request.summary}`} checked={selected}
+                      onChange={() => toggleSelected(request.id)}
+                      disabled={batchBusy || Boolean(busyId)}
+                      className="mt-1 h-5 w-5 shrink-0 rounded border-slate-300 accent-emerald-700" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <h4 className="text-sm font-bold leading-5 text-slate-900">{request.summary}</h4>
+                      <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${
+                        request.status === 'approved' ? 'bg-emerald-50 text-emerald-700' :
+                        request.status === 'rejected' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'
+                      }`}>{request.status}</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">{request.makerName} · {request.action.replaceAll('_', ' ')}</p>
+                    <p className="mt-1 text-[11px] text-slate-400">{new Date(request.createdAt).toLocaleString()}</p>
                   </div>
-                  <div className="mt-1 font-mono text-[10px] text-slate-400">{request.id}</div>
                 </div>
-                <span className={`rounded-full px-2 py-1 text-[10px] font-semibold uppercase ${
-                  request.status === 'approved' ? 'bg-emerald-50 text-emerald-700' :
-                  request.status === 'rejected' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-700'
-                }`}>{request.status}</span>
+
+                {isBulkPricing ? (
+                  <div className="mt-4 space-y-3 rounded-xl bg-slate-50 p-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="rounded-lg bg-white p-3">
+                        <p className="text-[10px] font-semibold uppercase text-slate-500">Products / variants</p>
+                        <p className="mt-1 text-lg font-bold text-slate-900">{bulkItems.length}</p>
+                      </div>
+                      <div className="rounded-lg bg-white p-3">
+                        <p className="text-[10px] font-semibold uppercase text-slate-500">Rule</p>
+                        <p className="mt-1 text-sm font-bold text-slate-900">{formulaLabel}</p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2 text-[11px] text-slate-600">
+                      <span className="rounded-full bg-white px-2.5 py-1">Scope: {scope === 'all' ? 'All products' : scope === 'category' ? `Category: ${String(request.payload.category || '—')}` : 'Selected products'}</span>
+                      <span className="rounded-full bg-white px-2.5 py-1">Minimum margin: {Number(request.payload.minimumMarginPct || 0)}%</span>
+                    </div>
+                    <div className="space-y-2">
+                      {bulkItems.slice(0, 4).map((item, index) => {
+                        const product = products.find((entry) => entry.id === item.productId);
+                        const variant = product?.variants.find((entry) => entry.id === item.variantId);
+                        return (
+                          <div key={`${String(item.productId)}:${String(item.variantId)}:${index}`} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2.5">
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-semibold text-slate-800">{product?.title || 'Product'} · {variant?.title || 'Variant'}</p>
+                              <p className="text-[10px] text-slate-500">Before: {money(item.expectedPriceMmk)}</p>
+                            </div>
+                            <div className="shrink-0 text-right">
+                              <p className="text-xs font-bold text-emerald-800">{money(item.priceMmk)}</p>
+                              <p className="text-[10px] text-slate-500">Proposed</p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {bulkItems.length > 4 && <p className="text-center text-[11px] text-slate-500">+ {bulkItems.length - 4} more variants</p>}
+                    </div>
+                  </div>
+                ) : request.action === 'pricing_rule_upsert' ? (() => {
+                  const payload = request.payload;
+                  const before = request.beforeSnapshot || {};
+                  const kindLabels: Record<string, string> = {
+                    customer_special: 'Customer Special', promotion: 'Promotion',
+                    wholesale: 'Wholesale Tier', minimum: 'Minimum Selling Price',
+                  };
+                  const date = (value: unknown) => value ? new Date(String(value)).toLocaleString() : '—';
+                  const product = products.find((item) => item.id === payload.productId);
+                  const variant = product?.variants.find((item) => item.id === payload.variantId);
+                  const customer = payload.customerId ? customers.find((item) => item.id === payload.customerId) : undefined;
+                  const oldPrice = before.kind === 'minimum' ? before.minimumSellingPriceMmk : before.unitPriceMmk;
+                  const newPrice = payload.kind === 'minimum' ? payload.minimumSellingPriceMmk : payload.unitPriceMmk;
+                  return (
+                    <div className="mt-4 space-y-3 rounded-xl border border-blue-100 bg-blue-50/50 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">Pricing Rule Comparison</span>
+                        <span className="text-[10px] text-slate-500">{kindLabels[String(payload.kind)] || String(payload.kind)}</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="rounded-lg bg-white p-3">
+                          <p className="text-[10px] font-semibold uppercase text-slate-500">Previous approved rule</p>
+                          <p className="mt-1 text-xs font-semibold text-slate-800">{before.id ? `Version ${String(before.version ?? '—')}` : 'New rule — no previous version'}</p>
+                          <p className="mt-1 text-sm font-bold text-slate-700">{before.id ? money(oldPrice) : '—'}</p>
+                          <p className="mt-1 text-[10px] text-slate-500">Effective: {before.id ? date(before.effectiveFrom) : '—'}{before.effectiveTo ? ` → ${date(before.effectiveTo)}` : ''}</p>
+                        </div>
+                        <div className="rounded-lg bg-white p-3">
+                          <p className="text-[10px] font-semibold uppercase text-blue-700">Proposed rule</p>
+                          <p className="mt-1 text-xs font-semibold text-slate-800">Version {String(payload.version ?? '—')}</p>
+                          <p className="mt-1 text-sm font-bold text-blue-800">{money(newPrice)}</p>
+                          <p className="mt-1 text-[10px] text-slate-500">Effective: {date(payload.effectiveFrom)}{payload.effectiveTo ? ` → ${date(payload.effectiveTo)}` : ''}</p>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 gap-1 text-[11px] text-slate-600">
+                        <div>Product: <strong className="text-slate-800">{product?.title || 'Unknown product'}</strong></div>
+                        <div>Variant: <strong className="text-slate-800">{variant?.title || 'Unknown variant'}</strong></div>
+                        {Boolean(payload.customerId) && <div>Customer: <strong className="text-slate-800">{customer?.name || 'Unknown customer'}</strong></div>}
+                        {Boolean(payload.minQuantity !== undefined) && <div>Minimum quantity: <strong>{String(payload.minQuantity)}</strong></div>}
+                        <div>Rule ID: <span className="font-mono">{String(payload.ruleId || '—')}</span></div>
+                      </div>
+                      {Boolean(before.id) && oldPrice !== undefined && newPrice !== undefined && (
+                        <div className="text-[11px] font-medium text-slate-700">
+                          Price change: {Number(newPrice) > Number(oldPrice) ? 'Increase' : Number(newPrice) < Number(oldPrice) ? 'Decrease' : 'No price change'}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })() : (
+                  <details className="mt-3">
+                    <summary className="cursor-pointer text-xs font-semibold text-blue-700">View request details</summary>
+                    <pre className="mt-2 max-h-56 overflow-auto rounded-lg bg-slate-50 p-3 text-[10px] text-slate-700">{JSON.stringify(request.payload, null, 2)}</pre>
+                  </details>
+                )}
+
+                {(request.checkerName || request.reviewNote) && (
+                  <p className="mt-3 text-[11px] text-slate-500">Reviewed by {request.checkerName || 'Checker'}{request.reviewNote ? ` · ${request.reviewNote}` : ''}</p>
+                )}
+                {reviewable && (
+                  <div className="mt-4 space-y-3 border-t border-slate-100 pt-3">
+                    <textarea value={notes[request.id] || ''} onChange={(e) => setNotes((prev) => ({ ...prev, [request.id]: e.target.value }))}
+                      maxLength={1000} rows={2} placeholder="Optional review note"
+                      className="w-full resize-y rounded-xl border border-slate-200 px-3 py-3 text-sm text-slate-800 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" />
+                    <div className="grid grid-cols-2 gap-2">
+                      <button type="button" disabled={busyId === request.id || batchBusy} onClick={() => void submitReview(request.id, 'reject')}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl border border-red-200 px-3 py-3 text-sm font-bold text-red-700 disabled:opacity-50">
+                        <X className="h-4 w-4" /> Reject
+                      </button>
+                      <button type="button" disabled={busyId === request.id || batchBusy} onClick={() => void submitReview(request.id, 'approve')}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-3 py-3 text-sm font-bold text-white disabled:opacity-50">
+                        <Check className="h-4 w-4" /> Approve
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {canReview && request.status === 'pending' && ownRequest && (
+                  <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">Self-approval is not allowed. Another Checker must review this request.</p>
+                )}
               </div>
-              {request.action === 'pricing_rule_upsert' ? (() => {
-                const payload = request.payload;
-                const before = request.beforeSnapshot || {};
-                const kindLabels: Record<string, string> = {
-                  customer_special: 'Customer Special', promotion: 'Promotion',
-                  wholesale: 'Wholesale Tier', minimum: 'Minimum Selling Price',
-                };
-                const money = (value: unknown) => value === undefined || value === null || value === ''
-                  ? '—' : `${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MMK`;
-                const date = (value: unknown) => value ? new Date(String(value)).toLocaleString() : '—';
-                const product = products.find((item) => item.id === payload.productId);
-                const variant = product?.variants.find((item) => item.id === payload.variantId);
-                const customer = payload.customerId ? customers.find((item) => item.id === payload.customerId) : undefined;
-                const oldPrice = before.kind === 'minimum' ? before.minimumSellingPriceMmk : before.unitPriceMmk;
-                const newPrice = payload.kind === 'minimum' ? payload.minimumSellingPriceMmk : payload.unitPriceMmk;
-                return (
-                  <div className="mt-3 space-y-3 rounded-lg border border-blue-100 bg-blue-50/50 p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-800">Pricing Rule Comparison</span>
-                      <span className="text-[10px] text-slate-500">{kindLabels[String(payload.kind)] || String(payload.kind)}</span>
-                    </div>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <div className="rounded-md bg-white p-3">
-                        <div className="text-[10px] font-semibold uppercase text-slate-500">Previous approved rule</div>
-                        <div className="mt-1 text-xs font-semibold text-slate-800">{before.id ? `Version ${String(before.version ?? '—')}` : 'New rule — no previous version'}</div>
-                        <div className="mt-1 text-sm font-bold text-slate-700">{before.id ? money(oldPrice) : '—'}</div>
-                        <div className="mt-1 text-[10px] text-slate-500">Effective: {before.id ? date(before.effectiveFrom) : '—'}{before.effectiveTo ? ` → ${date(before.effectiveTo)}` : ''}</div>
-                      </div>
-                      <div className="rounded-md bg-white p-3">
-                        <div className="text-[10px] font-semibold uppercase text-blue-700">Proposed rule</div>
-                        <div className="mt-1 text-xs font-semibold text-slate-800">Version {String(payload.version ?? '—')}</div>
-                        <div className="mt-1 text-sm font-bold text-blue-800">{money(newPrice)}</div>
-                        <div className="mt-1 text-[10px] text-slate-500">Effective: {date(payload.effectiveFrom)}{payload.effectiveTo ? ` → ${date(payload.effectiveTo)}` : ''}</div>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-1 gap-1 text-[11px] text-slate-600 sm:grid-cols-2">
-                      <div>Product: <strong className="text-slate-800">{product?.title || 'Unknown product'}</strong> <span className="font-mono text-[10px]">({String(payload.productId || '—')})</span></div>
-                      <div>Variant: <strong className="text-slate-800">{variant?.title || 'Unknown variant'}</strong> <span className="font-mono text-[10px]">({String(payload.variantId || '—')})</span></div>
-                      {Boolean(payload.customerId) && <div>Customer: <strong className="text-slate-800">{customer?.name || 'Unknown customer'}</strong> <span className="font-mono text-[10px]">({String(payload.customerId)})</span></div>}
-                      {Boolean(payload.minQuantity !== undefined) && <div>Minimum quantity: <strong>{String(payload.minQuantity)}</strong></div>}
-                      <div>Rule ID: <span className="font-mono">{String(payload.ruleId || '—')}</span></div>
-                    </div>
-                    {Boolean(before.id) && oldPrice !== undefined && newPrice !== undefined && (
-                      <div className="text-[11px] font-medium text-slate-700">
-                        Price change: {Number(newPrice) > Number(oldPrice) ? 'Increase' : Number(newPrice) < Number(oldPrice) ? 'Decrease' : 'No price change'}
-                      </div>
-                    )}
-                  </div>
-                );
-              })() : (
-                <details className="mt-3">
-                  <summary className="cursor-pointer text-[11px] font-medium text-blue-700">View submitted details</summary>
-                  <pre className="mt-2 max-h-56 overflow-auto rounded-lg bg-slate-50 p-3 text-[10px] text-slate-700">{JSON.stringify(request.payload, null, 2)}</pre>
-                </details>
-              )}
-              {(request.checkerName || request.reviewNote) && (
-                <div className="mt-2 text-[11px] text-slate-500">
-                  Reviewed by {request.checkerName || 'Checker'}{request.reviewNote ? ` · ${request.reviewNote}` : ''}
-                </div>
-              )}
-              {reviewable && (
-                <div className="mt-3 space-y-2 border-t border-slate-100 pt-3">
-                  <textarea value={notes[request.id] || ''} onChange={(e) => setNotes((prev) => ({ ...prev, [request.id]: e.target.value }))}
-                    maxLength={1000} rows={2} placeholder="Optional review note"
-                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800" />
-                  <div className="flex justify-end gap-2">
-                    <button type="button" disabled={busyId === request.id} onClick={() => submitReview(request.id, 'reject')}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 disabled:opacity-50">
-                      <X className="h-3.5 w-3.5" /> Reject
-                    </button>
-                    <button type="button" disabled={busyId === request.id} onClick={() => submitReview(request.id, 'approve')}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
-                      <Check className="h-3.5 w-3.5" /> Approve
-                    </button>
-                  </div>
-                </div>
-              )}
-              {canReview && request.status === 'pending' && ownRequest && (
-                <p className="mt-2 text-[11px] text-amber-700">Self-approval is not allowed. Another Checker must review this request.</p>
-              )}
             </article>
           );
         })}

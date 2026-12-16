@@ -139,3 +139,25 @@ test('minimum selling price UI accepts zero consistently with server validation'
 test('pricing form discards unsent drafts when the active tenant changes', () => {
   assert.match(pricingPanel, /setKind\('promotion'\)[\s\S]*setPrice\(''\)[\s\S]*setMinimum\(''\)[\s\S]*setMinQuantity\('6'\)[\s\S]*setFrom\(localDateInputValue\(\)\)[\s\S]*setTo\(''\)[\s\S]*\}, \[tenantId\]\)/u);
 });
+
+test('mobile approval queue supports safe multi-select and batch review actions', () => {
+  assert.match(queue, /reviewableRequests = useMemo/u);
+  assert.match(queue, /request\.makerId !== currentUserId/u);
+  assert.ok(queue.includes('aria-label={`Select ${request.summary}`}'));
+  assert.match(queue, /Approve selected/u);
+  assert.match(queue, /Reject selected/u);
+  assert.match(queue, /const selectAll = \(\)/u);
+  assert.match(queue, /const clearSelection = \(\)/u);
+  assert.match(queue, /window\.confirm/u);
+  assert.match(queue, /for \(const request of targets\)/u);
+  assert.match(queue, /completed\} completed; \$\{failed\.length\} failed/u);
+});
+
+test('bulk pricing approval card summarizes variants and hides raw JSON by default', () => {
+  assert.match(queue, /Products \/ variants/u);
+  assert.match(queue, /Before:/u);
+  assert.match(queue, /Proposed/u);
+  assert.match(queue, /bulkItems\.slice\(0, 4\)/u);
+  assert.match(queue, /more variants/u);
+  assert.doesNotMatch(queue, /JSON\.stringify\(request\.payload, null, 2\)[\s\S]*bulk_price_update/u);
+});
