@@ -29,8 +29,8 @@ test('Super Admin recovery diagnostics report only booleans and never mutate per
   ]) assert.ok(route.includes(field));
   assert.ok(!route.includes('saveDb('));
   assert.ok(!route.includes('recordSuperAdminAudit('));
-  assert.ok(!route.includes('superAdminTotpEnabled ='));
-  assert.ok(!route.includes('superAdminRecoveryTokenHash ='));
+  assert.ok(!/superAdminTotpEnabled\\s*=(?!=)/.test(route));
+  assert.ok(!/superAdminRecoveryTokenHash\\s*=(?!=)/.test(route));
   assert.ok(!route.includes('delete db.platformConfig.'));
   assert.ok(route.includes('readOnly: true'));
 });
