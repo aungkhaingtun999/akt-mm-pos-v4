@@ -254,7 +254,12 @@ try {
 
   const checkerContext = await browser.newContext();
   const checkerPage = await checkerContext.newPage();
+  checkerPage.on('close', () => console.error('E2E: checker page closed during cleanup or test'));
+  checkerPage.on('crash', () => console.error('E2E: checker page crashed'));
+  checkerPage.on('pageerror', (error) => console.error('E2E CHECKER PAGE ERROR:', error.message));
+  checkerPage.on('console', (message) => { if (message.type() === 'error') console.error('E2E CHECKER CONSOLE ERROR:', message.text()); });
   checkerPage.setDefaultTimeout(12000);
+  console.log('E2E: Checker page created; navigating to login');
   await checkerPage.goto(baseUrl, { waitUntil: 'commit' });
   await checkerPage.locator('input[type="email"]').waitFor({ timeout: 15000 });
   await checkerPage.locator('input[type="email"]').fill(owner.email);
@@ -262,31 +267,78 @@ try {
   const checkerBootstrapPromise = checkerPage.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
   );
+  console.log('E2E: Checker login submitted');
   await checkerPage.getByRole('button', { name: 'Continue' }).click();
   const checkerBootstrapResponse = await checkerBootstrapPromise;
   assert.equal(checkerBootstrapResponse.status(), 200, 'Checker bootstrap should succeed.');
+  console.log('E2E: Checker bootstrap succeeded');
   await checkerPage.getByRole('button', { name: 'Admin Control' }).click();
+  console.log('E2E: Checker opened Admin Control');
   await checkerPage.getByRole('button', { name: /Approval Queue/ }).click();
+  console.log('E2E: Checker opened Approval Queue');
   const requestArticle = checkerPage.locator('article').filter({ hasText: bulkRequest.summary });
   await requestArticle.waitFor({ state: 'visible' });
+  const approveVariantButton = requestArticle.getByRole('button', { name: 'Approve this variant', exact: true });
+  const firstApproveVariantButton = approveVariantButton.first();
+  const approveVariantCount = await approveVariantButton.count();
+  console.log(`E2E: Matching request visible; approve-variant button count=${approveVariantCount}`);
+  assert.ok(approveVariantCount >= 1, 'Expected independently approvable variants in the bulk request.');
   const reviewResponsePromise = checkerPage.waitForResponse((response) =>
     response.url().endsWith(`/api/inventory-approvals/${bulkRequest.id}/review`) &&
     response.request().method() === 'POST'
   );
-  await requestArticle.getByRole('button', { name: 'Approve', exact: true }).click();
-  const reviewResponse = await reviewResponsePromise;
+  const [reviewResponse] = await Promise.all([
+    reviewResponsePromise,
+    firstApproveVariantButton.click(),
+  ]);
   assert.equal(reviewResponse.status(), 200, 'Independent Checker approval should succeed.');
   const reviewBody = await reviewResponse.json();
-  assert.equal(reviewBody.request.status, 'approved');
-  assert.equal(reviewBody.request.checkerId, owner.id, 'Approval must be attributed to the independent Checker.');
+  const reviewedItemKey = `${pricingProduct.id}:${pricingVariant.id}`;
+  assert.equal(reviewBody.request.itemReviews[reviewedItemKey].status, 'approved', 'The selected variant must receive its own approved decision.');
+  const remainingItem = bulkRequest.payload.items.find((item) =>
+    item.productId !== pricingProduct.id || item.variantId !== pricingVariant.id
+  );
+  assert.equal(reviewBody.request.status, remainingItem ? 'pending' : 'approved',
+    'The parent request stays pending until every variant has a decision.');
   const approvedDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
   const approvedProduct = approvedDb.products.find((product) => product.id === pricingProduct.id);
   const approvedVariant = approvedProduct.variants.find((variant) => variant.id === pricingVariant.id);
   assert.equal(approvedVariant.priceMmk, proposedRetailPrice, 'Approved bulk retail price must become active.');
   assert.equal(
     approvedDb.inventoryApprovalRequests.find((request) => request.id === bulkRequest.id).status,
-    'approved',
+    remainingItem ? 'pending' : 'approved',
   );
+  if (remainingItem) {
+    const otherProduct = approvedDb.products.find((product) => product.id === remainingItem.productId);
+    const otherVariant = otherProduct.variants.find((variant) => variant.id === remainingItem.variantId);
+    assert.equal(otherVariant.priceMmk, remainingItem.expectedPriceMmk,
+      'An unreviewed variant price must remain unchanged.');
+
+    // Reject the remaining variant independently and prove its POS price is untouched.
+    const rejectVariantButton = requestArticle.getByRole('button', { name: 'Reject this variant', exact: true }).first();
+    await rejectVariantButton.waitFor({ state: 'visible' });
+    const rejectResponsePromise = checkerPage.waitForResponse((response) =>
+      response.url().endsWith(`/api/inventory-approvals/${bulkRequest.id}/review`) &&
+      response.request().method() === 'POST'
+    );
+    const [rejectResponse] = await Promise.all([
+      rejectResponsePromise,
+      rejectVariantButton.click(),
+    ]);
+    assert.equal(rejectResponse.status(), 200, 'Independent Checker rejection should succeed.');
+    const rejectBody = await rejectResponse.json();
+    const rejectedItemKey = `${remainingItem.productId}:${remainingItem.variantId}`;
+    assert.equal(rejectBody.request.itemReviews[rejectedItemKey].status, 'rejected',
+      'The remaining variant must receive its own rejected decision.');
+    assert.equal(rejectBody.request.status, 'rejected',
+      'The parent request must become rejected after the remaining variant is rejected.');
+    const rejectedDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
+    const rejectedProduct = rejectedDb.products.find((product) => product.id === remainingItem.productId);
+    const rejectedVariant = rejectedProduct.variants.find((variant) => variant.id === remainingItem.variantId);
+    assert.equal(rejectedVariant.priceMmk, remainingItem.expectedPriceMmk,
+      'A rejected variant price must remain unchanged.');
+    console.log('E2E: independently rejected variant remains at its original POS price');
+  }
   await makerContext.close();
   await checkerContext.close();
   console.log('BULK PRICING MAKER-CHECKER BROWSER E2E PASS');

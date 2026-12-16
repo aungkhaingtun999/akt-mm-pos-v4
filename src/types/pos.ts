@@ -462,6 +462,15 @@ export interface InventoryApprovalRequest {
   reviewedAt?: string;
   reviewNote?: string;
   appliedAt?: string;
+  /** Per-variant decisions for bulk price requests; unresolved variants remain pending. */
+  itemReviews?: Record<string, {
+    status: 'approved' | 'rejected';
+    checkerId: string;
+    checkerName: string;
+    reviewedAt: string;
+    reviewNote?: string;
+    appliedAt?: string;
+  }>;
 }
 
 export interface BranchLocation {

@@ -350,10 +350,10 @@ export default function App() {
   };
 
   const handleReviewInventoryApproval = async (
-    requestId: string, decision: 'approve' | 'reject', note: string,
+    requestId: string, decision: 'approve' | 'reject', note: string, itemKey?: string,
   ) => {
     const res = await fetch(`/api/inventory-approvals/${encodeURIComponent(requestId)}/review`, {
-      method: 'POST', headers: authHeaders(), body: JSON.stringify({ decision, note }),
+      method: 'POST', headers: authHeaders(), body: JSON.stringify({ decision, note, ...(itemKey ? { itemKey } : {}) }),
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(json.error || 'Unable to review approval request.');

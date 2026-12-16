@@ -149,7 +149,7 @@ test('mobile approval queue supports safe multi-select and batch review actions'
   assert.match(queue, /const selectAll = \(\)/u);
   assert.match(queue, /const clearSelection = \(\)/u);
   assert.match(queue, /window\.confirm/u);
-  assert.match(queue, /for \(const request of targets\)/u);
+  assert.match(queue, /for \(const target of targets\)/u);
   assert.match(queue, /completed\} completed; \$\{failed\.length\} failed/u);
 });
 
@@ -176,4 +176,56 @@ test('bulk pricing variants can be expanded and collapsed on mobile', () => {
   assert.match(queue, /Show \$\{bulkItems\.length - 4\} more variants/u);
   assert.match(queue, /Show fewer variants/u);
   assert.match(queue, /setExpandedBulkIds/u);
+});
+
+
+test('bulk pricing approval exposes independent pending variant decisions', () => {
+  assert.match(queue, /request\.itemReviews\?\.\[itemKey\]/u);
+  assert.match(queue, /Select \$\{product\?\.title \|\| 'Product'\} \$\{variant\?\.title \|\| 'Variant'\}/u);
+  assert.match(queue, /Approve this variant/u);
+  assert.match(queue, /Reject this variant/u);
+  assert.match(queue, /itemReviews\?\./u);
+  assert.match(queue, /Other variants remain pending/u);
+  assert.match(queue, /request\.itemReviews\?\.\[itemKey\]/u);
+  assert.match(queue, /const reviewTargets: Array<\{ token: string; requestId: string; itemKey\?: string; label: string \}> = reviewableRequests\.flatMap/u);
+  assert.match(queue, /target\.itemKey/u);
+});
+
+test('per-variant approval decisions are sent to the server and applied to only one variant', () => {
+  assert.match(app, /itemKey\?: string/u);
+  assert.match(app, /\.\.\.\(itemKey \? \{ itemKey \} : \{\}\)/u);
+  const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+  assert.match(server, /body\.itemKey !== undefined/u);
+  assert.match(server, /items\.find\(\(item\) => .*body\.itemKey/u);
+  assert.match(server, /items: \[targetItem\]/u);
+  assert.match(server, /Bulk Pricing Variant Approved/u);
+  assert.match(server, /Bulk Pricing Variant Rejected/u);
+  assert.match(server, /allDecided/u);
+  assert.match(server, /This bulk request has per-variant decisions/u);
+});
+
+test('batch variant review continues after an individual item failure and reports partial completion', () => {
+  const start = queue.indexOf('const submitBatch = async');
+  const end = queue.indexOf('const money =', start);
+  const batch = queue.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.match(batch, /for \(const target of targets\)/u);
+  assert.match(batch, /await onReview\(target\.requestId, decision, notes\[target\.requestId\] \|\| '', target\.itemKey\)/u);
+  assert.match(batch, /catch \(err\)/u);
+  assert.match(batch, /failed\.push\(/u);
+  assert.match(batch, /\$\{completed\} completed; \$\{failed\.length\} failed/u);
+});
+
+test('each per-variant review records an identifiable audit action and actor', () => {
+  const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+  const start = server.indexOf("if (body.itemKey !== undefined)");
+  const end = server.indexOf("} else {", start);
+  const review = server.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.match(review, /Bulk Pricing Variant Approved/u);
+  assert.match(review, /Bulk Pricing Variant Rejected/u);
+  assert.match(review, /String\(targetItem\.productId\).*String\(targetItem\.variantId\).*body\.decision.*auth\.name/u);
+  assert.match(review, /checkerId: auth\.id/u);
+  assert.match(review, /checkerName: auth\.name/u);
+  assert.match(review, /reviewedAt/u);
 });
