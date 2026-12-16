@@ -1295,6 +1295,56 @@ export async function startServer() {
     res.json({ token, user });
   });
 
+  // Read-only Super Admin MFA recovery diagnostics. Requires the recovery token;
+  // never changes the database, MFA state, token-consumption state, or password.
+  app.post('/api/auth/super-admin/2fa/diagnostics', (req, res) => {
+    const db = ensureDb();
+    const rateKey = `${SUPER_ADMIN_MFA_RATE_PREFIX}recovery::${req.ip || 'local'}`;
+    const lock = checkLoginLockout(rateKey);
+    if (lock.locked) {
+      res.status(429).json({ error: 'Recovery diagnostics are temporarily rate limited.' });
+      return;
+    }
+
+    const body = req.body as { password?: string; recoveryToken?: string };
+    const configuredToken = process.env.SUPER_ADMIN_2FA_RECOVERY_TOKEN?.trim() || '';
+    if (Buffer.byteLength(configuredToken, 'utf8') < 32) {
+      res.status(503).json({ error: 'Recovery token is not configured with the required length.' });
+      return;
+    }
+
+    const suppliedToken = typeof body.recoveryToken === 'string' ? body.recoveryToken.trim() : '';
+    if (!verifySecretConstantTime(suppliedToken, configuredToken)) {
+      res.status(401).json({ error: 'Recovery diagnostics authorization failed.' });
+      return;
+    }
+
+    const tokenHash = crypto.createHash('sha256').update(configuredToken, 'utf8').digest('hex');
+    const tokenUnused = !db.platformConfig.superAdminRecoveryTokenHash ||
+      !verifySecretConstantTime(tokenHash, db.platformConfig.superAdminRecoveryTokenHash);
+    const suppliedPassword = typeof body.password === 'string' ? body.password : '';
+    const envPass = getEnvSuperAdminPassword();
+    const passwordConfigured = Boolean(envPass || db.platformConfig?.superAdminPasswordHash);
+    const passwordMatches = envPass
+      ? verifySecretConstantTime(suppliedPassword, envPass)
+      : verifyPassword(suppliedPassword, db.platformConfig?.superAdminPasswordHash);
+
+    res.json({
+      ok: true,
+      readOnly: true,
+      checks: {
+        recoveryTokenConfigured: true,
+        recoveryTokenMatches: true,
+        recoveryTokenUnused: tokenUnused,
+        superAdminPasswordConfigured: passwordConfigured,
+        superAdminPasswordMatches: passwordMatches,
+        superAdminTwoFactorEnabled: db.platformConfig.superAdminTotpEnabled === true,
+        encryptionKeyPresent: Boolean(process.env.SUPER_ADMIN_2FA_ENCRYPTION_KEY?.trim()),
+      },
+      note: 'No credentials, secrets, database records, or MFA settings were changed.',
+    });
+  });
+
   // Explicit, one-time Super Admin MFA recovery. This resets only MFA enrollment;
   // it never changes the password or creates an authenticated session.
   app.post('/api/auth/super-admin/2fa/recover', (req, res) => {
