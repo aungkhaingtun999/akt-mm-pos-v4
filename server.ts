@@ -1841,6 +1841,7 @@ export async function startServer() {
       'superAdminTotpSecretAuthTag',
       'superAdminTotpLastCounter',
       'superAdminRecoveryCodeHashes',
+      'superAdminRecoveryTokenHash',
     ] as const;
     for (const key of securityKeys) {
       const currentValue = currentSecurity?.[key];
