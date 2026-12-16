@@ -314,3 +314,44 @@ test('candidate with foreign-key violations is rejected before live DB is change
     assert.equal(existsSync(lock), false);
   });
 });
+
+
+test('candidate with required table missing is rejected before live DB is changed', () => {
+  withDirectory((directory) => {
+    const live = path.join(directory, 'live.sqlite');
+    const candidate = path.join(directory, 'missing-table.sqlite');
+    const lock = path.join(directory, 'app.lock');
+    addRow(live, 'tenant-A', 'live-row', 'must-survive');
+
+    const db = new DatabaseSync(candidate);
+    try {
+      db.exec('CREATE TABLE tenants (id TEXT PRIMARY KEY) STRICT;');
+    } finally {
+      db.close();
+    }
+
+    assert.throws(() => restoreForTest(live, candidate, sha256(candidate), lock));
+    assert.equal(readValue(live, 'live-row'), 'must-survive');
+    assertHealthy(live);
+    assert.equal(existsSync(lock), false);
+  });
+});
+
+test('restore lock acquisition failure does not modify live DB or existing lock', () => {
+  withDirectory((directory) => {
+    const live = path.join(directory, 'live.sqlite');
+    const candidateSource = path.join(directory, 'candidate-source.sqlite');
+    const candidate = path.join(directory, 'candidate.sqlite');
+    const lock = path.join(directory, 'app.lock');
+    addRow(live, 'tenant-A', 'live-row', 'must-survive');
+    addRow(candidateSource, 'tenant-A', 'candidate-row', 'candidate');
+    snapshot(candidateSource, candidate);
+    writeFileSync(lock, 'held-by-another-process');
+
+    assert.throws(() => restoreForTest(live, candidate, sha256(candidate), lock));
+    assert.equal(readFileSync(lock, 'utf8'), 'held-by-another-process');
+    assert.equal(readValue(live, 'live-row'), 'must-survive');
+    assert.equal(readValue(live, 'candidate-row'), undefined);
+    assertHealthy(live);
+  });
+});
