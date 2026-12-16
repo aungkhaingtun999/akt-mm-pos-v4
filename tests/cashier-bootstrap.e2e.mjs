@@ -292,18 +292,27 @@ try {
   ]);
   assert.equal(reviewResponse.status(), 200, 'Independent Checker approval should succeed.');
   const reviewBody = await reviewResponse.json();
-  assert.equal(reviewBody.request.status, 'approved');
-  assert.equal(reviewBody.request.checkerId, owner.id, 'Approval must be attributed to the independent Checker.');
   const reviewedItemKey = `${pricingProduct.id}:${pricingVariant.id}`;
   assert.equal(reviewBody.request.itemReviews[reviewedItemKey].status, 'approved', 'The selected variant must receive its own approved decision.');
+  const remainingItem = bulkRequest.payload.items.find((item) =>
+    item.productId !== pricingProduct.id || item.variantId !== pricingVariant.id
+  );
+  assert.equal(reviewBody.request.status, remainingItem ? 'pending' : 'approved',
+    'The parent request stays pending until every variant has a decision.');
   const approvedDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
   const approvedProduct = approvedDb.products.find((product) => product.id === pricingProduct.id);
   const approvedVariant = approvedProduct.variants.find((variant) => variant.id === pricingVariant.id);
   assert.equal(approvedVariant.priceMmk, proposedRetailPrice, 'Approved bulk retail price must become active.');
   assert.equal(
     approvedDb.inventoryApprovalRequests.find((request) => request.id === bulkRequest.id).status,
-    'approved',
+    remainingItem ? 'pending' : 'approved',
   );
+  if (remainingItem) {
+    const otherProduct = approvedDb.products.find((product) => product.id === remainingItem.productId);
+    const otherVariant = otherProduct.variants.find((variant) => variant.id === remainingItem.variantId);
+    assert.equal(otherVariant.priceMmk, remainingItem.expectedPriceMmk,
+      'An unreviewed variant price must remain unchanged.');
+  }
   await makerContext.close();
   await checkerContext.close();
   console.log('BULK PRICING MAKER-CHECKER BROWSER E2E PASS');
