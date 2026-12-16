@@ -273,12 +273,14 @@ try {
     response.url().endsWith(`/api/inventory-approvals/${bulkRequest.id}/review`) &&
     response.request().method() === 'POST'
   );
-  await requestArticle.getByRole('button', { name: 'Approve', exact: true }).click();
+  await requestArticle.getByRole('button', { name: 'Approve this variant', exact: true }).click();
   const reviewResponse = await reviewResponsePromise;
   assert.equal(reviewResponse.status(), 200, 'Independent Checker approval should succeed.');
   const reviewBody = await reviewResponse.json();
   assert.equal(reviewBody.request.status, 'approved');
   assert.equal(reviewBody.request.checkerId, owner.id, 'Approval must be attributed to the independent Checker.');
+  const reviewedItemKey = `${pricingProduct.id}:${pricingVariant.id}`;
+  assert.equal(reviewBody.request.itemReviews[reviewedItemKey].status, 'approved', 'The selected variant must receive its own approved decision.');
   const approvedDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
   const approvedProduct = approvedDb.products.find((product) => product.id === pricingProduct.id);
   const approvedVariant = approvedProduct.variants.find((variant) => variant.id === pricingVariant.id);
