@@ -149,7 +149,7 @@ test('mobile approval queue supports safe multi-select and batch review actions'
   assert.match(queue, /const selectAll = \(\)/u);
   assert.match(queue, /const clearSelection = \(\)/u);
   assert.match(queue, /window\.confirm/u);
-  assert.match(queue, /for \(const request of targets\)/u);
+  assert.match(queue, /for \(const target of targets\)/u);
   assert.match(queue, /completed\} completed; \$\{failed\.length\} failed/u);
 });
 
@@ -187,7 +187,7 @@ test('bulk pricing approval exposes independent pending variant decisions', () =
   assert.match(queue, /itemReviews\?\./u);
   assert.match(queue, /Other variants remain pending/u);
   assert.match(queue, /request\.itemReviews\?\.\[itemKey\]/u);
-  assert.match(queue, /const reviewTargets = reviewableRequests\.flatMap/u);
+  assert.match(queue, /const reviewTargets: Array<\{ token: string; requestId: string; itemKey\?: string; label: string \}> = reviewableRequests\.flatMap/u);
   assert.match(queue, /target\.itemKey/u);
 });
 
