@@ -904,7 +904,7 @@ function applyInventoryApproval(
       const maxProducts = tenant.customMaxProducts || getPlanCatalog(db)[tenant.planTier].maxProducts;
       for (const [index, row] of rows.entries()) {
         const incomingSku = String(row.sku || '').trim() || `CSV-${now}-${index}`;
-        const incomingBarcode = String(row.barcode || '').trim() || `${Math.floor(8850000 + Math.random() * 999999)}`;
+        const incomingBarcode = String(row.barcode || '').trim();
         const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, [
           ...rows.slice(0, index).map((prior: Record<string, any>, priorIndex: number) => ({
             id: `csv-pending-${priorIndex}`,
