@@ -43,7 +43,7 @@ interface AdminControlViewProps {
   approvalsLoading: boolean;
   approvalsError: string | null;
   onRefreshApprovals: () => Promise<void>;
-  onReviewApproval: (requestId: string, decision: 'approve' | 'reject', note: string) => Promise<void>;
+  onReviewApproval: (requestId: string, decision: 'approve' | 'reject', note: string, itemKey?: string) => Promise<void>;
   onAddStaff: (payload: {
     tenantId: string;
     name: string;
