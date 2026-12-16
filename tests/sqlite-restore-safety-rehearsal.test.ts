@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
 
 type RestoreHooks = { beforeSwap?: () => void; afterLiveMoved?: () => void; afterCandidatePromoted?: () => void };
 
@@ -238,5 +239,26 @@ test('failure after candidate promotion rolls back to the original live database
     assert.equal(existsSync(lock), false);
     assertHealthy(live);
     assertHealthy(path.join(directory, 'pre-restore-live.sqlite'));
+  });
+});
+
+
+test('exclusive lock prevents a separate OS process from acquiring the same lock', () => {
+  withDirectory((directory) => {
+    const lock = path.join(directory, 'app.lock');
+    const release = acquireProcessLock(lock);
+    try {
+      const child = spawnSync(process.execPath, [
+        '-e',
+        `const fs = require('node:fs'); try { const fd = fs.openSync(process.argv[1], 'wx'); fs.closeSync(fd); process.exit(0); } catch (error) { process.exit(error && error.code === 'EEXIST' ? 17 : 2); }`,
+        lock,
+      ], { encoding: 'utf8' });
+
+      assert.equal(child.error, undefined);
+      assert.equal(child.status, 17, child.stderr || child.stdout);
+    } finally {
+      release();
+    }
+    assert.equal(existsSync(lock), false);
   });
 });
