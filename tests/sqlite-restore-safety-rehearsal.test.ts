@@ -262,3 +262,55 @@ test('exclusive lock prevents a separate OS process from acquiring the same lock
     assert.equal(existsSync(lock), false);
   });
 });
+
+
+test('existing stale-looking lock fails closed without deleting the lock or touching live DB', () => {
+  withDirectory((directory) => {
+    const live = path.join(directory, 'live.sqlite');
+    const candidateSource = path.join(directory, 'candidate-source.sqlite');
+    const candidate = path.join(directory, 'candidate.sqlite');
+    const lock = path.join(directory, 'app.lock');
+    addRow(live, 'tenant-A', 'live-row', 'must-survive');
+    addRow(candidateSource, 'tenant-A', 'candidate-row', 'candidate');
+    snapshot(candidateSource, candidate);
+    writeFileSync(lock, 'stale-pid-marker');
+
+    assert.throws(() => restoreForTest(live, candidate, sha256(candidate), lock));
+    assert.equal(readFileSync(lock, 'utf8'), 'stale-pid-marker');
+    assert.equal(readValue(live, 'live-row'), 'must-survive');
+    assert.equal(readValue(live, 'candidate-row'), undefined);
+    assertHealthy(live);
+  });
+});
+
+test('candidate with foreign-key violations is rejected before live DB is changed', () => {
+  withDirectory((directory) => {
+    const live = path.join(directory, 'live.sqlite');
+    const candidate = path.join(directory, 'orphan-candidate.sqlite');
+    const lock = path.join(directory, 'app.lock');
+    addRow(live, 'tenant-A', 'live-row', 'must-survive');
+
+    const db = new DatabaseSync(candidate);
+    try {
+      db.exec(`
+        PRAGMA foreign_keys = OFF;
+        CREATE TABLE tenants (id TEXT PRIMARY KEY) STRICT;
+        CREATE TABLE business_rows (
+          id TEXT PRIMARY KEY,
+          tenant_id TEXT NOT NULL REFERENCES tenants(id),
+          value TEXT NOT NULL
+        ) STRICT;
+        INSERT INTO business_rows (id, tenant_id, value)
+        VALUES ('orphan-row', 'missing-tenant', 'invalid');
+      `);
+    } finally {
+      db.close();
+    }
+
+    assert.throws(() => restoreForTest(live, candidate, sha256(candidate), lock));
+    assert.equal(readValue(live, 'live-row'), 'must-survive');
+    assert.equal(readValue(live, 'orphan-row'), undefined);
+    assertHealthy(live);
+    assert.equal(existsSync(lock), false);
+  });
+});
