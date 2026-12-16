@@ -2488,34 +2488,98 @@ export async function startServer() {
     if (!assertTenantAccess(auth, approval.tenantId, res)) return;
     const reviewError = getInventoryApprovalReviewError(approval, auth.id);
     if (reviewError) { res.status(approval.makerId === auth.id ? 403 : 409).json({ error: reviewError }); return; }
-    const body = req.body as { decision?: InventoryApprovalDecision; note?: string };
+    const body = req.body as { decision?: InventoryApprovalDecision; note?: string; itemKey?: string };
     if (body.decision !== 'approve' && body.decision !== 'reject') { res.status(400).json({ error: 'Decision must be approve or reject.' }); return; }
     const nextDb = cloneForApproval(db);
     const nextApproval = nextDb.inventoryApprovalRequests.find((item) => item.id === approval.id)!;
     const tenant = nextDb.tenants.find((item) => item.id === approval.tenantId);
-    if (body.decision === 'reject') {
-      nextApproval.status = 'rejected';
-      nextApproval.checkerId = auth.id;
-      nextApproval.checkerName = auth.name;
-      nextApproval.reviewedAt = new Date().toISOString();
-      nextApproval.reviewNote = String(body.note || '').trim().slice(0, 1000);
-    } else {
-      try {
-        applyInventoryApproval(nextDb, nextApproval, auth.name);
-      } catch (error) {
-        res.status(409).json({ error: error instanceof Error ? error.message : 'Approval could not be applied.' });
-        return;
+    const reviewNote = String(body.note || '').trim().slice(0, 1000);
+    const reviewedAt = new Date().toISOString();
+
+    if (body.itemKey !== undefined) {
+      if (approval.action !== 'bulk_price_update' || typeof body.itemKey !== 'string' || !body.itemKey.trim()) {
+        res.status(400).json({ error: 'A valid variant item key is only supported for bulk price requests.' }); return;
       }
-      nextApproval.status = 'approved';
+      const items = Array.isArray(nextApproval.payload.items) ? nextApproval.payload.items as Array<Record<string, unknown>> : [];
+      const targetItem = items.find((item) => `${String(item.productId)}:${String(item.variantId)}` === body.itemKey);
+      if (!targetItem) { res.status(404).json({ error: 'Bulk pricing variant was not found in this request.' }); return; }
+      const itemReviews = nextApproval.itemReviews || {};
+      if (itemReviews[body.itemKey]) { res.status(409).json({ error: 'This variant has already been reviewed.' }); return; }
+
+      if (body.decision === 'approve') {
+        try {
+          const singleItemApproval: InventoryApprovalRequest = {
+            ...nextApproval,
+            payload: { ...nextApproval.payload, items: [targetItem] },
+          };
+          applyInventoryApproval(nextDb, singleItemApproval, auth.name);
+        } catch (error) {
+          res.status(409).json({ error: error instanceof Error ? error.message : 'Variant approval could not be applied.' });
+          return;
+        }
+      }
+
+      nextApproval.itemReviews = {
+        ...itemReviews,
+        [body.itemKey]: {
+          status: body.decision === 'approve' ? 'approved' : 'rejected',
+          checkerId: auth.id,
+          checkerName: auth.name,
+          reviewedAt,
+          ...(reviewNote ? { reviewNote } : {}),
+          ...(body.decision === 'approve' ? { appliedAt: reviewedAt } : {}),
+        },
+      };
+      const allDecided = items.every((item) => {
+        const key = `${String(item.productId)}:${String(item.variantId)}`;
+        return Boolean(nextApproval.itemReviews?.[key]);
+      });
+      nextApproval.status = allDecided
+        ? (items.every((item) => nextApproval.itemReviews?.[`${String(item.productId)}:${String(item.variantId)}`]?.status === 'approved') ? 'approved' : 'rejected')
+        : 'pending';
       nextApproval.checkerId = auth.id;
       nextApproval.checkerName = auth.name;
-      nextApproval.reviewedAt = new Date().toISOString();
-      nextApproval.appliedAt = nextApproval.reviewedAt;
-      nextApproval.reviewNote = String(body.note || '').trim().slice(0, 1000);
+      nextApproval.reviewedAt = reviewedAt;
+      nextApproval.reviewNote = reviewNote;
+      if (allDecided && nextApproval.status === 'approved') nextApproval.appliedAt = reviewedAt;
+
+      recordAudit(nextDb, req, {
+        tenantId: approval.tenantId,
+        tenantName: tenant?.name || approval.tenantId,
+        action: body.decision === 'approve' ? 'Bulk Pricing Variant Approved' : 'Bulk Pricing Variant Rejected',
+        detail: `${approval.id} ${String(targetItem.productId)}:${String(targetItem.variantId)} ${body.decision} by ${auth.name}. ${reviewNote.slice(0, 300)}`,
+      });
+    } else {
+      if (approval.itemReviews && Object.keys(approval.itemReviews).length > 0) {
+        res.status(409).json({ error: 'This bulk request has per-variant decisions. Review the remaining variants individually.' }); return;
+      }
+      if (body.decision === 'reject') {
+        nextApproval.status = 'rejected';
+        nextApproval.checkerId = auth.id;
+        nextApproval.checkerName = auth.name;
+        nextApproval.reviewedAt = reviewedAt;
+        nextApproval.reviewNote = reviewNote;
+      } else {
+        try {
+          applyInventoryApproval(nextDb, nextApproval, auth.name);
+        } catch (error) {
+          res.status(409).json({ error: error instanceof Error ? error.message : 'Approval could not be applied.' });
+          return;
+        }
+        nextApproval.status = 'approved';
+        nextApproval.checkerId = auth.id;
+        nextApproval.checkerName = auth.name;
+        nextApproval.reviewedAt = reviewedAt;
+        nextApproval.appliedAt = reviewedAt;
+        nextApproval.reviewNote = reviewNote;
+      }
+      recordAudit(nextDb, req, {
+        tenantId: approval.tenantId,
+        tenantName: tenant?.name || approval.tenantId,
+        action: body.decision === 'approve' ? 'Inventory Approval Approved' : 'Inventory Approval Rejected',
+        detail: `${approval.id} ${body.decision} by ${auth.name}. ${reviewNote.slice(0, 300)}`,
+      });
     }
-    recordAudit(nextDb, req, { tenantId: approval.tenantId, tenantName: tenant?.name || approval.tenantId,
-      action: body.decision === 'approve' ? 'Inventory Approval Approved' : 'Inventory Approval Rejected',
-      detail: `${approval.id} ${body.decision} by ${auth.name}. ${String(body.note || '').trim().slice(0, 300)}` });
     saveDb(nextDb);
     res.json({ request: nextApproval });
   });
