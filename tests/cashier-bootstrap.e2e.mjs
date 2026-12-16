@@ -279,6 +279,7 @@ try {
   const requestArticle = checkerPage.locator('article').filter({ hasText: bulkRequest.summary });
   await requestArticle.waitFor({ state: 'visible' });
   const approveVariantButton = requestArticle.getByRole('button', { name: 'Approve this variant', exact: true });
+  const firstApproveVariantButton = approveVariantButton.first();
   const approveVariantCount = await approveVariantButton.count();
   console.log(`E2E: Matching request visible; approve-variant button count=${approveVariantCount}`);
   assert.ok(approveVariantCount >= 1, 'Expected independently approvable variants in the bulk request.');
@@ -288,7 +289,7 @@ try {
   );
   const [reviewResponse] = await Promise.all([
     reviewResponsePromise,
-    approveVariantButton.click(),
+    firstApproveVariantButton.click(),
   ]);
   assert.equal(reviewResponse.status(), 200, 'Independent Checker approval should succeed.');
   const reviewBody = await reviewResponse.json();
