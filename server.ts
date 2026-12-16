@@ -2350,6 +2350,30 @@ export async function startServer() {
     if (body.action === 'product_update' || body.action === 'product_delete' || body.action === 'stock_adjustment' || body.action === 'ledger_entry' || body.action === 'pricing_rule_upsert') {
       if (!product) { res.status(400).json({ error: 'This action requires an existing productId.' }); return; }
     }
+    let identityCandidates: Array<{ sku: string; barcode: string }> = [];
+    let identityExcludeProductId: string | undefined;
+    if (body.action === 'product_create') {
+      const proposed = Array.isArray(payload.variants) && payload.variants.length ? payload.variants : [payload];
+      identityCandidates = proposed.map((item: Record<string, unknown>) => ({
+        sku: String(item.sku || ''),
+        barcode: String(item.barcode || ''),
+      }));
+    } else if (body.action === 'product_update' && Array.isArray(payload.changes?.variants)) {
+      identityExcludeProductId = product!.id;
+      identityCandidates = payload.changes.variants.map((item: Record<string, unknown>) => ({
+        sku: String(item.sku || ''),
+        barcode: String(item.barcode || ''),
+      }));
+    } else if (body.action === 'bulk_import' && Array.isArray(payload.rows)) {
+      identityCandidates = payload.rows.map((item: Record<string, unknown>) => ({
+        sku: String(item.sku || ''),
+        barcode: String(item.barcode || ''),
+      }));
+    }
+    if (identityCandidates.length) {
+      const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, identityCandidates, identityExcludeProductId);
+      if (identityError) { res.status(409).json({ error: identityError }); return; }
+    }
     const serialized = JSON.stringify(payload);
     if (serialized.length > 500_000) { res.status(413).json({ error: 'Approval request payload exceeds 500 KB.' }); return; }
     const request: InventoryApprovalRequest = {
