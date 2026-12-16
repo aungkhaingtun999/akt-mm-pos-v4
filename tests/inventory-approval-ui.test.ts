@@ -143,7 +143,7 @@ test('pricing form discards unsent drafts when the active tenant changes', () =>
 test('mobile approval queue supports safe multi-select and batch review actions', () => {
   assert.match(queue, /reviewableRequests = useMemo/u);
   assert.match(queue, /request\.makerId !== currentUserId/u);
-  assert.match(queue, /Select \\{request\.summary\\}/u);
+  assert.match(queue, /Select \{request\.summary\}/u);
   assert.match(queue, /Approve selected/u);
   assert.match(queue, /Reject selected/u);
   assert.match(queue, /const selectAll = \(\)/u);
