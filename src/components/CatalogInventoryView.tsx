@@ -186,7 +186,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [csvRawText, setCsvRawText] = useState('');
   const [csvFileName, setCsvFileName] = useState('');
-  const [upsertBySku, setUpsertBySku] = useState(true);
+  const upsertBySku = false;
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importResult, setImportResult] = useState<BulkImportResult | null>(null);
@@ -1274,15 +1274,9 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
                 />
               </div>
 
-              <label className="flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={upsertBySku}
-                  onChange={(e) => setUpsertBySku(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-blue-700"
-                />
-                <span>Update price, stock, and expiry date if SKU already exists in this store</span>
-              </label>
+              <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">
+                Duplicate SKU or barcode values are rejected. To change an existing item, open that product and submit an explicit edit for Checker approval.
+              </div>
 
               {parsedCsvRows.length > 0 && (
                 <div className="rounded-lg border border-slate-200">
@@ -1362,7 +1356,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
                   <div className="font-semibold">
                     {importResult.approvalRequestId
                       ? `Approval request submitted: ${importResult.approvalRequestId}. No products or stock have changed yet.`
-                      : `Import Complete: ${importResult.createdProducts} products created (${importResult.createdVariants} variants), ${importResult.updatedVariants} existing SKU variants updated${importResult.skippedRows > 0 ? `, ${importResult.skippedRows} skipped` : ''}.`}
+                      : `Import Complete: ${importResult.createdProducts} products created (${importResult.createdVariants} variants)${importResult.skippedRows > 0 ? `, ${importResult.skippedRows} skipped` : ''}.`}
                   </div>
                   {importResult.errors.length > 0 && (
                     <div className="text-[11px] text-amber-800">

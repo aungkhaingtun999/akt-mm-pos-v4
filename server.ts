@@ -12,6 +12,7 @@ import { getOrderStatusMutationError } from './server/order-status-guard.ts';
 import { resolveCheckoutReplay } from './server/checkout-idempotency.ts';
 import { resolveRefundUnitCostMmk } from './server/refund-cost.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
+import { validateVariantIdentityUniqueness } from './server/inventory-identity-guard.ts';
 import {
   checkLoginLockout,
   clearFailedLogins,
@@ -728,6 +729,8 @@ function applyInventoryApproval(
             barcode: String(body.barcode || `${Math.floor(8850000 + Math.random() * 999999)}`), priceMmk: Math.round(basePrice),
             costMmk: Math.round(Number(body.costMmk) || basePrice * 0.6), inventoryQty: Math.max(0, Math.round(Number(body.inventoryQty) || 0)),
             lowStockThreshold: Math.max(1, Math.round(Number(body.lowStockThreshold) || 5)), options: body.options || { Variant: body.variantTitle || 'Standard' } }];
+      const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, variants);
+      if (identityError) throw new Error(identityError);
       const product: Product = { id: `prod_${stamp}_${crypto.randomBytes(3).toString('hex')}`, tenantId: tenant.id, title,
         handle: title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), category: String(body.category || 'General').trim(), unit: String(body.unit || 'pcs').trim(),
         supplier: body.supplier || undefined, batchNo: body.batchNo || undefined, description: body.description || undefined,
@@ -753,12 +756,15 @@ function applyInventoryApproval(
       if (changes.expiryDate !== undefined) product.expiryDate = changes.expiryDate?.trim() || undefined;
       if (Array.isArray(changes.variants) && changes.variants.length) {
         const oldQty = new Map(product.variants.map((v) => [v.id, v.inventoryQty]));
-        product.variants = changes.variants.map((v: ProductVariant, idx: number) => ({
+        const updatedVariants = changes.variants.map((v: ProductVariant, idx: number) => ({
           id: v.id || `var_${Date.now()}_${idx}`, title: v.title?.trim() || 'Standard', sku: v.sku?.trim() || `SKU-${Date.now()}-${idx}`,
           barcode: v.barcode?.trim() || `${Math.floor(8850000 + Math.random() * 999999)}`, priceMmk: Math.max(100, Math.round(Number(v.priceMmk) || 1000)),
           costMmk: Math.max(0, Math.round(Number(v.costMmk) || 0)), inventoryQty: Math.max(0, Math.round(Number(v.inventoryQty) || 0)),
           lowStockThreshold: Math.max(1, Math.round(Number(v.lowStockThreshold) || 5)), options: v.options || { Variant: v.title || 'Standard' },
         }));
+        const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, updatedVariants, product.id);
+        if (identityError) throw new Error(identityError);
+        product.variants = updatedVariants;
         for (const variant of product.variants) {
           const previous = oldQty.get(variant.id);
           if (previous !== undefined && previous !== variant.inventoryQty) ledger(product, variant, 'adjustment', variant.inventoryQty - previous, 'MC-APPROVED-EDIT', `Approved product edit stock update (${previous} -> ${variant.inventoryQty})`);
@@ -897,6 +903,17 @@ function applyInventoryApproval(
       let productCount = db.products.filter((p) => p.tenantId === tenant.id).length;
       const maxProducts = tenant.customMaxProducts || getPlanCatalog(db)[tenant.planTier].maxProducts;
       for (const [index, row] of rows.entries()) {
+        const incomingSku = String(row.sku || '').trim() || `CSV-${now}-${index}`;
+        const incomingBarcode = String(row.barcode || '').trim();
+        const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, [
+          ...rows.slice(0, index).map((prior: Record<string, any>, priorIndex: number) => ({
+            id: `csv-pending-${priorIndex}`,
+            sku: String(prior.sku || '').trim() || `CSV-${now}-${priorIndex}`,
+            barcode: String(prior.barcode || '').trim() || '',
+          })),
+          { id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode },
+        ]);
+        if (identityError) throw new Error(`CSV row ${index + 1}: ${identityError}`);
         const title = String(row.title || '').trim(); const price = Math.round(Number(row.priceMmk) || 0);
         if (!title || price <= 0) throw new Error(`CSV row ${index + 1} has invalid title or price.`);
         const sku = String(row.sku || '').trim(); const qty = Math.max(0, Math.round(Number(row.inventoryQty) || 0));
@@ -2332,6 +2349,30 @@ export async function startServer() {
     if (productId && (!product || product.tenantId !== tenant.id)) { res.status(404).json({ error: 'Product not found in this tenant.' }); return; }
     if (body.action === 'product_update' || body.action === 'product_delete' || body.action === 'stock_adjustment' || body.action === 'ledger_entry' || body.action === 'pricing_rule_upsert') {
       if (!product) { res.status(400).json({ error: 'This action requires an existing productId.' }); return; }
+    }
+    let identityCandidates: Array<{ sku: string; barcode: string }> = [];
+    let identityExcludeProductId: string | undefined;
+    if (body.action === 'product_create') {
+      const proposed = Array.isArray(payload.variants) && payload.variants.length ? payload.variants : [payload];
+      identityCandidates = proposed.map((item: Record<string, unknown>) => ({
+        sku: String(item.sku || ''),
+        barcode: String(item.barcode || ''),
+      }));
+    } else if (body.action === 'product_update' && Array.isArray(payload.changes?.variants)) {
+      identityExcludeProductId = product!.id;
+      identityCandidates = payload.changes.variants.map((item: Record<string, unknown>) => ({
+        sku: String(item.sku || ''),
+        barcode: String(item.barcode || ''),
+      }));
+    } else if (body.action === 'bulk_import' && Array.isArray(payload.rows)) {
+      identityCandidates = payload.rows.map((item: Record<string, unknown>) => ({
+        sku: String(item.sku || ''),
+        barcode: String(item.barcode || ''),
+      }));
+    }
+    if (identityCandidates.length) {
+      const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, identityCandidates, identityExcludeProductId);
+      if (identityError) { res.status(409).json({ error: identityError }); return; }
     }
     const serialized = JSON.stringify(payload);
     if (serialized.length > 500_000) { res.status(413).json({ error: 'Approval request payload exceeds 500 KB.' }); return; }
