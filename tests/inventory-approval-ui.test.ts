@@ -177,3 +177,29 @@ test('bulk pricing variants can be expanded and collapsed on mobile', () => {
   assert.match(queue, /Show fewer variants/u);
   assert.match(queue, /setExpandedBulkIds/u);
 });
+
+
+test('bulk pricing approval exposes independent pending variant decisions', () => {
+  assert.match(queue, /request\.itemReviews\?\.\[itemKey\]/u);
+  assert.match(queue, /Select \$\{product\?\.title \|\| 'Product'\} \$\{variant\?\.title \|\| 'Variant'\}/u);
+  assert.match(queue, /Approve this variant/u);
+  assert.match(queue, /Reject this variant/u);
+  assert.match(queue, /itemReviews\?\./u);
+  assert.match(queue, /Other variants remain pending/u);
+  assert.match(queue, /request\.itemReviews\?\.\[itemKey\]/u);
+  assert.match(queue, /const reviewTargets = reviewableRequests\.flatMap/u);
+  assert.match(queue, /target\.itemKey/u);
+});
+
+test('per-variant approval decisions are sent to the server and applied to only one variant', () => {
+  assert.match(app, /itemKey \?: string/u);
+  assert.match(app, /\.\.\.\(itemKey \? \{ itemKey \} : \{\}\)/u);
+  const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+  assert.match(server, /body\.itemKey !== undefined/u);
+  assert.match(server, /items\.find\(\(item\) => .*body\.itemKey/u);
+  assert.match(server, /items: \[targetItem\]/u);
+  assert.match(server, /Bulk Pricing Variant Approved/u);
+  assert.match(server, /Bulk Pricing Variant Rejected/u);
+  assert.match(server, /allDecided/u);
+  assert.match(server, /This bulk request has per-variant decisions/u);
+});
