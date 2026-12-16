@@ -192,7 +192,7 @@ test('bulk pricing approval exposes independent pending variant decisions', () =
 });
 
 test('per-variant approval decisions are sent to the server and applied to only one variant', () => {
-  assert.match(app, /itemKey \?: string/u);
+  assert.match(app, /itemKey\?: string/u);
   assert.match(app, /\.\.\.\(itemKey \? \{ itemKey \} : \{\}\)/u);
   const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
   assert.match(server, /body\.itemKey !== undefined/u);
