@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 
-type RestoreHooks = { beforeSwap?: () => void; afterLiveMoved?: () => void; afterCandidatePromoted?: () => void };
+type RestoreHooks = { beforeSwap?: () => void; afterLiveMoved?: () => void; afterCandidatePromoted?: () => void; beforeSnapshot?: () => void; beforeStageCopy?: () => void };
 
 function withDirectory(run: (directory: string) => void): void {
   const directory = mkdtempSync(path.join(tmpdir(), 'akt-mm-restore-'));
@@ -79,7 +79,9 @@ function restoreForTest(live: string, candidate: string, expectedSha256: string,
   try {
     assertHealthy(candidate);
     assert.equal(sha256(candidate), expectedSha256, 'candidate SHA-256 must match the independently supplied manifest digest');
+    hooks.beforeSnapshot?.();
     snapshot(live, safety);
+    hooks.beforeStageCopy?.();
     copyFileSync(candidate, staged);
     assertHealthy(staged);
     hooks.beforeSwap?.();
@@ -353,5 +355,55 @@ test('restore lock acquisition failure does not modify live DB or existing lock'
     assert.equal(readValue(live, 'live-row'), 'must-survive');
     assert.equal(readValue(live, 'candidate-row'), undefined);
     assertHealthy(live);
+  });
+});
+
+
+test('snapshot failure leaves live DB unchanged and releases restore lock', () => {
+  withDirectory((directory) => {
+    const live = path.join(directory, 'live.sqlite');
+    const candidateSource = path.join(directory, 'candidate-source.sqlite');
+    const candidate = path.join(directory, 'candidate.sqlite');
+    const lock = path.join(directory, 'app.lock');
+    addRow(live, 'tenant-A', 'live-row', 'original');
+    addRow(candidateSource, 'tenant-A', 'candidate-row', 'candidate');
+    snapshot(candidateSource, candidate);
+
+    assert.throws(() => restoreForTest(live, candidate, sha256(candidate), lock, {
+      beforeSnapshot: () => { throw new Error('injected snapshot I/O failure'); },
+    }), /injected snapshot I\/O failure/u);
+
+    assert.equal(readValue(live, 'live-row'), 'original');
+    assert.equal(readValue(live, 'candidate-row'), undefined);
+    assert.equal(existsSync(path.join(directory, 'pre-restore-live.sqlite')), false);
+    assert.equal(existsSync(lock), false);
+    assertHealthy(live);
+  });
+});
+
+test('staging ENOSPC failure preserves live DB and keeps the verified safety snapshot', () => {
+  withDirectory((directory) => {
+    const live = path.join(directory, 'live.sqlite');
+    const candidateSource = path.join(directory, 'candidate-source.sqlite');
+    const candidate = path.join(directory, 'candidate.sqlite');
+    const lock = path.join(directory, 'app.lock');
+    const safety = path.join(directory, 'pre-restore-live.sqlite');
+    addRow(live, 'tenant-A', 'live-row', 'original');
+    addRow(candidateSource, 'tenant-A', 'candidate-row', 'candidate');
+    snapshot(candidateSource, candidate);
+
+    assert.throws(() => restoreForTest(live, candidate, sha256(candidate), lock, {
+      beforeStageCopy: () => {
+        const error = new Error('injected disk-full condition') as NodeJS.ErrnoException;
+        error.code = 'ENOSPC';
+        throw error;
+      },
+    }), (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOSPC');
+
+    assert.equal(readValue(live, 'live-row'), 'original');
+    assert.equal(readValue(live, 'candidate-row'), undefined);
+    assertHealthy(live);
+    assertHealthy(safety);
+    assert.equal(existsSync(lock), false);
   });
 });
