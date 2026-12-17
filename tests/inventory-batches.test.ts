@@ -80,6 +80,25 @@ test('refund restore fails closed when an original source batch is missing', () 
     'A failed restore must not mark any allocation as returned.');
 });
 
+test('refund restore rejects allocation cost or source identity that differs from the original batch', () => {
+  const consumed = consumeFifoBatches(base, {
+    tenantId: 't1', productId: 'p1', variantId: 'v1', quantity: 2,
+    referenceId: 'POS-TAMPER', orderLineId: 'line-tamper',
+    asOf: new Date('2026-02-10T00:00:00.000Z'),
+  });
+  const wrongCost = consumed.allocations.map((item, index) =>
+    index === 0 ? { ...item, unitCostMmk: item.unitCostMmk + 1 } : item
+  );
+  assert.throws(() => restoreBatchAllocations(consumed.batches, wrongCost, {
+    tenantId: 't1', productId: 'p1', variantId: 'v1', orderLineId: 'line-tamper', quantity: 1,
+  }), /unit cost is inconsistent/u);
+
+  const wrongSource = consumed.allocations.map((item) => ({ ...item, variantId: 'other-variant' }));
+  assert.throws(() => restoreBatchAllocations(consumed.batches, wrongSource, {
+    tenantId: 't1', productId: 'p1', variantId: 'v1', orderLineId: 'line-tamper', quantity: 1,
+  }), /source batch reference or unit cost is inconsistent/u);
+});
+
 test('separate receipts for the same variant create independent batches with their own lot metadata and costs', () => {
   const first = receiveInventoryBatch({
     tenantId: 't1', productId: 'p1', variantId: 'v1',
