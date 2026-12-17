@@ -220,7 +220,8 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
       'POST',
       { decision: 'approve', note: 'Reject invalid calendar date.' },
     );
-    assert.equal(invalidApproved.status, 400, 'Checker approval must reject an impossible calendar date');
+    assert.equal(invalidApproved.status, 409, 'Checker approval must fail closed when an impossible calendar date cannot be applied');
+    assert.match(String(invalidApproved.body.error || ''), /valid YYYY-MM-DD date/i);
     currentDb = await readDb();
     currentProduct = currentDb.products.find((item: any) => item.id === product.id);
     currentVariant = currentProduct.variants.find((item: any) => item.id === variant.id);
