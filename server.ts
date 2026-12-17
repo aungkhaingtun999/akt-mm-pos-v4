@@ -3224,6 +3224,32 @@ export async function startServer() {
       });
     }
 
+    // Validate aggregate demand per tenant/product/variant before any checkout mutation.
+    // Multiple cart lines may reference the same variant; checking each line independently
+    // against the unchanged opening balance would allow aggregate overselling.
+    const aggregateDemand = new Map<string, { productId: string; variantId: string; quantity: number }>();
+    for (const li of lineItems) {
+      const key = `${tenant.id}::${li.productId}::${li.variantId}`;
+      const current = aggregateDemand.get(key);
+      if (current) current.quantity += li.quantity;
+      else aggregateDemand.set(key, {
+        productId: li.productId,
+        variantId: li.variantId,
+        quantity: li.quantity,
+      });
+    }
+    for (const demand of aggregateDemand.values()) {
+      const product = db.products.find((p) => p.id === demand.productId && p.tenantId === tenant.id);
+      const variant = product?.variants.find((v) => v.id === demand.variantId);
+      if (!product || !variant || !Number.isFinite(demand.quantity) || demand.quantity <= 0 ||
+          !Number.isFinite(variant.inventoryQty) || demand.quantity > variant.inventoryQty) {
+        res.status(400).json({
+          error: `Insufficient aggregate stock for ${product?.title || 'one or more items'} (${variant?.title || 'selected variant'}).`,
+        });
+        return;
+      }
+    }
+
     const discountMmk = Math.min(subtotalMmk, Math.max(0, Math.round(body.discountMmk || 0)));
     const netTotalAfterDiscount = Math.max(0, subtotalMmk - discountMmk);
     const taxablePortion = Math.max(0, netTotalAfterDiscount - exemptSubtotalMmk);
@@ -3277,7 +3303,7 @@ export async function startServer() {
       const product = db.products.find((p) => p.id === li.productId && p.tenantId === tenant.id);
       const variant = product?.variants.find((v) => v.id === li.variantId);
       if (product && variant) {
-        variant.inventoryQty = Math.max(0, variant.inventoryQty - li.quantity);
+        // Aggregate demand was validated above before any order-side mutation.\n        variant.inventoryQty -= li.quantity;
         appendItemLedger(db, {
           tenantId: tenant.id,
           productId: product.id,
