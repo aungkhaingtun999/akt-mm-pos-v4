@@ -74,19 +74,31 @@ export function restoreBatchAllocations(
   batches: InventoryBatch[],
   allocations: InventoryBatchAllocation[],
   input: { tenantId: string; productId: string; variantId: string; orderLineId: string; quantity: number },
-): InventoryBatch[] {
+): { batches: InventoryBatch[]; allocations: InventoryBatchAllocation[] } {
   if (!Number.isSafeInteger(input.quantity) || input.quantity <= 0) throw new Error('Restock quantity must be a positive whole number.');
   const matching = allocations.filter((item) => item.tenantId === input.tenantId &&
     item.productId === input.productId && item.variantId === input.variantId &&
     item.orderLineId === input.orderLineId);
-  const allocated = matching.reduce((total, item) => total + item.quantity, 0);
-  if (allocated < input.quantity) throw new Error('Original batch allocation is unavailable; manual review is required.');
+  const availableToRestore = matching.reduce((total, item) => total + item.quantity - (item.restoredQty || 0), 0);
+  if (availableToRestore < input.quantity) throw new Error('Original batch allocation is unavailable or already fully restored; manual review is required.');
   let remaining = input.quantity;
-  return batches.map((batch) => {
-    const allocation = matching.find((item) => item.batchId === batch.id);
-    if (!allocation || remaining === 0) return batch;
-    const restoreQty = Math.min(allocation.quantity, remaining);
+  const nextAllocations = allocations.map((item) => {
+    if (remaining === 0 || !matching.some((match) => match.id === item.id)) return item;
+    const unreturned = item.quantity - (item.restoredQty || 0);
+    const restoreQty = Math.min(unreturned, remaining);
     remaining -= restoreQty;
-    return batch.tenantId === input.tenantId ? { ...batch, remainingQty: batch.remainingQty + restoreQty } : batch;
+    return { ...item, restoredQty: (item.restoredQty || 0) + restoreQty };
   });
+  const restoredByBatch = new Map<string, number>();
+  for (let index = 0; index < allocations.length; index += 1) {
+    const before = allocations[index];
+    const after = nextAllocations[index];
+    const delta = (after.restoredQty || 0) - (before.restoredQty || 0);
+    if (delta > 0) restoredByBatch.set(before.batchId, (restoredByBatch.get(before.batchId) || 0) + delta);
+  }
+  const nextBatches = batches.map((batch) => {
+    const delta = restoredByBatch.get(batch.id) || 0;
+    return delta ? { ...batch, remainingQty: batch.remainingQty + delta } : batch;
+  });
+  return { batches: nextBatches, allocations: nextAllocations };
 }
