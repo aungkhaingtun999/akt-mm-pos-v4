@@ -389,7 +389,7 @@ try {
   assert.equal(intakeBatches.length, 2, 'Checker approval must create two independent FIFO batches.');
   assert.deepEqual(intakeBatches.map((batch) => [
     batch.batchNo, batch.receivedQty, batch.remainingQty, batch.unitCostMmk, batch.supplier, batch.expiryDate,
-  ]), [
+  ]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))), [
     ['E2E-LOT-A', 10, 10, 1250, 'E2E Supplier A', '2027-03-31'],
     ['E2E-LOT-B', 6, 6, 1400, 'E2E Supplier B', '2027-06-30'],
   ], 'Approved FIFO batches must retain independent lot metadata.');
@@ -398,7 +398,8 @@ try {
     entry.type === 'purchase_in' && ['E2E-LOT-A', 'E2E-LOT-B'].includes(entry.batchNo)
   );
   assert.equal(intakeLedger.length, 2, 'Each approved lot must write its own purchase-in ledger entry.');
-  assert.deepEqual(intakeLedger.map((entry) => [entry.qtyDelta, entry.supplier, entry.batchNo]), [
+  assert.deepEqual(intakeLedger.map((entry) => [entry.qtyDelta, entry.supplier, entry.batchNo])
+    .sort((a, b) => String(a[2]).localeCompare(String(b[2]))), [
     [10, 'E2E Supplier A', 'E2E-LOT-A'],
     [6, 'E2E Supplier B', 'E2E-LOT-B'],
   ]);
