@@ -22,6 +22,7 @@ on:
       - 'tests/sqlite-synthetic-core-importer.test.ts'
       - 'tests/sqlite-wal-backup-rehearsal.test.ts'
       - 'tests/sqlite-restore-safety-rehearsal.test.ts'
+      - 'tests/sqlite-restore-state-machine.test.ts'
       - 'server/local-sqlite-outbox-poc.ts'
       - 'tests/sqlite-outbox-poc.test.ts'
       - 'tests/sqlite-cloud-reconnect-idempotency.test.ts'
@@ -51,6 +52,7 @@ jobs:
       - run: node --experimental-strip-types --test tests/sqlite-synthetic-core-importer.test.ts
       - run: node --experimental-strip-types --test tests/sqlite-wal-backup-rehearsal.test.ts
       - run: node --experimental-strip-types --test tests/sqlite-restore-safety-rehearsal.test.ts
+      - run: node --experimental-strip-types --test tests/sqlite-restore-state-machine.test.ts
       - run: node --experimental-strip-types --test tests/sqlite-outbox-poc.test.ts
       - run: node --experimental-strip-types --test tests/sqlite-cloud-reconnect-idempotency.test.ts
 
