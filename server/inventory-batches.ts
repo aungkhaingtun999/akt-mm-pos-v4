@@ -82,11 +82,13 @@ export function restoreBatchAllocations(
     item.orderLineId === input.orderLineId);
   const availableToRestore = matching.reduce((total, item) => total + item.quantity - (item.restoredQty || 0), 0);
   const sourceBatches = new Map(batches.map((batch) => [batch.id, batch]));
+  if (matching.some((item) => !sourceBatches.has(item.batchId))) {
+    throw new Error('Original source batch is missing; manual inventory reconciliation is required.');
+  }
   const invalidSource = matching.some((item) => {
-    const batch = sourceBatches.get(item.batchId);
-    return !batch || batch.tenantId !== item.tenantId ||
-      batch.productId !== item.productId || batch.variantId !== item.variantId ||
-      batch.unitCostMmk !== item.unitCostMmk;
+    const batch = sourceBatches.get(item.batchId)!;
+    return batch.tenantId !== item.tenantId || batch.productId !== item.productId ||
+      batch.variantId !== item.variantId || batch.unitCostMmk !== item.unitCostMmk;
   });
   if (invalidSource) {
     throw new Error('Original source batch reference or unit cost is inconsistent; manual inventory reconciliation is required.');
