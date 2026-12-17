@@ -344,6 +344,11 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
       batch.tenantId === tenantId && batch.productId === product.id && batch.variantId === variant.id && batch.remainingQty > 0
     );
     assert.ok(backupBatch, 'fixture must contain a live FIFO batch for tenant backup coverage');
+    // Simulate one unit sold from this batch and keep the aggregate catalog balance aligned.
+    backupBatch.remainingQty -= 1;
+    const backupProduct = backupDb.products.find((item: any) => item.id === product.id);
+    const backupVariant = backupProduct.variants.find((item: any) => item.id === variant.id);
+    backupVariant.inventoryQty -= 1;
     backupDb.inventoryBatchAllocations = [{
       id: 'runtime-tenant-backup-allocation',
       batchId: backupBatch.id,
@@ -408,6 +413,18 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
     const invalidStockBalanceRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', invalidStockBalanceBackup);
     assert.equal(invalidStockBalanceRestore.status, 400,
       'Tenant restore must reject aggregate product stock that differs from remaining FIFO batch quantities');
+
+    const overdrawnAllocationBackup = structuredClone(tenantBackup);
+    overdrawnAllocationBackup.tenantData.inventoryBatchAllocations[0].quantity =
+      overdrawnAllocationBackup.tenantData.inventoryBatches.find((batch: any) =>
+        batch.id === overdrawnAllocationBackup.tenantData.inventoryBatchAllocations[0].batchId
+      ).receivedQty;
+    overdrawnAllocationBackup.sha256 = createHash('sha256')
+      .update(JSON.stringify(overdrawnAllocationBackup.tenantData, null, 2), 'utf-8')
+      .digest('hex');
+    const overdrawnAllocationRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', overdrawnAllocationBackup);
+    assert.equal(overdrawnAllocationRestore.status, 400,
+      'Tenant restore must reject allocation quantities exceeding the source batch depletion even with a recomputed checksum');
 
     const invalidAllocationCostBackup = structuredClone(tenantBackup);
     invalidAllocationCostBackup.tenantData.inventoryBatchAllocations[0].unitCostMmk += 1;
