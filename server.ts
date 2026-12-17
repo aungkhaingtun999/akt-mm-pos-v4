@@ -1024,7 +1024,7 @@ function applyInventoryApproval(
             const expiryDate = String(row.expiryDate || '').trim();
             if (supplier.length > 120) throw new Error(`CSV row ${index + 1}: Supplier must be 120 characters or fewer.`);
             if (batchNo.length > 100) throw new Error(`CSV row ${index + 1}: Batch / lot number must be 100 characters or fewer.`);
-            if (expiryDate && (!/^\\d{4}-\\d{2}-\\d{2}$/.test(expiryDate) || Number.isNaN(Date.parse(`${expiryDate}T00:00:00Z`)) || new Date(`${expiryDate}T00:00:00Z`).toISOString().slice(0, 10) !== expiryDate)) {
+            if (expiryDate && (!/^\d{4}-\d{2}-\d{2}$/.test(expiryDate) || Number.isNaN(Date.parse(`${expiryDate}T00:00:00Z`)) || new Date(`${expiryDate}T00:00:00Z`).toISOString().slice(0, 10) !== expiryDate)) {
               throw new Error(`CSV row ${index + 1}: Expiry date must be a valid YYYY-MM-DD date.`);
             }
             resolved.match.variant.inventoryQty = applyApprovedStockDelta(currentQty, qtyToAdd);
