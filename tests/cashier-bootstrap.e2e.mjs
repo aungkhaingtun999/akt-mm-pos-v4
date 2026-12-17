@@ -372,7 +372,14 @@ try {
   // This close is intentional test isolation, not an application/browser failure.
   intakeCheckerPage.removeAllListeners('close');
   intakeCheckerContext.removeAllListeners('close');
-  await intakeCheckerContext.close().catch(() => undefined);
+  // A prior Chromium context close stalled in CI after the first Checker approval.
+  // Bound cleanup so the independent second-lot verification can continue; the
+  // final browser.close() below still owns process-wide cleanup.
+  await Promise.race([
+    intakeCheckerContext.close().catch(() => undefined),
+    delay(2000),
+  ]);
+  console.log('E2E: previous Checker context close settled or reached the 2s cleanup bound');
   intakeCheckerContext = await browser.newContext();
   intakeCheckerPage = await intakeCheckerContext.newPage();
   intakeCheckerPage.setDefaultTimeout(12000);
