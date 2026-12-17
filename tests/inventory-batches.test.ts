@@ -93,8 +93,10 @@ test('refund restore rejects allocation cost or source identity that differs fro
     tenantId: 't1', productId: 'p1', variantId: 'v1', orderLineId: 'line-tamper', quantity: 1,
   }), /unit cost is inconsistent/u);
 
-  const wrongSource = consumed.allocations.map((item) => ({ ...item, variantId: 'other-variant' }));
-  assert.throws(() => restoreBatchAllocations(consumed.batches, wrongSource, {
+  const wrongSourceBatches = consumed.batches.map((batch) =>
+    batch.id === consumed.allocations[0].batchId ? { ...batch, variantId: 'other-variant' } : batch
+  );
+  assert.throws(() => restoreBatchAllocations(wrongSourceBatches, consumed.allocations, {
     tenantId: 't1', productId: 'p1', variantId: 'v1', orderLineId: 'line-tamper', quantity: 1,
   }), /source batch reference or unit cost is inconsistent/u);
 });
