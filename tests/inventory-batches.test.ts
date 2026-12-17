@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { consumeFifoBatches, getUnexpiredBatchQuantity, receiveInventoryBatch, restoreBatchAllocations } from '../server/inventory-batches.ts';
 import type { InventoryBatch } from '../src/types/pos.ts';
+import { createInitialDatabase } from '../server/seed.ts';
 
 const base: InventoryBatch[] = [
   { id: 'b-old', tenantId: 't1', productId: 'p1', variantId: 'v1', batchNo: 'OLD', supplier: 'A', receivedAt: '2026-01-01T00:00:00.000Z', receivedQty: 5, remainingQty: 5, unitCostMmk: 100, referenceId: 'PO-1', source: 'purchase_in' },
@@ -44,4 +45,37 @@ test('partial returns restore the same FIFO allocation at most once', () => {
   const second = restoreBatchAllocations(first.batches, first.allocations, { tenantId:'t1', productId:'p1', variantId:'v1', orderLineId:'line-4', quantity:2 });
   assert.deepEqual(second.batches.map((item) => item.remainingQty), [5,6]);
   assert.throws(() => restoreBatchAllocations(second.batches, second.allocations, { tenantId:'t1', productId:'p1', variantId:'v1', orderLineId:'line-4', quantity:3 }), /already fully restored/u);
+});
+
+
+test('fresh seeded database has FIFO opening batches matching every positive stock balance', () => {
+  const db = createInitialDatabase();
+  assert.ok(Array.isArray(db.inventoryBatches));
+  assert.deepEqual(db.inventoryBatchAllocations, []);
+  for (const product of db.products) {
+    for (const variant of product.variants) {
+      const batches = (db.inventoryBatches || []).filter((batch) =>
+        batch.tenantId === product.tenantId && batch.productId === product.id && batch.variantId === variant.id
+      );
+      const batchBalance = batches.reduce((total, batch) => total + batch.remainingQty, 0);
+      assert.equal(batchBalance, Math.max(0, variant.inventoryQty),
+        `Fresh seed FIFO balance must match stock for ${product.id}/${variant.id}.`);
+    }
+  }
+});
+
+test('refund restore fails closed when an original source batch is missing', () => {
+  const consumed = consumeFifoBatches(base, {
+    tenantId: 't1', productId: 'p1', variantId: 'v1', quantity: 7,
+    referenceId: 'POS-MISSING', orderLineId: 'line-missing',
+    asOf: new Date('2026-02-10T00:00:00.000Z'),
+  });
+  const missingSourceBatch = consumed.batches.filter((batch) => batch.id !== 'b-old');
+  assert.throws(() => restoreBatchAllocations(
+    missingSourceBatch,
+    consumed.allocations,
+    { tenantId: 't1', productId: 'p1', variantId: 'v1', orderLineId: 'line-missing', quantity: 1 },
+  ), /source batch is missing/u);
+  assert.deepEqual(consumed.allocations.map((item) => item.restoredQty || 0), [0, 0],
+    'A failed restore must not mark any allocation as returned.');
 });
