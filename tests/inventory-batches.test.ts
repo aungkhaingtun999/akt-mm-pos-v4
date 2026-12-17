@@ -34,7 +34,7 @@ test('tenant and variant boundaries are enforced during FIFO allocation', () => 
 test('restock returns to the original batch allocation only', () => {
   const consumed = consumeFifoBatches(base,{tenantId:'t1',productId:'p1',variantId:'v1',quantity:7,referenceId:'POS-3',orderLineId:'line-3',asOf:new Date('2026-02-10T00:00:00.000Z')});
   const restored = restoreBatchAllocations(consumed.batches,consumed.allocations,{tenantId:'t1',productId:'p1',variantId:'v1',orderLineId:'line-3',quantity:5});
-  assert.deepEqual(restored.map((item) => item.remainingQty),[5,6]);
+  assert.deepEqual(restored.batches.map((item) => item.remainingQty),[5,6]);
 });
 
 test('partial returns restore the same FIFO allocation at most once', () => {
