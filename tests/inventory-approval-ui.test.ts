@@ -257,3 +257,16 @@ test('bulk-import review displays the fields actually submitted by the CSV impor
     assert.ok(queue.includes(field), `Approval review is missing ${field}`);
   }
 });
+
+
+test('CSV import supports independent row selection and Maker-Checker decisions', () => {
+  assert.match(queue, /const isBulkImport = request.action === 'bulk_import'/u);
+  assert.match(queue, /Select CSV row/u);
+  assert.match(queue, /Approve row/u);
+  assert.match(queue, /Reject row/u);
+  const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+  assert.match(server, /approval.action === 'bulk_import'/u);
+  assert.match(server, /rows: \[targetRow\]/u);
+  assert.match(server, /CSV Import Row Approved/u);
+  assert.match(server, /CSV Import Row Rejected/u);
+});

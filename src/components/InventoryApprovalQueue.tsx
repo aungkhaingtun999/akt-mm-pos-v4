@@ -38,6 +38,13 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
         return [{ token: `${request.id}::${itemKey}`, requestId: request.id, itemKey, label: `${request.summary} · ${itemKey}` }];
       });
     }
+    if (request.action === 'bulk_import' && Array.isArray(request.payload.rows)) {
+      return (request.payload.rows as Array<Record<string, unknown>>).flatMap((_row, index) => {
+        const itemKey = `row:${index}`;
+        if (request.itemReviews?.[itemKey]) return [];
+        return [{ token: `${request.id}::${itemKey}`, requestId: request.id, itemKey, label: `${request.summary} · CSV row ${index + 1}` }];
+      });
+    }
     return [{ token: request.id, requestId: request.id, label: request.summary }];
   });
   const reviewableIds = reviewTargets.map((target) => target.token);
@@ -199,7 +206,9 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
           const bulkItems = request.action === 'bulk_price_update' && Array.isArray(request.payload.items)
             ? request.payload.items as Array<Record<string, unknown>> : [];
           const isBulkPricing = request.action === 'bulk_price_update';
-          const selected = !isBulkPricing && selectedReviewableIds.includes(request.id);
+          const isBulkImport = request.action === 'bulk_import';
+          const isItemReviewAction = isBulkPricing || isBulkImport;
+          const selected = !isItemReviewAction && selectedReviewableIds.includes(request.id);
           const scope = String(request.payload.scope || 'selected');
           const formula = String(request.payload.formula || 'price adjustment');
           const amount = Number(request.payload.amount || 0);
@@ -211,7 +220,7 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
             <article key={request.id} className={`overflow-hidden rounded-2xl border bg-white shadow-sm ${selected ? 'border-emerald-400 ring-2 ring-emerald-100' : 'border-slate-200'}`}>
               <div className="p-4">
                 <div className="flex items-start gap-3">
-                  {reviewable && !isBulkPricing && (
+                  {reviewable && !isItemReviewAction && (
                     <button
                       type="button"
                       role="checkbox"
@@ -359,21 +368,43 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                           <table className="w-full min-w-[1050px] text-left text-xs">
                             <thead className="bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
                               <tr>
-                                <th className="px-3 py-2">#</th>
-                                {columns.map((column) => <th key={column.key} className="px-3 py-2 whitespace-nowrap">{column.label}</th>)}
+                                <th className="px-2 py-2">#</th><th className="px-2 py-2">Select</th>
+                                {columns.map((column) => <th key={column.key} className="px-3 py-2 whitespace-nowrap">{column.label}</th>)}<th className="px-2 py-2">Decision</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
-                              {rows.map((row, index) => (
-                                <tr key={index} className="align-top hover:bg-slate-50/70">
-                                  <td className="px-3 py-2 font-mono text-slate-400">{index + 1}</td>
-                                  {columns.map((column) => (
-                                    <td key={column.key} className="max-w-[220px] break-words px-3 py-2 text-slate-700">
-                                      {display(row[column.key])}
+                              {rows.map((row, index) => {
+                                const itemKey = `row:${index}`;
+                                const itemReview = request.itemReviews?.[itemKey];
+                                const itemToken = `${request.id}::${itemKey}`;
+                                const itemSelected = selectedReviewableIds.includes(itemToken);
+                                return (
+                                  <tr key={itemToken} className={`align-top hover:bg-slate-50/70 ${itemSelected ? 'bg-emerald-50' : ''}`}>
+                                    <td className="px-2 py-2 font-mono text-slate-400">{index + 1}</td>
+                                    <td className="px-2 py-2">
+                                      {reviewable && !itemReview && (
+                                        <button type="button" role="checkbox" aria-checked={itemSelected}
+                                          aria-label={`Select CSV row ${index + 1}`}
+                                          onClick={() => toggleSelected(itemToken)} disabled={batchBusy || Boolean(busyId)}
+                                          className={`flex h-10 w-10 touch-manipulation items-center justify-center rounded-lg border-2 disabled:opacity-50 ${itemSelected ? 'border-emerald-700 bg-emerald-700 text-white' : 'border-slate-400 bg-white text-transparent'}`}>
+                                          <Check className="h-5 w-5" aria-hidden="true" />
+                                        </button>
+                                      )}
                                     </td>
-                                  ))}
-                                </tr>
-                              ))}
+                                    {columns.map((column) => (
+                                      <td key={column.key} className="max-w-[220px] break-words px-3 py-2 text-slate-700">{display(row[column.key])}</td>
+                                    ))}
+                                    <td className="min-w-[150px] px-2 py-2">
+                                      {itemReview ? <span className={`text-[10px] font-bold uppercase ${itemReview.status === 'approved' ? 'text-emerald-700' : 'text-red-700'}`}>{itemReview.status} · {itemReview.checkerName}</span> : reviewable ? (
+                                        <div className="flex flex-col gap-1">
+                                          <button type="button" disabled={batchBusy || busyId === request.id} onClick={() => void submitReview(request.id, 'approve', itemKey)} className="min-h-9 rounded-lg bg-emerald-700 px-2 py-1 text-[10px] font-bold text-white">Approve row</button>
+                                          <button type="button" disabled={batchBusy || busyId === request.id} onClick={() => void submitReview(request.id, 'reject', itemKey)} className="min-h-9 rounded-lg border border-red-200 px-2 py-1 text-[10px] font-bold text-red-700">Reject row</button>
+                                        </div>
+                                      ) : null}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>
@@ -438,7 +469,7 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                 {(request.checkerName || request.reviewNote) && (
                   <p className="mt-3 text-[11px] text-slate-500">Reviewed by {request.checkerName || 'Checker'}{request.reviewNote ? ` · ${request.reviewNote}` : ''}</p>
                 )}
-                {reviewable && !isBulkPricing && (
+                {reviewable && !isItemReviewAction && (
                   <div className="mt-4 space-y-3 border-t border-slate-100 pt-3">
                     <textarea value={notes[request.id] || ''} onChange={(e) => setNotes((prev) => ({ ...prev, [request.id]: e.target.value }))}
                       maxLength={1000} rows={2} placeholder="Optional review note"

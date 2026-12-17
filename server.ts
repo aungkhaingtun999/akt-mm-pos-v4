@@ -2677,7 +2677,38 @@ export async function startServer() {
     const reviewNote = String(body.note || '').trim().slice(0, 1000);
     const reviewedAt = new Date().toISOString();
 
-    if (body.itemKey !== undefined) {
+    if (body.itemKey !== undefined && approval.action === 'bulk_import') {
+      if (typeof body.itemKey !== 'string' || !/^row:\d+$/.test(body.itemKey)) {
+        res.status(400).json({ error: 'A valid CSV row key is required.' }); return;
+      }
+      const rowIndex = Number(body.itemKey.slice(4));
+      const rows = Array.isArray(nextApproval.payload.rows) ? nextApproval.payload.rows as Array<Record<string, unknown>> : [];
+      const targetRow = rows[rowIndex];
+      if (!targetRow) { res.status(404).json({ error: 'CSV row was not found in this request.' }); return; }
+      const itemReviews = nextApproval.itemReviews || {};
+      if (itemReviews[body.itemKey]) { res.status(409).json({ error: 'This CSV row has already been reviewed.' }); return; }
+      if (body.decision === 'approve') {
+        try {
+          const singleRowApproval: InventoryApprovalRequest = { ...nextApproval, payload: { ...nextApproval.payload, rows: [targetRow] } };
+          applyInventoryApproval(nextDb, singleRowApproval, auth.name);
+        } catch (error) {
+          res.status(409).json({ error: error instanceof Error ? error.message : 'CSV row approval could not be applied.' }); return;
+        }
+      }
+      nextApproval.itemReviews = { ...itemReviews, [body.itemKey]: {
+        status: body.decision === 'approve' ? 'approved' : 'rejected',
+        checkerId: auth.id, checkerName: auth.name, reviewedAt,
+        ...(reviewNote ? { reviewNote } : {}),
+        ...(body.decision === 'approve' ? { appliedAt: reviewedAt } : {}),
+      } };
+      const allDecided = rows.every((_row, index) => Boolean(nextApproval.itemReviews?.[`row:${index}`]));
+      nextApproval.status = allDecided ? (rows.every((_row, index) => nextApproval.itemReviews?.[`row:${index}`]?.status === 'approved') ? 'approved' : 'rejected') : 'pending';
+      nextApproval.checkerId = auth.id; nextApproval.checkerName = auth.name; nextApproval.reviewedAt = reviewedAt; nextApproval.reviewNote = reviewNote;
+      if (allDecided && nextApproval.status === 'approved') nextApproval.appliedAt = reviewedAt;
+      recordAudit(nextDb, req, { tenantId: approval.tenantId, tenantName: tenant?.name || approval.tenantId,
+        action: body.decision === 'approve' ? 'CSV Import Row Approved' : 'CSV Import Row Rejected',
+        detail: `${approval.id} row ${rowIndex + 1} ${body.decision} by ${auth.name}. ${reviewNote.slice(0, 300)}` });
+    } else if (body.itemKey !== undefined) {
       if (approval.action !== 'bulk_price_update' || typeof body.itemKey !== 'string' || !body.itemKey.trim()) {
         res.status(400).json({ error: 'A valid variant item key is only supported for bulk price requests.' }); return;
       }
