@@ -398,6 +398,17 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
     const invalidAllocationRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', invalidAllocationBackup);
     assert.equal(invalidAllocationRestore.status, 400);
 
+    const invalidStockBalanceBackup = structuredClone(tenantBackup);
+    const stockBalanceProduct = invalidStockBalanceBackup.tenantData.products.find((item: any) => item.id === product.id);
+    const stockBalanceVariant = stockBalanceProduct.variants.find((item: any) => item.id === variant.id);
+    stockBalanceVariant.inventoryQty += 1;
+    invalidStockBalanceBackup.sha256 = createHash('sha256')
+      .update(JSON.stringify(invalidStockBalanceBackup.tenantData, null, 2), 'utf-8')
+      .digest('hex');
+    const invalidStockBalanceRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', invalidStockBalanceBackup);
+    assert.equal(invalidStockBalanceRestore.status, 400,
+      'Tenant restore must reject aggregate product stock that differs from remaining FIFO batch quantities');
+
     const invalidAllocationCostBackup = structuredClone(tenantBackup);
     invalidAllocationCostBackup.tenantData.inventoryBatchAllocations[0].unitCostMmk += 1;
     invalidAllocationCostBackup.sha256 = createHash('sha256')
