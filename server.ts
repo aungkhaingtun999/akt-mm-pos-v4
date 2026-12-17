@@ -3937,7 +3937,8 @@ export async function startServer() {
           type: 'sale',
           qtyDelta: -li.quantity,
           balanceAfter: variant.inventoryQty,
-          unitCostMmk: variant.costMmk,
+          // Use the FIFO-derived line cost, not the variant's current master cost.
+          unitCostMmk: li.unitCostMmk,
           unitPriceMmk: li.unitPriceMmk,
           referenceId: displayId,
           note: `POS Sale (${paymentMethod})`,
