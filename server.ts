@@ -13,7 +13,7 @@ import { resolveCheckoutReplay } from './server/checkout-idempotency.ts';
 import { resolveRefundUnitCostMmk } from './server/refund-cost.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import { validateVariantIdentityUniqueness } from './server/inventory-identity-guard.ts';
-import { parsePositiveWholeRestockQuantity, resolveExistingCsvVariant } from './server/csv-import-identity.ts';
+import { parsePositiveWholeRestockQuantity, resolveExistingCsvVariant, resolveExistingInventoryTarget } from './server/csv-import-identity.ts';
 import { consumeFifoBatches, getUnexpiredBatchQuantity, receiveInventoryBatch, restoreBatchAllocations } from './server/inventory-batches.ts';
 import {
   checkLoginLockout,
@@ -1006,7 +1006,10 @@ function applyInventoryApproval(
         const incomingBarcode = String(row.barcode || '').trim();
         const importMode = String(payload.importMode || 'create_new');
         if (importMode === 'restock_existing' || importMode === 'restock_or_create') {
-          const resolved = resolveExistingCsvVariant(db.products, tenant.id, row);
+          const hasSelectedCatalogIds = Boolean(row.productId || row.variantId);
+          const resolved = hasSelectedCatalogIds
+            ? resolveExistingInventoryTarget(db.products, tenant.id, row)
+            : resolveExistingCsvVariant(db.products, tenant.id, row);
           if (resolved.error) throw new Error(`CSV row ${index + 1}: ${resolved.error}`);
           if (resolved.match) {
             const qtyToAdd = parsePositiveWholeRestockQuantity(row.inventoryQty);
@@ -2674,17 +2677,25 @@ export async function startServer() {
           unmatchedRows.push({ sku: String(row.sku || ''), barcode: String(row.barcode || '') });
           continue;
         }
-        const resolved = resolveExistingCsvVariant(db.products, tenant.id, row);
+        const hasSelectedCatalogIds = Boolean(row.productId || row.variantId);
+        const resolved = hasSelectedCatalogIds
+          ? resolveExistingInventoryTarget(db.products, tenant.id, row)
+          : resolveExistingCsvVariant(db.products, tenant.id, row);
         if (resolved.error) { res.status(409).json({ error: `CSV row ${index + 1}: ${resolved.error}` }); return; }
         if ((importMode === 'restock_existing' || importMode === 'restock_or_create') &&
             parsePositiveWholeRestockQuantity(row.inventoryQty) === null) {
           res.status(400).json({ error: `CSV row ${index + 1}: Restock quantity must be a positive whole number.` }); return;
         }
         if (resolved.match) {
-          if (matchedVariantIds.has(resolved.match.variant.id)) {
-            res.status(409).json({ error: `CSV rows contain more than one restock line for the same existing variant (${resolved.match.variant.sku}). Combine quantities into one row.` }); return;
+          // Explicit Inventory In selections may repeat the same variant for distinct lots.
+          // CSV restock rows remain consolidated to avoid ambiguous duplicate lines.
+          if (!hasSelectedCatalogIds) {
+            const matchedKey = `${resolved.match.product.id}:${resolved.match.variant.id}`;
+            if (matchedVariantIds.has(matchedKey)) {
+              res.status(409).json({ error: `CSV rows contain more than one restock line for the same existing variant (${resolved.match.variant.sku || resolved.match.variant.barcode || resolved.match.variant.title}). Combine quantities into one row.` }); return;
+            }
+            matchedVariantIds.add(matchedKey);
           }
-          matchedVariantIds.add(resolved.match.variant.id);
         } else if (importMode === 'restock_existing') {
           res.status(409).json({ error: `CSV row ${index + 1}: No existing product matched by SKU or barcode.` }); return;
         } else {
