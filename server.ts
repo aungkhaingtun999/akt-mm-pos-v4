@@ -823,19 +823,56 @@ function applyInventoryApproval(
       if (typeof changes.taxExempt === 'boolean') product.taxExempt = changes.taxExempt;
       if (changes.expiryDate !== undefined) product.expiryDate = changes.expiryDate?.trim() || undefined;
       if (Array.isArray(changes.variants) && changes.variants.length) {
-        const oldQty = new Map(product.variants.map((v) => [v.id, v.inventoryQty]));
+        const oldVariants = product.variants;
+        const oldQty = new Map(oldVariants.map((v) => [v.id, v.inventoryQty]));
         const updatedVariants = changes.variants.map((v: ProductVariant, idx: number) => ({
           id: v.id || `var_${Date.now()}_${idx}`, title: v.title?.trim() || 'Standard', sku: v.sku?.trim() || `SKU-${Date.now()}-${idx}`,
           barcode: v.barcode?.trim() || `${Math.floor(8850000 + Math.random() * 999999)}`, priceMmk: Math.max(100, Math.round(Number(v.priceMmk) || 1000)),
           costMmk: Math.max(0, Math.round(Number(v.costMmk) || 0)), inventoryQty: Math.max(0, Math.round(Number(v.inventoryQty) || 0)),
           lowStockThreshold: Math.max(1, Math.round(Number(v.lowStockThreshold) || 5)), options: v.options || { Variant: v.title || 'Standard' },
         }));
+        const updatedIds = new Set(updatedVariants.map((variant) => variant.id));
+        if (updatedIds.size !== updatedVariants.length) throw new Error('Variant IDs must be unique within a product.');
+        for (const removed of oldVariants.filter((variant) => !updatedIds.has(variant.id))) {
+          const batchBalance = (db.inventoryBatches || []).filter((batch) =>
+            batch.tenantId === tenant.id && batch.productId === product.id && batch.variantId === removed.id
+          ).reduce((total, batch) => total + batch.remainingQty, 0);
+          if (removed.inventoryQty > 0 || batchBalance > 0) {
+            throw new Error(`Cannot remove variant "${removed.title}" while it still has stock. Adjust or transfer its stock first.`);
+          }
+        }
         const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, updatedVariants, product.id);
         if (identityError) throw new Error(identityError);
         product.variants = updatedVariants;
         for (const variant of product.variants) {
           const previous = oldQty.get(variant.id);
-          if (previous !== undefined && previous !== variant.inventoryQty) ledger(product, variant, 'adjustment', variant.inventoryQty - previous, 'MC-APPROVED-EDIT', `Approved product edit stock update (${previous} -> ${variant.inventoryQty})`);
+          if (previous === undefined) {
+            if (variant.inventoryQty > 0) {
+              recordInventoryBatchReceipt(db, product, variant, variant.inventoryQty, 'MC-APPROVED-EDIT', 'adjustment');
+              ledger(product, variant, 'adjustment', variant.inventoryQty, 'MC-APPROVED-EDIT', 'Approved product edit added a new variant with opening stock');
+            }
+            continue;
+          }
+          const delta = variant.inventoryQty - previous;
+          if (delta !== 0) {
+            const batchBalance = (db.inventoryBatches || []).filter((batch) =>
+              batch.tenantId === tenant.id && batch.productId === product.id && batch.variantId === variant.id
+            ).reduce((total, batch) => total + batch.remainingQty, 0);
+            if (batchBalance !== previous) {
+              throw new Error(`Cannot change stock for "${variant.title}" because its FIFO batch balance (${batchBalance}) does not match the catalog balance (${previous}). Reconcile inventory first.`);
+            }
+            if (delta > 0) {
+              recordInventoryBatchReceipt(db, product, variant, delta, 'MC-APPROVED-EDIT', 'adjustment');
+            } else {
+              const consumed = consumeFifoBatches(db.inventoryBatches || [], {
+                tenantId: tenant.id, productId: product.id, variantId: variant.id,
+                quantity: Math.abs(delta), referenceId: 'MC-APPROVED-EDIT',
+                orderLineId: approval.id, includeExpired: true,
+              });
+              db.inventoryBatches = consumed.batches;
+            }
+            ledger(product, variant, 'adjustment', delta, 'MC-APPROVED-EDIT', `Approved product edit stock update (${previous} -> ${variant.inventoryQty})`);
+          }
         }
       }
       if (changes.modifiers !== undefined) product.modifiers = changes.modifiers.length ? changes.modifiers : undefined;
