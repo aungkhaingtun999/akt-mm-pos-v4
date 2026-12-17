@@ -1733,7 +1733,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
                           {e.balanceAfter}
                         </td>
                         <td className="px-4 py-3 text-slate-600">
-                          {e.referenceId ? `[${e.referenceId}] ` : ''}
+                          {e.referenceId ? <><span className="text-[10px] font-medium text-slate-400">Reference No.: </span>{e.referenceId} · </> : ''}
                           {e.note} · <span className="text-slate-400">{e.actorName}</span>
                         </td>
                       </tr>

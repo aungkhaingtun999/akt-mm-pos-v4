@@ -226,6 +226,7 @@ export function sanitizeDatabaseForUser(
       ...db,
       refundIdempotencyRecords: undefined,
       tenants: db.tenants.map((tenant) => ({ ...tenant, assignedPlan: planForTenant(tenant) })),
+      locations: (db.locations || []),
       staff: db.staff.map(sanitizeStaff),
       platformConfig: cleanPlatform,
     };
@@ -234,6 +235,7 @@ export function sanitizeDatabaseForUser(
   const tid = auth.tenantId || '';
   return {
     tenants: db.tenants.filter((t) => t.id === tid).map((tenant) => ({ ...tenant, assignedPlan: planForTenant(tenant) })),
+    locations: (db.locations || []).filter((location) => location.tenantId === tid),
     products: db.products.filter((p) => p.tenantId === tid),
     // Cashier bootstrap data is server-scoped by authenticated staff ID. UI filters alone are not an access-control boundary.
     orders: db.orders.filter((o) => o.tenantId === tid && (auth.role !== 'cashier' || o.cashierId === auth.id)),

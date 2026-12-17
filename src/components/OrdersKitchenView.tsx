@@ -217,7 +217,7 @@ export const OrdersKitchenView: React.FC<OrdersKitchenViewProps> = ({
             {tenant.businessMode === 'restaurant' ? copy.ordersKitchenTitle : copy.ordersTitle}
           </h2>
           <p className="text-xs text-slate-500">
-            {orders.length} recorded orders · Sales channel {tenant.salesChannelId}
+            {orders.length} recorded orders
           </p>
         </div>
 

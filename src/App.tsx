@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type {
   AuthStatus,
+  BranchLocation,
   AuthUser,
   BusinessMode,
   CartItem,
@@ -226,6 +227,11 @@ export default function App() {
     if (!data) return undefined;
     return data.tenants.find((t) => t.id === activeTenantId) || data.tenants[0];
   }, [data, activeTenantId]);
+
+  const tenantLocations = useMemo<BranchLocation[]>(() => {
+    if (!data || !activeTenant) return [];
+    return (data.locations || []).filter((location) => location.tenantId === activeTenant.id);
+  }, [data, activeTenant]);
 
   const tenantProducts = useMemo(() => {
     if (!data || !activeTenant) return [];
@@ -1212,7 +1218,7 @@ export default function App() {
         <div>
           <div className="font-semibold text-slate-900 truncate">{operatorName}</div>
           <div className="capitalize text-slate-500">
-            {operatorRole.replace('_', ' ')} · {activeTenant.salesChannelId}
+            {operatorRole.replace('_', ' ')}
           </div>
         </div>
         <div className={authUser.role === 'super_admin' ? 'grid grid-cols-3 gap-1.5' : 'grid grid-cols-2 gap-1.5'}>
@@ -1425,6 +1431,7 @@ export default function App() {
                 products={tenantProducts}
                 itemLedger={tenantItemLedger}
                 inventoryBatches={(data.inventoryBatches || []).filter((batch) => batch.tenantId === activeTenant.id)}
+                locations={tenantLocations}
                 customers={tenantCustomers}
                 pricingRules={(data.pricingRules || []).filter((rule) => rule.tenantId === activeTenant.id && rule.status === 'approved')}
                 onSubmitPricingRule={handleSubmitPricingRule}
