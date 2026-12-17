@@ -479,7 +479,8 @@ function buildBackupPayload(db: PosDatabase, backupType: 'manual' | 'automatic')
 
 const TENANT_BACKUP_COLLECTIONS = [
   'products', 'orders', 'tables', 'shifts', 'staff', 'customers',
-  'creditTransactions', 'itemLedger', 'inventoryApprovalRequests', 'expenses', 'heldTickets',
+  'creditTransactions', 'itemLedger', 'inventoryBatches', 'inventoryBatchAllocations',
+  'inventoryApprovalRequests', 'expenses', 'heldTickets',
 ] as const;
 
 function buildTenantBackupPayload(db: PosDatabase, tenantId: string) {
@@ -1941,20 +1942,23 @@ export async function startServer() {
       res.status(400).json({ error: 'Invalid tenant backup or tenant identity mismatch. This backup belongs to a different shop or format.' });
       return;
     }
-    const tenantData = backup.tenantData;
-    const incomingTenant = tenantData.tenant as Record<string, unknown> | undefined;
+    const rawTenantData = backup.tenantData;
+    const incomingTenant = rawTenantData.tenant as Record<string, unknown> | undefined;
     if (!incomingTenant || incomingTenant.id !== auth.tenantId) {
       res.status(400).json({ error: 'Backup tenant identity validation failed.' });
       return;
     }
+    const batchCollections = new Set(['inventoryBatches', 'inventoryBatchAllocations']);
     for (const key of TENANT_BACKUP_COLLECTIONS) {
-      const rows = tenantData[key];
+      const rows = rawTenantData[key];
+      // Older version-1 tenant backups omit FIFO collections; reconstruct them safely below.
+      if (rows === undefined && batchCollections.has(key)) continue;
       if (!Array.isArray(rows) || rows.some((row: any) => !row || row.tenantId !== auth.tenantId)) {
         res.status(400).json({ error: `Backup validation failed: ${key} is missing or contains records outside this tenant.` });
         return;
       }
     }
-    const restoredStaff = tenantData.staff as any[];
+    const restoredStaff = rawTenantData.staff as any[];
     const validRoles = new Set(['store_owner', 'manager', 'cashier']);
     const staffInvalid = restoredStaff.some((member: any) =>
       typeof member.id !== 'string' || !member.id ||
@@ -1971,12 +1975,28 @@ export async function startServer() {
       res.status(400).json({ error: 'Staff validation failed. Backup must contain valid non-platform staff roles and the currently signed-in active Store Owner account.' });
       return;
     }
-    const canonical = JSON.stringify(tenantData, null, 2);
+    const canonical = JSON.stringify(rawTenantData, null, 2);
     const digest = crypto.createHash('sha256').update(canonical, 'utf-8').digest('hex');
     if (typeof backup.sha256 !== 'string' || backup.sha256 !== digest) {
       res.status(400).json({ error: 'Tenant backup checksum mismatch. The file may be damaged or modified.' });
       return;
     }
+
+    const tenantData: Record<string, unknown> = { ...rawTenantData };
+    if (tenantData.inventoryBatches === undefined) {
+      const restoredProducts = tenantData.products as Product[];
+      tenantData.inventoryBatches = restoredProducts.flatMap((product) => product.variants
+        .filter((variant) => Number.isSafeInteger(variant.inventoryQty) && variant.inventoryQty > 0)
+        .map((variant) => ({
+          id: `legacy_${product.tenantId}_${variant.id}`,
+          tenantId: product.tenantId, productId: product.id, variantId: variant.id,
+          receivedAt: product.createdAt || new Date(0).toISOString(),
+          receivedQty: variant.inventoryQty, remainingQty: variant.inventoryQty,
+          unitCostMmk: Number.isSafeInteger(variant.costMmk) && variant.costMmk >= 0 ? variant.costMmk : 0,
+          referenceId: 'LEGACY-TENANT-RESTORE', source: 'legacy_opening',
+        })));
+    }
+    if (tenantData.inventoryBatchAllocations === undefined) tenantData.inventoryBatchAllocations = [];
 
     try {
       const existingTenant = db.tenants.find((item) => item.id === auth.tenantId);
