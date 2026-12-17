@@ -31,8 +31,11 @@ The test harness captures child stdout/stderr so startup failures include diagno
 
 - GitHub source edits: committed on the isolated branch.
 - GitHub fetch-back verification: pending final check.
-- Test execution: not yet run in a local Node environment.
-- CI: not yet run; a draft PR is intended to trigger the repository's pull_request workflow targeting `main`.
+- GitHub Actions CI run #308: typecheck PASS; production build PASS; test suite FAIL (236 passed, 3 failed).
+- The new aggregate-stock regression test itself PASS.
+- Three failing existing runtime assertions report stock balances unchanged (48 vs expected 47/46) in `pricing-rule-approval-runtime.test.ts` and `refund-runtime.test.ts`. The cause has not yet been isolated against the base commit; do not classify these as unrelated or as caused by this patch until a base-commit comparison is run.
+- Separate Cashier Report Browser E2E workflow run #48 was still in progress at the time of this update.
+- No local Node test execution was performed.
 - Production behavior: not verified and not changed.
 
 ## Important limitation
