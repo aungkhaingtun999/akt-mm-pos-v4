@@ -225,7 +225,7 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                       type="button"
                       role="checkbox"
                       aria-checked={selected}
-                      aria-label={`Select ${request.summary}`}
+                      aria-label={`Select ${request.action === 'ledger_entry' ? `Manual stock entry for ${products.find((item) => item.id === request.payload.productId)?.title || 'product'}` : request.summary}`}
                       onClick={() => toggleSelected(request.id)}
                       disabled={batchBusy || Boolean(busyId)}
                       className={`mt-0.5 flex h-12 w-12 shrink-0 touch-manipulation items-center justify-center rounded-xl border-2 transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -239,7 +239,7 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                   )}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <h4 className="text-sm font-bold leading-5 text-slate-900">{request.summary}</h4>
+                      <h4 className="text-sm font-bold leading-5 text-slate-900">{request.action === 'ledger_entry' ? `Manual stock entry · ${products.find((item) => item.id === request.payload.productId)?.title || 'Unknown product'}` : request.summary}</h4>
                       <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${
                         request.status === 'approved' ? 'bg-emerald-50 text-emerald-700' :
                         request.status === 'rejected' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'
