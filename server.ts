@@ -825,7 +825,7 @@ function applyInventoryApproval(
       if (Array.isArray(changes.variants) && changes.variants.length) {
         const oldVariants = product.variants;
         const oldQty = new Map(oldVariants.map((v) => [v.id, v.inventoryQty]));
-        const updatedVariants = changes.variants.map((v: ProductVariant, idx: number) => ({
+        const updatedVariants: ProductVariant[] = changes.variants.map((v: ProductVariant, idx: number) => ({
           id: v.id || `var_${Date.now()}_${idx}`, title: v.title?.trim() || 'Standard', sku: v.sku?.trim() || `SKU-${Date.now()}-${idx}`,
           barcode: v.barcode?.trim() || `${Math.floor(8850000 + Math.random() * 999999)}`, priceMmk: Math.max(100, Math.round(Number(v.priceMmk) || 1000)),
           costMmk: Math.max(0, Math.round(Number(v.costMmk) || 0)), inventoryQty: Math.max(0, Math.round(Number(v.inventoryQty) || 0)),
