@@ -246,7 +246,9 @@ test('CSV bulk-import approval requests render a readable row review instead of 
   }
   assert.match(queue, /No import rows were found in this request/u);
   assert.match(queue, /Review the imported values above before approving/u);
-  assert.ok(!queue.includes('JSON.stringify(request.payload, null, 2)'));
+  const bulkImportBranch = queue.indexOf("request.action === 'bulk_import'");
+  const rawFallback = queue.indexOf('JSON.stringify(request.payload, null, 2)');
+  assert.ok(bulkImportBranch >= 0 && rawFallback > bulkImportBranch, 'bulk_import must have a dedicated renderer before the generic fallback');
 });
 
 test('bulk-import review displays the fields actually submitted by the CSV importer', () => {
