@@ -36,3 +36,12 @@ test('restock returns to the original batch allocation only', () => {
   const restored = restoreBatchAllocations(consumed.batches,consumed.allocations,{tenantId:'t1',productId:'p1',variantId:'v1',orderLineId:'line-3',quantity:5});
   assert.deepEqual(restored.map((item) => item.remainingQty),[5,6]);
 });
+
+test('partial returns restore the same FIFO allocation at most once', () => {
+  const consumed = consumeFifoBatches(base, { tenantId:'t1', productId:'p1', variantId:'v1', quantity:7, referenceId:'POS-4', orderLineId:'line-4', asOf:new Date('2026-02-10T00:00:00.000Z') });
+  const first = restoreBatchAllocations(consumed.batches, consumed.allocations, { tenantId:'t1', productId:'p1', variantId:'v1', orderLineId:'line-4', quantity:3 });
+  assert.deepEqual(first.batches.map((item) => item.remainingQty), [3,6]);
+  const second = restoreBatchAllocations(first.batches, first.allocations, { tenantId:'t1', productId:'p1', variantId:'v1', orderLineId:'line-4', quantity:2 });
+  assert.deepEqual(second.batches.map((item) => item.remainingQty), [5,6]);
+  assert.throws(() => restoreBatchAllocations(second.batches, second.allocations, { tenantId:'t1', productId:'p1', variantId:'v1', orderLineId:'line-4', quantity:3 }), /already fully restored/u);
+});
