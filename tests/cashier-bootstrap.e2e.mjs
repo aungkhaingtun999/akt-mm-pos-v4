@@ -204,6 +204,108 @@ try {
     console.log(`E2E: ${account.role} tenant-wide orders and shifts verified`);
   }
   console.log('MANAGER AND OWNER BROWSER E2E PASS');
+  // End-to-end Inventory In UI -> Maker -> Checker approval with isolated JSON fixture.
+  const intakeProduct = db.products.find((product) => product.id === 'prod_ret_1' && product.tenantId === tenantId);
+  assert.ok(intakeProduct, 'Expected the seeded Mingalar Mart tea product for Inventory In E2E.');
+  const intakeVariant = intakeProduct.variants.find((variant) => variant.id === 'var_ret_1a');
+  assert.ok(intakeVariant?.sku, 'Inventory In E2E requires a stable SKU identity.');
+  const originalIntakeQty = intakeVariant.inventoryQty;
+  const intakeQty = 3;
+  const intakeCost = 2150;
+  const intakeSummary = 'Inventory In request (1 existing item(s))';
+
+  const intakeMakerContext = await browser.newContext();
+  const intakeMakerPage = await intakeMakerContext.newPage();
+  intakeMakerPage.setDefaultTimeout(12000);
+  await intakeMakerPage.goto(baseUrl, { waitUntil: 'commit' });
+  await intakeMakerPage.locator('input[type="email"]').waitFor({ timeout: 15000 });
+  await intakeMakerPage.locator('input[type="email"]').fill(manager.email);
+  await intakeMakerPage.locator('input[type="password"]').fill(password);
+  const intakeMakerBootstrap = intakeMakerPage.waitForResponse((response) =>
+    response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
+  );
+  await intakeMakerPage.getByRole('button', { name: 'Continue' }).click();
+  assert.equal((await intakeMakerBootstrap).status(), 200, 'Inventory In Maker bootstrap should succeed.');
+  await intakeMakerPage.getByRole('button', { name: 'Catalog & Stock' }).click();
+  await intakeMakerPage.getByRole('button', { name: 'Inventory In', exact: true }).click();
+  const intakeDialog = intakeMakerPage.getByRole('dialog', { name: /Inventory In/ });
+  await intakeDialog.waitFor({ state: 'visible' });
+  await intakeDialog.getByPlaceholder('Search product, variant, SKU or barcode').fill(intakeProduct.title);
+  await intakeDialog.locator('select').selectOption(`${intakeProduct.id}::${intakeVariant.id}`);
+  await intakeDialog.getByRole('button', { name: 'Add', exact: true }).click();
+  await intakeDialog.getByLabel('Add quantity').fill(String(intakeQty));
+  await intakeDialog.getByLabel('Unit cost (MMK)').fill(String(intakeCost));
+  await intakeDialog.getByLabel('Supplier (optional)').fill('E2E Test Supplier');
+  await intakeDialog.getByLabel('Batch / Lot No. (optional)').fill('E2E-LOT-001');
+  await intakeDialog.getByLabel('Purchase reference / invoice number (optional)').fill('E2E-INV-001');
+
+  const intakeSubmitPromise = intakeMakerPage.waitForResponse((response) =>
+    response.url().endsWith('/api/inventory-approvals') && response.request().method() === 'POST'
+  );
+  await intakeDialog.getByRole('button', { name: /Submit 1 item\(s\) for approval/ }).click();
+  const intakeSubmitResponse = await intakeSubmitPromise;
+  assert.equal(intakeSubmitResponse.status(), 201, 'Inventory In Maker request should be accepted.');
+  const intakeRequest = (await intakeSubmitResponse.json()).request;
+  assert.ok(intakeRequest?.id, 'Inventory In request must have an ID.');
+  assert.equal(intakeRequest.status, 'pending', 'Inventory In must remain pending before Checker approval.');
+  assert.equal(intakeRequest.makerId, manager.id, 'Inventory In request must record the authenticated Maker.');
+  assert.equal(intakeRequest.payload.importMode, 'restock_existing');
+  assert.equal(intakeRequest.payload.rows[0].sku, intakeVariant.sku, 'Request must retain the selected SKU identity.');
+  assert.equal(intakeRequest.payload.rows[0].inventoryQty, intakeQty);
+  assert.equal(intakeRequest.payload.rows[0].costMmk, intakeCost);
+  const intakePendingDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
+  const intakePendingProduct = intakePendingDb.products.find((product) => product.id === intakeProduct.id);
+  const intakePendingVariant = intakePendingProduct.variants.find((variant) => variant.id === intakeVariant.id);
+  assert.equal(intakePendingVariant.inventoryQty, originalIntakeQty,
+    'Stock quantity must not change while the Inventory In request is pending.');
+  console.log('E2E: Inventory In submitted from UI; stock unchanged before Checker approval.');
+
+  const intakeCheckerContext = await browser.newContext();
+  const intakeCheckerPage = await intakeCheckerContext.newPage();
+  intakeCheckerPage.setDefaultTimeout(12000);
+  await intakeCheckerPage.goto(baseUrl, { waitUntil: 'commit' });
+  await intakeCheckerPage.locator('input[type="email"]').waitFor({ timeout: 15000 });
+  await intakeCheckerPage.locator('input[type="email"]').fill(owner.email);
+  await intakeCheckerPage.locator('input[type="password"]').fill(password);
+  const intakeCheckerBootstrap = intakeCheckerPage.waitForResponse((response) =>
+    response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
+  );
+  await intakeCheckerPage.getByRole('button', { name: 'Continue' }).click();
+  assert.equal((await intakeCheckerBootstrap).status(), 200, 'Inventory In Checker bootstrap should succeed.');
+  await intakeCheckerPage.getByRole('button', { name: 'Admin Control' }).click();
+  await intakeCheckerPage.getByRole('button', { name: /Approval Queue/ }).click();
+  const intakeArticle = intakeCheckerPage.locator('article').filter({ hasText: intakeSummary });
+  await intakeArticle.waitFor({ state: 'visible' });
+  await intakeArticle.getByText('E2E Test Supplier', { exact: true }).waitFor();
+  await intakeArticle.getByText('E2E-LOT-001', { exact: true }).waitFor();
+  const intakeApprovePromise = intakeCheckerPage.waitForResponse((response) =>
+    response.url().endsWith(`/api/inventory-approvals/${intakeRequest.id}/review`) &&
+    response.request().method() === 'POST'
+  );
+  const [intakeApproveResponse] = await Promise.all([
+    intakeApprovePromise,
+    intakeArticle.getByRole('button', { name: 'Approve this variant', exact: true }).click(),
+  ]);
+  assert.equal(intakeApproveResponse.status(), 200, 'Checker approval of Inventory In should succeed.');
+  const intakeApprovalBody = await intakeApproveResponse.json();
+  assert.equal(intakeApprovalBody.request.itemReviews[`${intakeProduct.id}:${intakeVariant.id}`].status, 'approved');
+  const intakeApprovedDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
+  const intakeApprovedProduct = intakeApprovedDb.products.find((product) => product.id === intakeProduct.id);
+  const intakeApprovedVariant = intakeApprovedProduct.variants.find((variant) => variant.id === intakeVariant.id);
+  assert.equal(intakeApprovedVariant.inventoryQty, originalIntakeQty + intakeQty,
+    'Approved Inventory In must add the requested quantity exactly once.');
+  const intakeLedger = intakeApprovedDb.itemLedger.filter((entry) =>
+    entry.productId === intakeProduct.id && entry.variantId === intakeVariant.id &&
+    entry.type === 'purchase_in' && entry.batchNo === 'E2E-LOT-001'
+  );
+  assert.equal(intakeLedger.length, 1, 'Approved Inventory In must write one matching purchase-in ledger entry.');
+  assert.equal(intakeLedger[0].qtyDelta, intakeQty);
+  assert.equal(intakeLedger[0].supplier, 'E2E Test Supplier');
+  console.log('INVENTORY IN MAKER-CHECKER BROWSER E2E PASS');
+  console.log('Verified: UI selection, pending stock immutability, Checker approval, additive stock and intake ledger metadata.');
+  await intakeMakerContext.close();
+  await intakeCheckerContext.close();
+
   // End-to-end Maker -> independent Checker flow for bulk retail pricing.
   const pricingProduct = db.products.find((product) =>
     product.tenantId === tenantId && Array.isArray(product.variants) && product.variants.length > 0
