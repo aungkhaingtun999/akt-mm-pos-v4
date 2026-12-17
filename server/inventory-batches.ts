@@ -12,7 +12,7 @@ export function getUnexpiredBatchQuantity(
   return batches
     .filter((batch) => batch.tenantId === tenantId && batch.productId === productId &&
       batch.variantId === variantId && batch.remainingQty > 0 &&
-      (!batch.expiryDate || batch.expiryDate >= today))
+      (input.includeExpired || !batch.expiryDate || batch.expiryDate >= today))
     .reduce((total, batch) => total + batch.remainingQty, 0);
 }
 
