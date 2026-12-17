@@ -13,6 +13,7 @@ import { resolveCheckoutReplay } from './server/checkout-idempotency.ts';
 import { resolveRefundUnitCostMmk } from './server/refund-cost.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import { validateVariantIdentityUniqueness } from './server/inventory-identity-guard.ts';
+import { parsePositiveWholeRestockQuantity, resolveExistingCsvVariant } from './server/csv-import-identity.ts';
 import {
   checkLoginLockout,
   clearFailedLogins,
@@ -891,7 +892,8 @@ function applyInventoryApproval(
     case 'bulk_import': {
       const rows = payload.rows;
       if (!Array.isArray(rows) || rows.length === 0 || rows.length > 2000) throw new Error('CSV import must contain 1 to 2,000 rows.');
-      // Bulk requests are intentionally applied only when every existing SKU still matches its submitted snapshot.
+      // Legacy requests retain SKU snapshot protection. Restock requests resolve
+      // identities again at approval time and fail closed if SKU/barcode now disagree.
       const expected = payload.beforeBySku || {};
       for (const row of rows) {
         const sku = String(row.sku || '').trim().toLowerCase();
@@ -905,14 +907,33 @@ function applyInventoryApproval(
       for (const [index, row] of rows.entries()) {
         const incomingSku = String(row.sku || '').trim() || `CSV-${now}-${index}`;
         const incomingBarcode = String(row.barcode || '').trim();
-        const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, [
-          ...rows.slice(0, index).map((prior: Record<string, any>, priorIndex: number) => ({
-            id: `csv-pending-${priorIndex}`,
-            sku: String(prior.sku || '').trim() || `CSV-${now}-${priorIndex}`,
-            barcode: String(prior.barcode || '').trim() || '',
-          })),
-          { id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode },
-        ]);
+        const importMode = String(payload.importMode || 'create_new');
+        if (importMode === 'restock_existing' || importMode === 'restock_or_create') {
+          const resolved = resolveExistingCsvVariant(db.products, tenant.id, row);
+          if (resolved.error) throw new Error(`CSV row ${index + 1}: ${resolved.error}`);
+          if (resolved.match) {
+            const qtyToAdd = parsePositiveWholeRestockQuantity(row.inventoryQty);
+            if (qtyToAdd === null) throw new Error(`CSV row ${index + 1}: Restock quantity must be a positive whole number.`);
+            const currentQty = resolved.match.variant.inventoryQty;
+            resolved.match.variant.inventoryQty = applyApprovedStockDelta(currentQty, qtyToAdd);
+            ledger(resolved.match.product, resolved.match.variant, 'purchase_in', qtyToAdd, String(payload.importReference || approval.id), `Approved CSV restock (+${qtyToAdd})`, Math.max(0, Math.round(Number(row.costMmk) || resolved.match.variant.costMmk)));
+            continue;
+          }
+          if (importMode === 'restock_existing') {
+            throw new Error(`CSV row ${index + 1}: No existing product matched by SKU or barcode. Choose "Restock or create new" or correct the identifiers.`);
+          }
+        }
+        const identityCandidates = importMode === 'create_new'
+          ? [
+              ...rows.slice(0, index).map((prior: Record<string, any>, priorIndex: number) => ({
+                id: `csv-pending-${priorIndex}`,
+                sku: String(prior.sku || '').trim() || `CSV-${now}-${priorIndex}`,
+                barcode: String(prior.barcode || '').trim() || '',
+              })),
+              { id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode },
+            ]
+          : [{ id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode }];
+        const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, identityCandidates);
         if (identityError) throw new Error(`CSV row ${index + 1}: ${identityError}`);
         const title = String(row.title || '').trim(); const price = Math.round(Number(row.priceMmk) || 0);
         if (!title || price <= 0) throw new Error(`CSV row ${index + 1} has invalid title or price.`);
@@ -2505,10 +2526,35 @@ export async function startServer() {
         barcode: String(item.barcode || ''),
       }));
     } else if (body.action === 'bulk_import' && Array.isArray(payload.rows)) {
-      identityCandidates = payload.rows.map((item: Record<string, unknown>) => ({
-        sku: String(item.sku || ''),
-        barcode: String(item.barcode || ''),
-      }));
+      const importMode = String(payload.importMode || 'create_new');
+      if (!['create_new', 'restock_existing', 'restock_or_create'].includes(importMode)) {
+        res.status(400).json({ error: 'Invalid CSV import mode.' }); return;
+      }
+      const unmatchedRows: Array<{ sku: string; barcode: string }> = [];
+      const matchedVariantIds = new Set<string>();
+      for (const [index, row] of payload.rows.entries()) {
+        if (importMode === 'create_new') {
+          unmatchedRows.push({ sku: String(row.sku || ''), barcode: String(row.barcode || '') });
+          continue;
+        }
+        const resolved = resolveExistingCsvVariant(db.products, tenant.id, row);
+        if (resolved.error) { res.status(409).json({ error: `CSV row ${index + 1}: ${resolved.error}` }); return; }
+        if ((importMode === 'restock_existing' || importMode === 'restock_or_create') &&
+            parsePositiveWholeRestockQuantity(row.inventoryQty) === null) {
+          res.status(400).json({ error: `CSV row ${index + 1}: Restock quantity must be a positive whole number.` }); return;
+        }
+        if (resolved.match) {
+          if (matchedVariantIds.has(resolved.match.variant.id)) {
+            res.status(409).json({ error: `CSV rows contain more than one restock line for the same existing variant (${resolved.match.variant.sku}). Combine quantities into one row.` }); return;
+          }
+          matchedVariantIds.add(resolved.match.variant.id);
+        } else if (importMode === 'restock_existing') {
+          res.status(409).json({ error: `CSV row ${index + 1}: No existing product matched by SKU or barcode.` }); return;
+        } else {
+          unmatchedRows.push({ sku: String(row.sku || ''), barcode: String(row.barcode || '') });
+        }
+      }
+      identityCandidates = unmatchedRows;
     }
     if (identityCandidates.length) {
       const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, identityCandidates, identityExcludeProductId);

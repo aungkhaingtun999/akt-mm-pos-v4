@@ -173,7 +173,8 @@ export function mapCsvToProductRows(csvText: string): ParsedCsvProductRow[] {
     const title = record.title || '';
     const priceMmk = Math.round(parseNum(record.priceMmk, 0));
     const costMmk = Math.max(0, Math.round(parseNum(record.costMmk, Math.round(priceMmk * 0.6))));
-    const inventoryQty = Math.max(0, Math.round(parseNum(record.inventoryQty, 0)));
+    // Preserve the raw numeric quantity so restock-mode validation can reject fractions and negatives before any rounding.
+    const inventoryQty = parseNum(record.inventoryQty, 0);
     const lowStockThreshold = Math.max(1, Math.round(parseNum(record.lowStockThreshold, 5)));
     const taxStr = (record.taxExempt || '').toLowerCase();
     const taxExempt = taxStr === 'true' || taxStr === 'yes' || taxStr === '1';
