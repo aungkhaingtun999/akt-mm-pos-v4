@@ -205,14 +205,18 @@ try {
   }
   console.log('MANAGER AND OWNER BROWSER E2E PASS');
   // End-to-end Inventory In UI -> Maker -> Checker approval with isolated JSON fixture.
+  // This specifically verifies two independent lots for the same selected catalog variant.
   const intakeProduct = db.products.find((product) => product.id === 'prod_ret_2' && product.tenantId === tenantId);
   assert.ok(intakeProduct, 'Expected the seeded Mingalar Mart tea product for Inventory In E2E.');
   const intakeVariant = intakeProduct.variants.find((variant) => variant.id === 'var_ret_2a');
   assert.ok(intakeVariant?.sku, 'Inventory In E2E requires a stable SKU identity.');
+  const duplicateSkuVariant = db.products
+    .filter((product) => product.tenantId === tenantId)
+    .flatMap((product) => product.variants)
+    .find((variant) => variant.id !== intakeVariant.id);
+  if (duplicateSkuVariant) duplicateSkuVariant.sku = intakeVariant.sku;
   const originalIntakeQty = intakeVariant.inventoryQty;
-  const intakeQty = 3;
-  const intakeCost = 2150;
-  const intakeSummary = 'Inventory In request (1 existing item(s))';
+  const intakeSummary = 'Inventory In request (2 existing item(s))';
 
   const intakeMakerContext = await browser.newContext();
   const intakeMakerPage = await intakeMakerContext.newPage();
@@ -231,18 +235,30 @@ try {
   const intakeDialog = intakeMakerPage.getByRole('dialog', { name: /Inventory In/ });
   await intakeDialog.waitFor({ state: 'visible' });
   await intakeDialog.getByPlaceholder('Search product, variant, SKU or barcode').fill(intakeProduct.title);
+
+  // Add the exact same product/variant twice, even though another catalog
+  // variant carries the same SKU. Each row represents a distinct receiving lot.
   await intakeDialog.locator('select').selectOption(`${intakeProduct.id}::${intakeVariant.id}`);
   await intakeDialog.getByRole('button', { name: 'Add', exact: true }).click();
-  await intakeDialog.getByLabel('Add quantity').fill(String(intakeQty));
-  await intakeDialog.getByLabel('Unit cost (MMK)').fill(String(intakeCost));
-  await intakeDialog.getByLabel('Supplier (optional)').fill('E2E Test Supplier');
-  await intakeDialog.getByLabel('Batch / Lot No. (optional)').fill('E2E-LOT-001');
-  await intakeDialog.getByLabel('Purchase reference / invoice number (optional)').fill('E2E-INV-001');
+  await intakeDialog.getByLabel('Add quantity').nth(0).fill('10');
+  await intakeDialog.getByLabel('Unit cost (MMK)').nth(0).fill('1250');
+  await intakeDialog.getByLabel('Supplier (optional)').nth(0).fill('E2E Supplier A');
+  await intakeDialog.getByLabel('Batch / Lot No. (optional)').nth(0).fill('E2E-LOT-A');
+  await intakeDialog.getByLabel('Expiry date (optional)').nth(0).fill('2027-03-31');
+
+  await intakeDialog.locator('select').selectOption(`${intakeProduct.id}::${intakeVariant.id}`);
+  await intakeDialog.getByRole('button', { name: 'Add', exact: true }).click();
+  await intakeDialog.getByLabel('Add quantity').nth(1).fill('6');
+  await intakeDialog.getByLabel('Unit cost (MMK)').nth(1).fill('1400');
+  await intakeDialog.getByLabel('Supplier (optional)').nth(1).fill('E2E Supplier B');
+  await intakeDialog.getByLabel('Batch / Lot No. (optional)').nth(1).fill('E2E-LOT-B');
+  await intakeDialog.getByLabel('Expiry date (optional)').nth(1).fill('2027-06-30');
+  await intakeDialog.getByLabel('Purchase reference / invoice number (optional)').fill('E2E-INV-TWO-LOTS');
 
   const intakeSubmitPromise = intakeMakerPage.waitForResponse((response) =>
     response.url().endsWith('/api/inventory-approvals') && response.request().method() === 'POST'
   );
-  await intakeDialog.getByRole('button', { name: /Submit 1 item\(s\) for approval/ }).click();
+  await intakeDialog.getByRole('button', { name: /Submit 2 item\(s\) for approval/ }).click();
   const intakeSubmitResponse = await intakeSubmitPromise;
   assert.equal(intakeSubmitResponse.status(), 201, 'Inventory In Maker request should be accepted.');
   const intakeRequest = (await intakeSubmitResponse.json()).request;
@@ -250,15 +266,22 @@ try {
   assert.equal(intakeRequest.status, 'pending', 'Inventory In must remain pending before Checker approval.');
   assert.equal(intakeRequest.makerId, manager.id, 'Inventory In request must record the authenticated Maker.');
   assert.equal(intakeRequest.payload.importMode, 'restock_existing');
-  assert.equal(intakeRequest.payload.rows[0].sku, intakeVariant.sku, 'Request must retain the selected SKU identity.');
-  assert.equal(intakeRequest.payload.rows[0].inventoryQty, intakeQty);
-  assert.equal(intakeRequest.payload.rows[0].costMmk, intakeCost);
+  assert.equal(intakeRequest.payload.rows.length, 2, 'The same selected variant must be submitted as two independent lot rows.');
+  assert.deepEqual(intakeRequest.payload.rows.map((row) => [
+    row.productId, row.variantId, row.inventoryQty, row.costMmk, row.supplier, row.batchNo, row.expiryDate,
+  ]), [
+    [intakeProduct.id, intakeVariant.id, 10, 1250, 'E2E Supplier A', 'E2E-LOT-A', '2027-03-31'],
+    [intakeProduct.id, intakeVariant.id, 6, 1400, 'E2E Supplier B', 'E2E-LOT-B', '2027-06-30'],
+  ], 'Each repeated product/variant row must preserve its own quantity, cost, supplier, lot and expiry.');
   const intakePendingDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
   const intakePendingProduct = intakePendingDb.products.find((product) => product.id === intakeProduct.id);
   const intakePendingVariant = intakePendingProduct.variants.find((variant) => variant.id === intakeVariant.id);
   assert.equal(intakePendingVariant.inventoryQty, originalIntakeQty,
-    'Stock quantity must not change while the Inventory In request is pending.');
-  console.log('E2E: Inventory In submitted from UI; stock unchanged before Checker approval.');
+    'Stock quantity must not change while the two-lot Inventory In request is pending.');
+  assert.equal(intakePendingDb.inventoryBatches.filter((batch) =>
+    batch.tenantId === tenantId && batch.productId === intakeProduct.id && batch.variantId === intakeVariant.id
+  ).length, 0, 'Pending Maker submission must not create inventory batches.');
+  console.log('E2E: Inventory In UI submitted two lots for one existing variant; stock and batches unchanged before Checker approval.');
 
   const intakeCheckerContext = await browser.newContext();
   const intakeCheckerPage = await intakeCheckerContext.newPage();
@@ -276,31 +299,64 @@ try {
   await intakeCheckerPage.getByRole('button', { name: /Approval Queue/ }).click();
   const intakeArticle = intakeCheckerPage.locator('article').filter({ hasText: intakeSummary });
   await intakeArticle.waitFor({ state: 'visible' });
-  await intakeArticle.getByText('E2E Test Supplier', { exact: true }).waitFor();
-  await intakeArticle.getByText('E2E-LOT-001', { exact: true }).waitFor();
-  const intakeApprovePromise = intakeCheckerPage.waitForResponse((response) =>
+  await intakeArticle.getByText('E2E Supplier A', { exact: true }).waitFor();
+  await intakeArticle.getByText('E2E-LOT-A', { exact: true }).waitFor();
+  await intakeArticle.getByText('E2E Supplier B', { exact: true }).waitFor();
+  await intakeArticle.getByText('E2E-LOT-B', { exact: true }).waitFor();
+  await intakeArticle.getByText('2027-03-31', { exact: true }).waitFor();
+  await intakeArticle.getByText('2027-06-30', { exact: true }).waitFor();
+
+  const approveFirstLot = intakeCheckerPage.waitForResponse((response) =>
+    response.url().endsWith(`/api/inventory-approvals/${intakeRequest.id}/review`) &&
+    response.request().method() === 'POST'
+  );
+  await intakeArticle.getByRole('button', { name: 'Approve row', exact: true }).nth(0).click();
+  const firstLotApprovalResponse = await approveFirstLot;
+  assert.equal(firstLotApprovalResponse.status(), 200, 'Checker approval of first Inventory In lot should succeed.');
+  const firstLotApproval = await firstLotApprovalResponse.json();
+  assert.equal(firstLotApproval.request.itemReviews['row:0'].status, 'approved');
+  assert.equal(firstLotApproval.request.itemReviews['row:1'], undefined,
+    'Approving the first lot must leave the second lot independently pending.');
+
+  const approveSecondLot = intakeCheckerPage.waitForResponse((response) =>
     response.url().endsWith(`/api/inventory-approvals/${intakeRequest.id}/review`) &&
     response.request().method() === 'POST'
   );
   await intakeArticle.getByRole('button', { name: 'Approve row', exact: true }).click();
-  const intakeApproveResponse = await intakeApprovePromise;
-  assert.equal(intakeApproveResponse.status(), 200, 'Checker approval of Inventory In should succeed.');
-  const intakeApprovalBody = await intakeApproveResponse.json();
-  assert.equal(intakeApprovalBody.request.itemReviews['row:0'].status, 'approved');
+  const secondLotApprovalResponse = await approveSecondLot;
+  assert.equal(secondLotApprovalResponse.status(), 200, 'Checker approval of second Inventory In lot should succeed.');
+  const secondLotApproval = await secondLotApprovalResponse.json();
+  assert.equal(secondLotApproval.request.itemReviews['row:0'].status, 'approved');
+  assert.equal(secondLotApproval.request.itemReviews['row:1'].status, 'approved');
+  assert.equal(secondLotApproval.request.status, 'approved', 'Request should complete after both independent lots are approved.');
+
   const intakeApprovedDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
   const intakeApprovedProduct = intakeApprovedDb.products.find((product) => product.id === intakeProduct.id);
   const intakeApprovedVariant = intakeApprovedProduct.variants.find((variant) => variant.id === intakeVariant.id);
-  assert.equal(intakeApprovedVariant.inventoryQty, originalIntakeQty + intakeQty,
-    'Approved Inventory In must add the requested quantity exactly once.');
+  assert.equal(intakeApprovedVariant.inventoryQty, originalIntakeQty + 16,
+    'Both approved Inventory In lots must add their quantities exactly once.');
+  const intakeBatches = intakeApprovedDb.inventoryBatches.filter((batch) =>
+    batch.tenantId === tenantId && batch.productId === intakeProduct.id &&
+    batch.variantId === intakeVariant.id && batch.referenceId === 'E2E-INV-TWO-LOTS'
+  );
+  assert.equal(intakeBatches.length, 2, 'Checker approval must create two independent FIFO batches.');
+  assert.deepEqual(intakeBatches.map((batch) => [
+    batch.batchNo, batch.receivedQty, batch.remainingQty, batch.unitCostMmk, batch.supplier, batch.expiryDate,
+  ]), [
+    ['E2E-LOT-A', 10, 10, 1250, 'E2E Supplier A', '2027-03-31'],
+    ['E2E-LOT-B', 6, 6, 1400, 'E2E Supplier B', '2027-06-30'],
+  ], 'Approved FIFO batches must retain independent lot metadata.');
   const intakeLedger = intakeApprovedDb.itemLedger.filter((entry) =>
     entry.productId === intakeProduct.id && entry.variantId === intakeVariant.id &&
-    entry.type === 'purchase_in' && entry.batchNo === 'E2E-LOT-001'
+    entry.type === 'purchase_in' && ['E2E-LOT-A', 'E2E-LOT-B'].includes(entry.batchNo)
   );
-  assert.equal(intakeLedger.length, 1, 'Approved Inventory In must write one matching purchase-in ledger entry.');
-  assert.equal(intakeLedger[0].qtyDelta, intakeQty);
-  assert.equal(intakeLedger[0].supplier, 'E2E Test Supplier');
-  console.log('INVENTORY IN MAKER-CHECKER BROWSER E2E PASS');
-  console.log('Verified: UI selection, pending stock immutability, Checker approval, additive stock and intake ledger metadata.');
+  assert.equal(intakeLedger.length, 2, 'Each approved lot must write its own purchase-in ledger entry.');
+  assert.deepEqual(intakeLedger.map((entry) => [entry.qtyDelta, entry.supplier, entry.batchNo]), [
+    [10, 'E2E Supplier A', 'E2E-LOT-A'],
+    [6, 'E2E Supplier B', 'E2E-LOT-B'],
+  ]);
+  console.log('INVENTORY IN TWO-LOT MAKER-CHECKER BROWSER E2E PASS');
+  console.log('Verified: duplicate-SKU catalog selection, two separate UI lot rows, pending stock immutability, independent Checker decisions, FIFO batch records and ledger metadata.');
   await intakeMakerContext.close();
   await intakeCheckerContext.close();
 
