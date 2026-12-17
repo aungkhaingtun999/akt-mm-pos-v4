@@ -282,13 +282,11 @@ try {
     response.url().endsWith(`/api/inventory-approvals/${intakeRequest.id}/review`) &&
     response.request().method() === 'POST'
   );
-  const [intakeApproveResponse] = await Promise.all([
-    intakeApprovePromise,
-    intakeArticle.getByRole('button', { name: 'Approve this variant', exact: true }).click(),
-  ]);
+  await intakeArticle.getByRole('button', { name: 'Approve row', exact: true }).click();
+  const intakeApproveResponse = await intakeApprovePromise;
   assert.equal(intakeApproveResponse.status(), 200, 'Checker approval of Inventory In should succeed.');
   const intakeApprovalBody = await intakeApproveResponse.json();
-  assert.equal(intakeApprovalBody.request.itemReviews[`${intakeProduct.id}:${intakeVariant.id}`].status, 'approved');
+  assert.equal(intakeApprovalBody.request.itemReviews['row:0'].status, 'approved');
   const intakeApprovedDb = JSON.parse(await (await import('node:fs/promises')).readFile(dbFile, 'utf8'));
   const intakeApprovedProduct = intakeApprovedDb.products.find((product) => product.id === intakeProduct.id);
   const intakeApprovedVariant = intakeApprovedProduct.variants.find((variant) => variant.id === intakeVariant.id);
