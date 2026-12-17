@@ -79,3 +79,34 @@ test('refund restore fails closed when an original source batch is missing', () 
   assert.deepEqual(consumed.allocations.map((item) => item.restoredQty || 0), [0, 0],
     'A failed restore must not mark any allocation as returned.');
 });
+
+test('separate receipts for the same variant create independent batches with their own lot metadata and costs', () => {
+  const first = receiveInventoryBatch({
+    tenantId: 't1', productId: 'p1', variantId: 'v1',
+    batchNo: 'LOT-A', supplier: 'Supplier A', expiryDate: '2027-03-31',
+    receivedAt: '2026-12-17T08:00:00.000Z', receivedQty: 10, unitCostMmk: 1250,
+    referenceId: 'INV-IN-1', source: 'purchase_in',
+  });
+  const second = receiveInventoryBatch({
+    tenantId: 't1', productId: 'p1', variantId: 'v1',
+    batchNo: 'LOT-B', supplier: 'Supplier B', expiryDate: '2027-06-30',
+    receivedAt: '2026-12-17T08:01:00.000Z', receivedQty: 6, unitCostMmk: 1400,
+    referenceId: 'INV-IN-1', source: 'purchase_in',
+  });
+
+  assert.notEqual(first.id, second.id);
+  assert.equal(first.remainingQty, 10);
+  assert.equal(second.remainingQty, 6);
+  assert.equal(first.batchNo, 'LOT-A');
+  assert.equal(second.batchNo, 'LOT-B');
+  assert.equal(first.supplier, 'Supplier A');
+  assert.equal(second.supplier, 'Supplier B');
+  assert.equal(first.expiryDate, '2027-03-31');
+  assert.equal(second.expiryDate, '2027-06-30');
+  assert.equal(first.unitCostMmk, 1250);
+  assert.equal(second.unitCostMmk, 1400);
+  assert.equal(first.productId, second.productId);
+  assert.equal(first.variantId, second.variantId);
+  assert.equal(first.remainingQty + second.remainingQty, 16);
+});
+
