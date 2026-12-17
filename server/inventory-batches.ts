@@ -12,7 +12,7 @@ export function getUnexpiredBatchQuantity(
   return batches
     .filter((batch) => batch.tenantId === tenantId && batch.productId === productId &&
       batch.variantId === variantId && batch.remainingQty > 0 &&
-      (input.includeExpired || !batch.expiryDate || batch.expiryDate >= today))
+      (!batch.expiryDate || batch.expiryDate >= today))
     .reduce((total, batch) => total + batch.remainingQty, 0);
 }
 
@@ -33,14 +33,14 @@ export function receiveInventoryBatch(input: Omit<InventoryBatch, 'id' | 'remain
 
 export function consumeFifoBatches(
   batches: InventoryBatch[],
-  input: { tenantId: string; productId: string; variantId: string; quantity: number; referenceId: string; orderLineId: string; asOf?: Date },
+  input: { tenantId: string; productId: string; variantId: string; quantity: number; referenceId: string; orderLineId: string; asOf?: Date; includeExpired?: boolean },
 ): { batches: InventoryBatch[]; allocations: InventoryBatchAllocation[] } {
   if (!Number.isSafeInteger(input.quantity) || input.quantity <= 0) throw new Error('Sale quantity must be a positive whole number.');
   const today = (input.asOf || new Date()).toISOString().slice(0, 10);
   const eligible = batches
     .filter((batch) => batch.tenantId === input.tenantId && batch.productId === input.productId &&
       batch.variantId === input.variantId && batch.remainingQty > 0 &&
-      (!batch.expiryDate || batch.expiryDate >= today))
+      (input.includeExpired || !batch.expiryDate || batch.expiryDate >= today))
     .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id));
   const available = eligible.reduce((total, batch) => total + batch.remainingQty, 0);
   if (available < input.quantity) {
