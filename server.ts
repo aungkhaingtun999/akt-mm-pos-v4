@@ -2363,6 +2363,8 @@ export async function startServer() {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
+    // Ensure legacy tenant branch metadata exists before returning the tenant-scoped bootstrap.
+    if (auth.tenantId && ensureTenantLocations(db, auth.tenantId)) saveDb(db);
     const cleanDb = sanitizeDatabaseForUser(db, auth, Boolean(getEnvSuperAdminPassword()));
     res.json({ ...cleanDb, currentUser: auth });
   });
