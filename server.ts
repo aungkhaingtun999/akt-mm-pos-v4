@@ -1950,11 +1950,19 @@ export async function startServer() {
       res.status(400).json({ error: 'Backup tenant identity validation failed.' });
       return;
     }
-    const batchCollections = new Set(['inventoryBatches', 'inventoryBatchAllocations']);
+    const hasInventoryBatches = rawTenantData.inventoryBatches !== undefined;
+    const hasInventoryBatchAllocations = rawTenantData.inventoryBatchAllocations !== undefined;
+    // Legacy version-1 backups omit both FIFO collections. A partial FIFO snapshot
+    // is unsafe because it could silently discard batch-level sale/refund provenance.
+    if (hasInventoryBatches !== hasInventoryBatchAllocations) {
+      res.status(400).json({ error: 'Backup validation failed: inventory batches and FIFO allocations must both be present, or both be omitted for a legacy backup.' });
+      return;
+    }
     for (const key of TENANT_BACKUP_COLLECTIONS) {
       const rows = rawTenantData[key];
-      // Older version-1 tenant backups omit FIFO collections; reconstruct them safely below.
-      if (rows === undefined && batchCollections.has(key)) continue;
+      // Older version-1 tenant backups omit both FIFO collections; reconstruct them safely below.
+      if (rows === undefined && !hasInventoryBatches && !hasInventoryBatchAllocations &&
+          (key === 'inventoryBatches' || key === 'inventoryBatchAllocations')) continue;
       if (!Array.isArray(rows) || rows.some((row: any) => !row || row.tenantId !== auth.tenantId)) {
         res.status(400).json({ error: `Backup validation failed: ${key} is missing or contains records outside this tenant.` });
         return;
