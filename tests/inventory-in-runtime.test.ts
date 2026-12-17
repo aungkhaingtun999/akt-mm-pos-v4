@@ -349,6 +349,24 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
     const backupProduct = backupDb.products.find((item: any) => item.id === product.id);
     const backupVariant = backupProduct.variants.find((item: any) => item.id === variant.id);
     backupVariant.inventoryQty -= 1;
+    // Keep the synthetic sale allocation linked to a real order line so the
+    // tenant-backup restore validator can verify its provenance and snapshot.
+    backupDb.orders.unshift({
+      id: 'runtime-backup-order',
+      displayId: 'RUNTIME-BACKUP-SALE',
+      tenantId,
+      items: [{
+        id: 'runtime-backup-line',
+        productId: product.id,
+        variantId: variant.id,
+        quantity: 1,
+        batchAllocations: [{
+          batchId: backupBatch.id,
+          quantity: 1,
+          unitCostMmk: backupBatch.unitCostMmk,
+        }],
+      }],
+    });
     backupDb.inventoryBatchAllocations = [{
       id: 'runtime-tenant-backup-allocation',
       batchId: backupBatch.id,
