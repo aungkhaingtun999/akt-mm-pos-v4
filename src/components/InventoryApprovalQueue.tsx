@@ -413,6 +413,34 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                       <p className="text-[10px] text-slate-500">Review the imported values above before approving. This preview does not modify product or stock records.</p>
                     </div>
                   );
+                })( ) : request.action === 'ledger_entry' ? (() => {
+                  const payload = request.payload;
+                  const product = products.find((item) => item.id === payload.productId);
+                  const variant = product?.variants.find((item) => item.id === payload.variantId);
+                  const typeLabels: Record<string, string> = {
+                    opening_stock: 'Opening stock', purchase_in: 'Stock received', sale: 'Sale',
+                    return_restock: 'Customer return', damage_out: 'Damaged / expired stock out',
+                    adjustment: 'Stock adjustment', csv_import: 'CSV stock import',
+                  };
+                  const ledgerType = String(payload.type || 'adjustment');
+                  const qtyDelta = Number(payload.qtyDelta || 0);
+                  const quantityLabel = Number.isFinite(qtyDelta)
+                    ? `${qtyDelta > 0 ? '+' : ''}${qtyDelta.toLocaleString('en-US')} ${Math.abs(qtyDelta) === 1 ? 'unit' : 'units'}`
+                    : '—';
+                  return (
+                    <div className="mt-3 space-y-3 rounded-xl border border-amber-100 bg-amber-50/50 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">Manual stock ledger review</span>
+                        <span className="rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-600">{typeLabels[ledgerType] || ledgerType.replaceAll('_', ' ')}</span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="rounded-lg bg-white p-3"><p className="text-[10px] font-semibold uppercase text-slate-500">Product</p><p className="mt-1 break-words text-sm font-semibold text-slate-900">{product?.title || 'Product not found'}</p></div>
+                        <div className="rounded-lg bg-white p-3"><p className="text-[10px] font-semibold uppercase text-slate-500">Variant</p><p className="mt-1 break-words text-sm font-semibold text-slate-900">{variant?.title || 'Variant not found'}</p></div>
+                        <div className="rounded-lg bg-white p-3"><p className="text-[10px] font-semibold uppercase text-slate-500">Quantity change</p><p className={`mt-1 text-lg font-bold ${qtyDelta < 0 ? 'text-red-700' : qtyDelta > 0 ? 'text-emerald-700' : 'text-slate-700'}`}>{quantityLabel}</p></div>
+                        <div className="rounded-lg bg-white p-3"><p className="text-[10px] font-semibold uppercase text-slate-500">Reason / note</p><p className="mt-1 break-words text-sm text-slate-800">{String(payload.note || 'No note provided')}</p></div>
+                      </div>
+                    </div>
+                  );
                 })() : request.action === 'pricing_rule_upsert' ? (() => {
                   const payload = request.payload;
                   const before = request.beforeSnapshot || {};
