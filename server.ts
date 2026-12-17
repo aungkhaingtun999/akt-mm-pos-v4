@@ -886,6 +886,16 @@ function applyInventoryApproval(
       if (!approval.beforeSnapshot || hasApprovalSnapshotConflict(product, approval.beforeSnapshot)) {
         throw new Error('Product changed after the request was submitted. Refresh and submit a new request.');
       }
+      // Retain catalog identity while any FIFO lot or sale allocation references it.
+      // Deleting these rows would orphan batch provenance and make a valid tenant backup unrestorable.
+      const hasInventoryHistory = (db.inventoryBatches || []).some((batch) =>
+        batch.tenantId === tenant.id && batch.productId === product.id
+      ) || (db.inventoryBatchAllocations || []).some((allocation) =>
+        allocation.tenantId === tenant.id && allocation.productId === product.id
+      );
+      if (hasInventoryHistory) {
+        throw new Error('Cannot delete this product because inventory batch or sale allocation history exists. Keep the product record to preserve audit and restore integrity.');
+      }
       db.products = db.products.filter((item) => item.id !== product.id);
       break;
     }
