@@ -109,6 +109,12 @@ export function restoreBatchAllocations(
     const delta = (after.restoredQty || 0) - (before.restoredQty || 0);
     if (delta > 0) restoredByBatch.set(before.batchId, (restoredByBatch.get(before.batchId) || 0) + delta);
   }
+  const exceedsReceivedQuantity = batches.some((batch) =>
+    batch.remainingQty + (restoredByBatch.get(batch.id) || 0) > batch.receivedQty
+  );
+  if (exceedsReceivedQuantity) {
+    throw new Error('Restock would exceed the original batch received quantity; manual inventory reconciliation is required.');
+  }
   const nextBatches = batches.map((batch) => {
     const delta = restoredByBatch.get(batch.id) || 0;
     return delta ? { ...batch, remainingQty: batch.remainingQty + delta } : batch;
