@@ -398,6 +398,15 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
     const invalidAllocationRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', invalidAllocationBackup);
     assert.equal(invalidAllocationRestore.status, 400);
 
+    const invalidAllocationCostBackup = structuredClone(tenantBackup);
+    invalidAllocationCostBackup.tenantData.inventoryBatchAllocations[0].unitCostMmk += 1;
+    invalidAllocationCostBackup.sha256 = createHash('sha256')
+      .update(JSON.stringify(invalidAllocationCostBackup.tenantData, null, 2), 'utf-8')
+      .digest('hex');
+    const invalidAllocationCostRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', invalidAllocationCostBackup);
+    assert.equal(invalidAllocationCostRestore.status, 400,
+      'Tenant restore must reject allocation costs that differ from their source batch even with a recomputed checksum');
+
     // Backward compatibility: a pre-FIFO version-1 tenant backup has no batch collections.
     // Restore must reconstruct a clearly marked aggregate opening lot, not silently lose stock.
     const legacyTenantBackup = structuredClone(tenantBackup);
