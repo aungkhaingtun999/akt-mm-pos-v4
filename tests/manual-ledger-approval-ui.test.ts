@@ -7,6 +7,7 @@ const queue = readFileSync(new URL('../src/components/InventoryApprovalQueue.tsx
 test('manual ledger requests have readable details', () => {
   assert.match(queue, /request\.action === 'ledger_entry'/u);
   assert.match(queue, /Manual stock ledger review/u);
+  assert.match(queue, /Manual stock entry/u);
   assert.match(queue, /Quantity change/u);
   assert.match(queue, /Reason \/ note/u);
   assert.match(queue, /Damaged \/ expired stock out/u);
