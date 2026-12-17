@@ -43,6 +43,8 @@ import type {
   ItemLedgerEntry,
   ItemLedgerEntryType,
   InventoryApprovalRequest,
+  InventoryBatch,
+  InventoryBatchAllocation,
   KitchenStatus,
   OperatorRole,
   Order,
