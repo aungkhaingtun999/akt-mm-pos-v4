@@ -223,6 +223,9 @@ try {
   const intakeVariant = intakeProduct.variants.find((variant) => variant.id === 'var_ret_2a');
   assert.ok(intakeVariant?.sku, 'Inventory In E2E requires a stable SKU identity.');
   const originalIntakeQty = intakeVariant.inventoryQty;
+  const originalIntakeBatchCount = db.inventoryBatches.filter((batch) =>
+    batch.tenantId === tenantId && batch.productId === intakeProduct.id && batch.variantId === intakeVariant.id
+  ).length;
   const intakeSummary = 'Inventory In request (2 existing item(s))';
 
   const intakeMakerContext = await browser.newContext();
@@ -287,7 +290,8 @@ try {
     'Stock quantity must not change while the two-lot Inventory In request is pending.');
   assert.equal(intakePendingDb.inventoryBatches.filter((batch) =>
     batch.tenantId === tenantId && batch.productId === intakeProduct.id && batch.variantId === intakeVariant.id
-  ).length, 0, 'Pending Maker submission must not create inventory batches.');
+  ).length, originalIntakeBatchCount,
+    'Pending Maker submission must not create inventory batches beyond the pre-existing opening stock layer.');
   console.log('E2E: Inventory In UI submitted two lots for one existing variant; stock and batches unchanged before Checker approval.');
 
   const intakeCheckerContext = await browser.newContext();
