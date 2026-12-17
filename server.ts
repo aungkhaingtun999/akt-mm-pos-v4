@@ -1958,6 +1958,56 @@ export async function startServer() {
         return;
       }
     }
+    const backupProducts = rawTenantData.products as Product[];
+    const backupProductById = new Map(backupProducts.map((product) => [product.id, product]));
+    const backupBatches = (rawTenantData.inventoryBatches ?? []) as InventoryBatch[];
+    const backupBatchIds = new Set<string>();
+    const validExpiry = (value: string) => /^\\d{4}-\\d{2}-\\d{2}$/.test(value) &&
+      !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) &&
+      new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+    const invalidBatch = backupBatches.some((batch) => {
+      const product = backupProductById.get(batch.productId);
+      const variant = product?.variants.find((item) => item.id === batch.variantId);
+      const invalid = !batch || typeof batch.id !== 'string' || !batch.id ||
+        backupBatchIds.has(batch.id) || !product || product.tenantId !== auth.tenantId || !variant ||
+        !Number.isSafeInteger(batch.receivedQty) || batch.receivedQty <= 0 ||
+        !Number.isSafeInteger(batch.remainingQty) || batch.remainingQty < 0 || batch.remainingQty > batch.receivedQty ||
+        !Number.isSafeInteger(batch.unitCostMmk) || batch.unitCostMmk < 0 ||
+        typeof batch.receivedAt !== 'string' || Number.isNaN(Date.parse(batch.receivedAt)) ||
+        typeof batch.referenceId !== 'string' || !batch.referenceId ||
+        !['legacy_opening', 'purchase_in', 'return_restock', 'adjustment'].includes(batch.source) ||
+        (batch.expiryDate !== undefined && !validExpiry(batch.expiryDate)) ||
+        (batch.batchNo !== undefined && typeof batch.batchNo !== 'string') ||
+        (batch.supplier !== undefined && typeof batch.supplier !== 'string');
+      if (!invalid) backupBatchIds.add(batch.id);
+      return invalid;
+    });
+    if (invalidBatch) {
+      res.status(400).json({ error: 'Backup validation failed: inventory batches contain duplicate IDs, invalid quantities/costs, or mismatched tenant/product/variant references.' });
+      return;
+    }
+    const backupAllocations = (rawTenantData.inventoryBatchAllocations ?? []) as InventoryBatchAllocation[];
+    const allocationIds = new Set<string>();
+    const invalidAllocation = backupAllocations.some((allocation) => {
+      const batch = backupBatches.find((item) => item.id === allocation.batchId);
+      const invalid = !allocation || typeof allocation.id !== 'string' || !allocation.id ||
+        allocationIds.has(allocation.id) || !batch ||
+        allocation.tenantId !== auth.tenantId || allocation.tenantId !== batch.tenantId ||
+        allocation.productId !== batch.productId || allocation.variantId !== batch.variantId ||
+        !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0 ||
+        (allocation.restoredQty !== undefined &&
+          (!Number.isSafeInteger(allocation.restoredQty) || allocation.restoredQty < 0 || allocation.restoredQty > allocation.quantity)) ||
+        !Number.isSafeInteger(allocation.unitCostMmk) || allocation.unitCostMmk < 0 ||
+        typeof allocation.referenceId !== 'string' || !allocation.referenceId ||
+        typeof allocation.orderLineId !== 'string' || !allocation.orderLineId ||
+        typeof allocation.createdAt !== 'string' || Number.isNaN(Date.parse(allocation.createdAt));
+      if (!invalid) allocationIds.add(allocation.id);
+      return invalid;
+    });
+    if (invalidAllocation) {
+      res.status(400).json({ error: 'Backup validation failed: FIFO allocations contain duplicate IDs, invalid quantities/costs, or mismatched source-batch references.' });
+      return;
+    }
     const restoredStaff = rawTenantData.staff as any[];
     const validRoles = new Set(['store_owner', 'manager', 'cashier']);
     const staffInvalid = restoredStaff.some((member: any) =>
