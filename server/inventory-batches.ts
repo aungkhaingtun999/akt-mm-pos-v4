@@ -23,7 +23,7 @@ export function receiveInventoryBatch(input: Omit<InventoryBatch, 'id' | 'remain
   if (!Number.isSafeInteger(input.unitCostMmk) || input.unitCostMmk < 0) {
     throw new Error('Batch unit cost must be a non-negative whole number.');
   }
-  if (input.expiryDate && (!/^\\d{4}-\\d{2}-\\d{2}$/.test(input.expiryDate) ||
+  if (input.expiryDate && (!/^\d{4}-\d{2}-\d{2}$/.test(input.expiryDate) ||
       Number.isNaN(Date.parse(`${input.expiryDate}T00:00:00Z`)) ||
       new Date(`${input.expiryDate}T00:00:00Z`).toISOString().slice(0, 10) !== input.expiryDate)) {
     throw new Error('Batch expiry date must be a valid YYYY-MM-DD date.');
