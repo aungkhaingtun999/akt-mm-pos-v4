@@ -51,7 +51,7 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
     [products, tenant.id],
   );
   const choices = useMemo(() => tenantProducts.flatMap((product) =>
-    product.variants.map((variant) => ({ product, variant })),
+    product.variants.filter((variant) => Boolean(variant.sku.trim() || variant.barcode.trim())).map((variant) => ({ product, variant })),
   ), [tenantProducts]);
   const filteredChoices = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -159,6 +159,7 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
         </div>
 
         <div className="mt-4 space-y-2">
+          {choices.length === 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">No existing variants have an SKU or barcode. Add a unique SKU or barcode to the product first; Inventory In will not guess product identity.</div>}
           {rows.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">No items selected yet. Search and add an existing product above.</div>
           ) : rows.map((row, index) => {
