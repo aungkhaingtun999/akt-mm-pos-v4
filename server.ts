@@ -1065,8 +1065,43 @@ function applyInventoryApproval(
         const cost = Math.max(0, Math.round(Number(row.costMmk) || price * 0.6));
         const existing = sku ? db.products.flatMap((p) => p.variants.map((v) => ({ p, v }))).find(({ p, v }) => p.tenantId === tenant.id && v.sku.toLowerCase() === sku.toLowerCase()) : undefined;
         if (existing && payload.upsertBySku !== false) {
-          const oldQty = existing.v.inventoryQty; existing.v.title = String(row.variantTitle || 'Standard'); existing.v.priceMmk = Math.max(100, price); existing.v.costMmk = cost; existing.v.inventoryQty = qty;
-          if (oldQty !== qty) ledger(existing.p, existing.v, 'csv_import', qty - oldQty, 'MC-APPROVED-CSV', `Approved CSV stock update (${oldQty} -> ${qty})`);
+          const oldQty = existing.v.inventoryQty;
+          const stockDelta = qty - oldQty;
+          const supplier = String(row.supplier || '').trim();
+          const batchNo = String(row.batchNo || '').trim();
+          const expiryDate = String(row.expiryDate || '').trim();
+          if (supplier.length > 120) throw new Error(`CSV row ${index + 1}: Supplier must be 120 characters or fewer.`);
+          if (batchNo.length > 100) throw new Error(`CSV row ${index + 1}: Batch / lot number must be 100 characters or fewer.`);
+
+          // Keep the explicit lot balances aligned with the approved absolute
+          // stock quantity when a CSV row upserts an existing SKU.
+          if (stockDelta > 0) {
+            if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+            db.inventoryBatches.push(receiveInventoryBatch({
+              tenantId: tenant.id, productId: existing.p.id, variantId: existing.v.id,
+              supplier: supplier || undefined, batchNo: batchNo || undefined,
+              expiryDate: expiryDate || undefined, receivedAt: new Date().toISOString(),
+              receivedQty: stockDelta, unitCostMmk: cost,
+              referenceId: 'MC-APPROVED-CSV', source: 'purchase_in',
+            }));
+          } else if (stockDelta < 0) {
+            const depleted = consumeFifoBatches(db.inventoryBatches || [], {
+              tenantId: tenant.id, productId: existing.p.id, variantId: existing.v.id,
+              quantity: Math.abs(stockDelta), referenceId: 'MC-APPROVED-CSV',
+              orderLineId: approval.id, includeExpired: true,
+            });
+            db.inventoryBatches = depleted.batches;
+          }
+
+          existing.v.title = String(row.variantTitle || 'Standard');
+          existing.v.priceMmk = Math.max(100, price);
+          existing.v.costMmk = cost;
+          existing.v.inventoryQty = qty;
+          if (stockDelta !== 0) {
+            ledger(existing.p, existing.v, 'csv_import', stockDelta, 'MC-APPROVED-CSV',
+              `Approved CSV stock update (${oldQty} -> ${qty})`, cost,
+              { ...(supplier ? { supplier } : {}), ...(batchNo ? { batchNo } : {}), ...(expiryDate ? { expiryDate } : {}) });
+          }
           continue;
         }
         const product = db.products.find((p) => p.tenantId === tenant.id && p.title.toLowerCase() === title.toLowerCase() && p.category.toLowerCase() === String(row.category || 'General').toLowerCase());
