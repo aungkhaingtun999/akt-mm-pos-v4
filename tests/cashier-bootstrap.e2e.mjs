@@ -181,6 +181,10 @@ try {
 
   console.log('CASHIER BROWSER E2E PASS');
   console.log('Verified: authenticated cashier sees own sales only; other-cashier and legacy orders/shifts are excluded server-side.');
+  // Release the first browser context before the multi-role approval workflow to
+  // keep Chromium resource usage bounded in this single-process E2E run.
+  await page.context().close();
+  console.log('E2E: closed cashier browser context before approval workflows');
 
   // Manager and Store Owner must retain tenant-wide visibility in both bootstrap and Reports UI.
   for (const account of [
@@ -293,9 +297,18 @@ try {
   ).length, originalIntakeBatchCount,
     'Pending Maker submission must not create inventory batches beyond the pre-existing opening stock layer.');
   console.log('E2E: Inventory In UI submitted two lots for one existing variant; stock and batches unchanged before Checker approval.');
+  // Maker work is complete and the isolated DB assertions are done. Close its
+  // context before opening the Checker session to avoid retaining two app UIs.
+  await intakeMakerContext.close();
+  console.log('E2E: closed Maker browser context before Checker login');
 
   const intakeCheckerContext = await browser.newContext();
   const intakeCheckerPage = await intakeCheckerContext.newPage();
+  intakeCheckerPage.on('close', () => console.error('E2E: Inventory In Checker page closed unexpectedly'));
+  intakeCheckerPage.on('crash', () => console.error('E2E: Inventory In Checker page crashed'));
+  intakeCheckerPage.on('pageerror', (error) => console.error('E2E INVENTORY CHECKER PAGE ERROR:', error.message));
+  intakeCheckerPage.on('console', (message) => { if (message.type() === 'error') console.error('E2E INVENTORY CHECKER CONSOLE ERROR:', message.text()); });
+  browser.on('disconnected', () => console.error('E2E: Chromium browser disconnected during Inventory In Checker flow'));
   intakeCheckerPage.setDefaultTimeout(12000);
   await intakeCheckerPage.goto(baseUrl, { waitUntil: 'commit' });
   await intakeCheckerPage.locator('input[type="email"]').waitFor({ timeout: 15000 });
