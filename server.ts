@@ -1961,6 +1961,17 @@ export async function startServer() {
       }
     }
     const backupProducts = rawTenantData.products as Product[];
+    const invalidProductStock = backupProducts.some((product) =>
+      !product || typeof product.id !== 'string' || !product.id ||
+      !Array.isArray(product.variants) || product.variants.some((variant) =>
+        !variant || typeof variant.id !== 'string' || !variant.id ||
+        !Number.isSafeInteger(variant.inventoryQty) || variant.inventoryQty < 0
+      )
+    );
+    if (invalidProductStock) {
+      res.status(400).json({ error: 'Backup validation failed: products must contain valid variants with non-negative whole-number stock quantities.' });
+      return;
+    }
     const backupProductById = new Map(backupProducts.map((product) => [product.id, product]));
     const backupBatches = (rawTenantData.inventoryBatches ?? []) as InventoryBatch[];
     const backupBatchIds = new Set<string>();
@@ -1987,6 +1998,20 @@ export async function startServer() {
     if (invalidBatch) {
       res.status(400).json({ error: 'Backup validation failed: inventory batches contain duplicate IDs, invalid quantities/costs, or mismatched tenant/product/variant references.' });
       return;
+    }
+    if (rawTenantData.inventoryBatches !== undefined) {
+      const remainingByVariant = new Map<string, number>();
+      for (const batch of backupBatches) {
+        const key = `${batch.productId}::${batch.variantId}`;
+        remainingByVariant.set(key, (remainingByVariant.get(key) || 0) + batch.remainingQty);
+      }
+      const stockMismatch = backupProducts.some((product) => product.variants.some((variant) =>
+        (remainingByVariant.get(`${product.id}::${variant.id}`) || 0) !== variant.inventoryQty
+      ));
+      if (stockMismatch) {
+        res.status(400).json({ error: 'Backup validation failed: FIFO batch balances do not match product stock quantities. Reconcile inventory before restoring.' });
+        return;
+      }
     }
     const backupAllocations = (rawTenantData.inventoryBatchAllocations ?? []) as InventoryBatchAllocation[];
     const allocationIds = new Set<string>();
