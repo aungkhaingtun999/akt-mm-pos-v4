@@ -37,6 +37,8 @@ test('supplier, lot and expiry metadata are captured per intake row', () => {
   assert.match(server, /Expiry date must be a valid YYYY-MM-DD date/u);
   assert.match(server, /Supplier must be 120 characters or fewer/u);
   assert.match(server, /Batch \/ lot number must be 100 characters or fewer/u);
+  assert.match(server, /Number\.isSafeInteger\(unitCostMmk\) \|\| unitCostMmk < 0/u);
+  assert.match(server, /ledger\([\s\S]*?unitCostMmk,/u);
 });
 
 test('approved restock stores intake metadata in item ledger, not product master', () => {
