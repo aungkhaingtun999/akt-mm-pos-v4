@@ -3732,6 +3732,10 @@ export async function startServer() {
     }
 
     const lineItems: OrderLineItem[] = [];
+    // Aggregate repeated cart rows for the same variant before validating stock.
+    // Otherwise two rows can each pass against the same batch balance and the later
+    // FIFO deduction can fail after checkout has begun mutating its working snapshot.
+    const requestedBatchQtyByVariant = new Map<string, number>();
     let subtotalMmk = 0;
     let exemptSubtotalMmk = 0;
     let maximumDiscountMinorUnits = 0;
@@ -3756,9 +3760,14 @@ export async function startServer() {
         return;
       }
       const qty = reqItem.quantity;
+      const stockKey = `${product.id}:${variant.id}`;
+      const cumulativeRequestedQty = (requestedBatchQtyByVariant.get(stockKey) || 0) + qty;
+      requestedBatchQtyByVariant.set(stockKey, cumulativeRequestedQty);
       const batchAvailable = getUnexpiredBatchQuantity(db.inventoryBatches || [], tenant.id, product.id, variant.id);
-      if (batchAvailable < qty) {
-        res.status(400).json({ error: `Insufficient unexpired batch stock for ${product.title} (${variant.title}). Available: ${batchAvailable}.` });
+      if (batchAvailable < cumulativeRequestedQty) {
+        res.status(400).json({
+          error: `Insufficient unexpired batch stock for ${product.title} (${variant.title}). Available: ${batchAvailable}; requested across cart lines: ${cumulativeRequestedQty}.`,
+        });
         return;
       }
 
