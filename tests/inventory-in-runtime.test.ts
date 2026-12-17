@@ -478,6 +478,12 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
     const legacyTenantBackup = structuredClone(tenantBackup);
     delete legacyTenantBackup.tenantData.inventoryBatches;
     delete legacyTenantBackup.tenantData.inventoryBatchAllocations;
+    // A genuine pre-FIFO backup also has no per-line batch snapshots.
+    for (const order of legacyTenantBackup.tenantData.orders ?? []) {
+      for (const line of order.items ?? []) {
+        delete line.batchAllocations;
+      }
+    }
     legacyTenantBackup.sha256 = createHash('sha256')
       .update(JSON.stringify(legacyTenantBackup.tenantData, null, 2), 'utf-8')
       .digest('hex');
