@@ -68,3 +68,9 @@ export function resolveExistingCsvVariant(
   }
   return { match, error: null };
 }
+
+/** Accept only positive safe whole-number quantities; never round imported stock. */
+export function parsePositiveWholeRestockQuantity(value: unknown): number | null {
+  const quantity = Number(value);
+  return Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null;
+}
