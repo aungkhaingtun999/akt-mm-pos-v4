@@ -74,3 +74,24 @@ export function parsePositiveWholeRestockQuantity(value: unknown): number | null
   const quantity = Number(value);
   return Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null;
 }
+
+
+/** Resolve selected Inventory In rows by tenant-scoped IDs, not potentially duplicated SKU/barcode values. */
+export function resolveExistingInventoryTarget(
+  products: Product[], tenantId: string,
+  row: CsvImportIdentityRow & { productId?: string; variantId?: string },
+): { match: ExistingVariantMatch | null; error: string | null } {
+  if (!row.productId || !row.variantId) return { match: null, error: 'Inventory In requires both an existing productId and variantId.' };
+  const product = products.find((item) => item.tenantId === tenantId && item.id === row.productId);
+  const variant = product?.variants.find((item) => item.id === row.variantId);
+  if (!product || !variant) return { match: null, error: 'The selected product or variant no longer exists in this store. Refresh and submit again.' };
+  if (String(row.title || '').trim().toLowerCase() !== product.title.trim().toLowerCase() ||
+      String(row.category || 'General').trim().toLowerCase() !== product.category.trim().toLowerCase() ||
+      String(row.variantTitle || 'Standard').trim().toLowerCase() !== variant.title.trim().toLowerCase() ||
+      String(row.unit || 'pcs').trim().toLowerCase() !== String(product.unit || 'pcs').trim().toLowerCase() ||
+      (row.sku !== undefined && normalizeSkuIdentity(row.sku) !== normalizeSkuIdentity(variant.sku)) ||
+      (row.barcode !== undefined && normalizeBarcodeIdentity(row.barcode) !== normalizeBarcodeIdentity(variant.barcode))) {
+    return { match: null, error: 'The selected product identity changed after Inventory In was opened. Refresh and submit again.' };
+  }
+  return { match: { product, variant }, error: null };
+}
