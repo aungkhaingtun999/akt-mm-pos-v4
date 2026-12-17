@@ -54,10 +54,10 @@ test('fresh seeded database has FIFO opening batches matching every positive sto
   assert.deepEqual(db.inventoryBatchAllocations, []);
   for (const product of db.products) {
     for (const variant of product.variants) {
-      const batches = (db.inventoryBatches || []).filter((batch) =>
+      const batches: InventoryBatch[] = (db.inventoryBatches || []).filter((batch: InventoryBatch) =>
         batch.tenantId === product.tenantId && batch.productId === product.id && batch.variantId === variant.id
       );
-      const batchBalance = batches.reduce((total, batch) => total + batch.remainingQty, 0);
+      const batchBalance: number = batches.reduce((total: number, batch: InventoryBatch) => total + batch.remainingQty, 0);
       assert.equal(batchBalance, Math.max(0, variant.inventoryQty),
         `Fresh seed FIFO balance must match stock for ${product.id}/${variant.id}.`);
     }
