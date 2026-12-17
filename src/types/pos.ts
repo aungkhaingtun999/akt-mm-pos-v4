@@ -544,7 +544,11 @@ export interface PosDatabase {
   staff: StaffMember[];
   customers: Customer[];
   creditTransactions: CreditTransaction[];
-  itemLedger: ItemLedgerEntry[];\n  /** Explicit lot-level balances; legacy balances are migrated as one legacy opening batch. */\n  inventoryBatches?: InventoryBatch[];\n  /** Immutable batch-to-sale allocation records used for COGS and exact return provenance. */\n  inventoryBatchAllocations?: InventoryBatchAllocation[];
+  itemLedger: ItemLedgerEntry[];
+  /** Explicit lot-level balances; legacy balances are migrated as one legacy opening batch. */
+  inventoryBatches?: InventoryBatch[];
+  /** Immutable batch-to-sale allocation records used for COGS and exact return provenance. */
+  inventoryBatchAllocations?: InventoryBatchAllocation[];
   inventoryApprovalRequests: InventoryApprovalRequest[];
   /** Optional for legacy JSON databases; initialized to [] during load. */
   pricingRules?: PricingRule[];
