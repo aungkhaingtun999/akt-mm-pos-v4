@@ -197,6 +197,37 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
       ],
     );
     assert.notEqual(createdBatches[0].id, createdBatches[1].id, 'each lot must have a unique batch ID');
+
+    // A calendar-invalid date must fail at Checker approval without changing
+    // stock or creating a partial batch.
+    const invalidDateRow = makeRow('RUNTIME-LOT-INVALID-DATE', 4, 1500, 'Runtime Supplier Invalid', '2027-02-30');
+    const invalidSubmitted = await request('/api/inventory-approvals', makerToken, 'POST', {
+      action: 'bulk_import',
+      tenantId,
+      summary: 'Runtime Inventory In: invalid expiry date must not mutate stock',
+      payload: {
+        tenantId,
+        upsertBySku: false,
+        importMode: 'restock_existing',
+        importReference: 'RUNTIME-INVENTORY-IN-INVALID-EXPIRY',
+        rows: [invalidDateRow],
+      },
+    });
+    assert.equal(invalidSubmitted.status, 201, JSON.stringify(invalidSubmitted.body));
+    const invalidApproved = await request(
+      `/api/inventory-approvals/${invalidSubmitted.body.request.id}/review`,
+      checkerToken,
+      'POST',
+      { decision: 'approve', note: 'Reject invalid calendar date.' },
+    );
+    assert.equal(invalidApproved.status, 400, 'Checker approval must reject an impossible calendar date');
+    currentDb = await readDb();
+    currentProduct = currentDb.products.find((item: any) => item.id === product.id);
+    currentVariant = currentProduct.variants.find((item: any) => item.id === variant.id);
+    assert.equal(currentVariant.inventoryQty, originalQty + 16, 'invalid expiry approval must not change stock');
+    assert.equal(currentDb.inventoryBatches.filter((batch: any) =>
+      batch.tenantId === tenantId && batch.productId === product.id && batch.variantId === variant.id
+    ).length, originalBatchCount + 2, 'invalid expiry approval must not create a partial batch');
   } finally {
     if (server && server.exitCode === null) {
       server.kill('SIGTERM');
