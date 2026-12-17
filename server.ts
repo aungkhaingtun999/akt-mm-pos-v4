@@ -922,6 +922,10 @@ function applyInventoryApproval(
             const qtyToAdd = parsePositiveWholeRestockQuantity(row.inventoryQty);
             if (qtyToAdd === null) throw new Error(`CSV row ${index + 1}: Restock quantity must be a positive whole number.`);
             const currentQty = resolved.match.variant.inventoryQty;
+            const unitCostMmk = Number(row.costMmk);
+            if (!Number.isSafeInteger(unitCostMmk) || unitCostMmk < 0) {
+              throw new Error(`CSV row ${index + 1}: Unit cost must be a non-negative whole number.`);
+            }
             const supplier = String(row.supplier || '').trim();
             const batchNo = String(row.batchNo || '').trim();
             const expiryDate = String(row.expiryDate || '').trim();
@@ -934,7 +938,7 @@ function applyInventoryApproval(
             ledger(
               resolved.match.product, resolved.match.variant, 'purchase_in', qtyToAdd,
               String(payload.importReference || approval.id), `Approved CSV restock (+${qtyToAdd})`,
-              Math.max(0, Math.round(Number(row.costMmk) || resolved.match.variant.costMmk)),
+              unitCostMmk,
               { ...(supplier ? { supplier } : {}), ...(batchNo ? { batchNo } : {}), ...(expiryDate ? { expiryDate } : {}) },
             );
             continue;
