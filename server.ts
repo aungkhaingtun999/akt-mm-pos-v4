@@ -2539,6 +2539,10 @@ export async function startServer() {
         }
         const resolved = resolveExistingCsvVariant(db.products, tenant.id, row);
         if (resolved.error) { res.status(409).json({ error: `CSV row ${index + 1}: ${resolved.error}` }); return; }
+        if ((importMode === 'restock_existing' || importMode === 'restock_or_create') &&
+            (!Number.isSafeInteger(Number(row.inventoryQty)) || Number(row.inventoryQty) <= 0)) {
+          res.status(400).json({ error: `CSV row ${index + 1}: Restock quantity must be a positive whole number.` }); return;
+        }
         if (resolved.match) {
           if (matchedVariantIds.has(resolved.match.variant.id)) {
             res.status(409).json({ error: `CSV rows contain more than one restock line for the same existing variant (${resolved.match.variant.sku}). Combine quantities into one row.` }); return;
