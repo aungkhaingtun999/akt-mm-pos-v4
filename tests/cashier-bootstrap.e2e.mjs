@@ -369,6 +369,9 @@ try {
   // A fresh Checker browser context avoids relying on the first review page after
   // its post-response lifecycle. Re-authenticate and prove row:1 is still pending.
   console.log('E2E: Reopening a clean Checker session for the independently pending second lot.');
+  // This close is intentional test isolation, not an application/browser failure.
+  intakeCheckerPage.removeAllListeners('close');
+  intakeCheckerContext.removeAllListeners('close');
   await intakeCheckerContext.close().catch(() => undefined);
   intakeCheckerContext = await browser.newContext();
   intakeCheckerPage = await intakeCheckerContext.newPage();
