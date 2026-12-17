@@ -100,3 +100,13 @@ test('Inventory In permits separate intake rows for the same variant and creates
   assert.match(server, /if \(!hasSelectedCatalogIds\) \{/u);
   assert.match(server, /db\.inventoryBatches\.push\(receiveInventoryBatch\([\s\S]*?receivedQty: qtyToAdd, unitCostMmk/u);
 });
+
+test('explicit Inventory In selections are excluded from legacy SKU-only beforeBySku snapshots', () => {
+  const start = server.indexOf("const beforeBySku: Record<string, ProductVariant> = {};");
+  const end = server.indexOf("request.payload = { ...request.payload, beforeBySku };", start);
+  const snapshotBlock = server.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.match(snapshotBlock, /if \(row\.productId \|\| row\.variantId\) continue;/u);
+  assert.match(snapshotBlock, /revalidated against their selected catalog snapshot at approval/u);
+});
+
