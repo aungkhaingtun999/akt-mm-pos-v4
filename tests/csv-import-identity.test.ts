@@ -58,6 +58,17 @@ test('rejects a matching identity when catalog descriptive fields disagree', () 
   assert.equal(result.match, null);
 });
 
+
+test('normalizes whitespace inside SKU and barcode identities', () => {
+  const result = resolveExistingCsvVariant(products, 't1', {
+    ...matchingRow,
+    sku: ' GT - 500 ',
+    barcode: '00 885 12345',
+  });
+  assert.equal(result.error, null);
+  assert.equal(result.match?.variant.id, 'v1');
+});
+
 test('does not collapse leading zeroes in barcodes', () => {
   const result = resolveExistingCsvVariant(products, 't1', { ...matchingRow, barcode: '88512345' });
   assert.equal(result.match, null);
