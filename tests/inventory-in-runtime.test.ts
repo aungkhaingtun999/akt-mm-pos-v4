@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
@@ -336,6 +337,68 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
     );
     assert.equal(addedVariantBatches.reduce((sum: number, batch: any) => sum + batch.remainingQty, 0), 3,
       'New variant opening stock must create a matching FIFO batch.');
+
+    // Tenant-scoped backups must carry lot balances and sale allocation provenance.
+    const backupDb = await readDb();
+    const backupBatch = backupDb.inventoryBatches.find((batch: any) =>
+      batch.tenantId === tenantId && batch.productId === product.id && batch.variantId === variant.id && batch.remainingQty > 0
+    );
+    assert.ok(backupBatch, 'fixture must contain a live FIFO batch for tenant backup coverage');
+    backupDb.inventoryBatchAllocations = [{
+      id: 'runtime-tenant-backup-allocation',
+      batchId: backupBatch.id,
+      tenantId,
+      productId: product.id,
+      variantId: variant.id,
+      referenceId: 'RUNTIME-BACKUP-SALE',
+      orderLineId: 'runtime-backup-line',
+      quantity: 1,
+      unitCostMmk: backupBatch.unitCostMmk,
+      createdAt: new Date().toISOString(),
+    }];
+    await writeFile(dbPath, JSON.stringify(backupDb, null, 2), 'utf8');
+
+    const tenantBackupResponse = await request('/api/tenant-backup', checkerToken, 'GET');
+    assert.equal(tenantBackupResponse.status, 200, JSON.stringify(tenantBackupResponse.body));
+    const tenantBackup = tenantBackupResponse.body;
+    assert.ok(Array.isArray(tenantBackup.tenantData.inventoryBatches));
+    assert.ok(Array.isArray(tenantBackup.tenantData.inventoryBatchAllocations));
+    assert.ok(tenantBackup.tenantData.inventoryBatches.some((batch: any) => batch.id === backupBatch.id));
+    assert.ok(tenantBackup.tenantData.inventoryBatchAllocations.some((allocation: any) =>
+      allocation.id === 'runtime-tenant-backup-allocation'
+    ));
+
+    // Simulate missing local FIFO state, then prove tenant restore recovers it exactly.
+    const damagedDb = await readDb();
+    damagedDb.inventoryBatches = damagedDb.inventoryBatches.filter((batch: any) => batch.tenantId !== tenantId);
+    damagedDb.inventoryBatchAllocations = damagedDb.inventoryBatchAllocations.filter((allocation: any) => allocation.tenantId !== tenantId);
+    await writeFile(dbPath, JSON.stringify(damagedDb, null, 2), 'utf8');
+    const tenantRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', tenantBackup);
+    assert.equal(tenantRestore.status, 200, JSON.stringify(tenantRestore.body));
+    const restoredTenantDb = await readDb();
+    assert.ok(restoredTenantDb.inventoryBatches.some((batch: any) => batch.id === backupBatch.id));
+    assert.ok(restoredTenantDb.inventoryBatchAllocations.some((allocation: any) =>
+      allocation.id === 'runtime-tenant-backup-allocation'
+    ));
+
+    // Backward compatibility: a pre-FIFO version-1 tenant backup has no batch collections.
+    // Restore must reconstruct a clearly marked aggregate opening lot, not silently lose stock.
+    const legacyTenantBackup = structuredClone(tenantBackup);
+    delete legacyTenantBackup.tenantData.inventoryBatches;
+    delete legacyTenantBackup.tenantData.inventoryBatchAllocations;
+    legacyTenantBackup.sha256 = createHash('sha256')
+      .update(JSON.stringify(legacyTenantBackup.tenantData, null, 2), 'utf-8')
+      .digest('hex');
+    const legacyRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', legacyTenantBackup);
+    assert.equal(legacyRestore.status, 200, JSON.stringify(legacyRestore.body));
+    const legacyRestoredDb = await readDb();
+    const legacyRestoredBatches = legacyRestoredDb.inventoryBatches.filter((batch: any) =>
+      batch.tenantId === tenantId && batch.productId === product.id && batch.variantId === variant.id
+    );
+    assert.equal(legacyRestoredBatches.reduce((sum: number, batch: any) => sum + batch.remainingQty, 0),
+      legacyRestoredDb.products.find((item: any) => item.id === product.id).variants.find((item: any) => item.id === variant.id).inventoryQty);
+    assert.ok(legacyRestoredBatches.every((batch: any) => batch.source === 'legacy_opening'));
+    assert.equal(legacyRestoredDb.inventoryBatchAllocations.filter((allocation: any) => allocation.tenantId === tenantId).length, 0);
   } finally {
     if (server && server.exitCode === null) {
       server.kill('SIGTERM');
