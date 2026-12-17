@@ -39,7 +39,7 @@ test('matches an existing variant by SKU when barcode is omitted', () => {
 test('does not match identifiers from another tenant', () => {
   const result = resolveExistingCsvVariant(products, 't2', matchingRow);
   assert.equal(result.match, null);
-  assert.equal(result.error, null);
+  assert.match(result.error || '', /Barcode does not match/u);
 });
 
 test('rejects SKU and barcode that point to different existing variants', () => {
