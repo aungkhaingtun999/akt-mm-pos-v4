@@ -1068,11 +1068,24 @@ function applyInventoryApproval(
         }
         const product = db.products.find((p) => p.tenantId === tenant.id && p.title.toLowerCase() === title.toLowerCase() && p.category.toLowerCase() === String(row.category || 'General').toLowerCase());
         const variant: ProductVariant = { id: `var_${now}_${index}`, title: String(row.variantTitle || 'Standard'), sku: sku || `CSV-${now}-${index}`, barcode: String(row.barcode || `${Math.floor(8850000 + Math.random() * 999999)}`), priceMmk: Math.max(100, price), costMmk: cost, inventoryQty: qty, lowStockThreshold: Math.max(1, Math.round(Number(row.lowStockThreshold) || 5)), options: { Variant: String(row.variantTitle || 'Standard') } };
-        if (product) { product.variants.push(variant); ledger(product, variant, 'csv_import', qty, 'MC-APPROVED-CSV', 'Approved CSV variant import'); }
-        else {
+        if (product) {
+          product.variants.push(variant);
+          recordInventoryBatchReceipt(db, product, variant, qty, 'MC-APPROVED-CSV', 'purchase_in', {
+            supplier: String(row.supplier || '').trim() || undefined,
+            batchNo: String(row.batchNo || '').trim() || undefined,
+            expiryDate: String(row.expiryDate || '').trim() || undefined,
+          });
+          ledger(product, variant, 'csv_import', qty, 'MC-APPROVED-CSV', 'Approved CSV variant import');
+        } else {
           if (db.platformConfig?.enforcePlanLimits !== false && productCount >= maxProducts) throw new Error(`CSV import exceeds plan quota (${maxProducts}).`);
           const created: Product = { id: `prod_${now}_${index}`, tenantId: tenant.id, title, handle: title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), category: String(row.category || 'General'), unit: String(row.unit || 'pcs'), supplier: row.supplier || undefined, batchNo: row.batchNo || undefined, description: row.description || undefined, taxExempt: Boolean(row.taxExempt), expiryDate: row.expiryDate || undefined, variants: [variant], createdAt: new Date().toISOString() };
-          db.products.push(created); productCount += 1; ledger(created, variant, 'csv_import', qty, 'MC-APPROVED-CSV', 'Approved CSV product import');
+          db.products.push(created); productCount += 1;
+          recordInventoryBatchReceipt(db, created, variant, qty, 'MC-APPROVED-CSV', 'purchase_in', {
+            supplier: String(row.supplier || '').trim() || undefined,
+            batchNo: String(row.batchNo || '').trim() || undefined,
+            expiryDate: String(row.expiryDate || '').trim() || undefined,
+          });
+          ledger(created, variant, 'csv_import', qty, 'MC-APPROVED-CSV', 'Approved CSV product import');
         }
       }
       break;
