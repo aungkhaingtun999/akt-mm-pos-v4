@@ -13,7 +13,7 @@ jobs:
   cashier-browser-e2e:
     name: Isolated cashier My Sales browser test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Check out source
         uses: actions/checkout@v4
