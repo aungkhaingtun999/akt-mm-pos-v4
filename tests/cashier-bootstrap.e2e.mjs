@@ -92,7 +92,8 @@ try {
   }
   assert.equal(ready, true, `Isolated server did not become ready.\n${serverOutput}`);
 
-  browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+  browser = await chromium.launch({ headless: true, dumpio: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  browser.on('disconnected', () => console.error('E2E: Chromium browser disconnected; capturing browser-process diagnostics.'));
   const page = await browser.newPage();
   page.setDefaultTimeout(12000);
   page.setDefaultNavigationTimeout(15000);
