@@ -14,7 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { Customer, ItemLedgerEntry, PricingRule, Product, ProductVariant, Tenant } from '../types/pos';
+import type { Customer, InventoryBatch, ItemLedgerEntry, PricingRule, Product, ProductVariant, Tenant } from '../types/pos';
 import { PricingRulesPanel } from './PricingRulesPanel';
 import { BulkPricingPanel } from './BulkPricingPanel';
 import { InventoryInModal } from './InventoryInModal';
@@ -40,6 +40,7 @@ interface CatalogInventoryViewProps {
   tenant: Tenant;
   products: Product[];
   itemLedger: ItemLedgerEntry[];
+  inventoryBatches: InventoryBatch[];
   customers: Customer[];
   pricingRules: PricingRule[];
   onSubmitPricingRule: (payload: Record<string, unknown>, summary: string, productId: string) => Promise<void>;
@@ -125,6 +126,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
   tenant,
   products,
   itemLedger,
+  inventoryBatches,
   customers,
   pricingRules,
   onSubmitPricingRule,
@@ -1194,7 +1196,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
       )}
 
       {showInventoryInModal && (
-        <InventoryInModal tenant={tenant} products={products} onClose={() => setShowInventoryInModal(false)} onSubmit={onBulkImportProducts} onSubmitted={setApprovalNotice} />
+        <InventoryInModal tenant={tenant} products={products} inventoryBatches={inventoryBatches} onClose={() => setShowInventoryInModal(false)} onSubmit={onBulkImportProducts} onSubmitted={setApprovalNotice} />
       )}
 
       {/* Bulk CSV Import Modal */}
