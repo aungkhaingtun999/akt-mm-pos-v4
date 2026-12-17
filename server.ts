@@ -3826,6 +3826,9 @@ export async function startServer() {
         li.batchAllocations = allocationResult.allocations.map((allocation) => ({
           batchId: allocation.batchId, quantity: allocation.quantity, unitCostMmk: allocation.unitCostMmk,
         }));
+        li.unitCostMmk = Math.round(
+          allocationResult.allocations.reduce((total, allocation) => total + allocation.quantity * allocation.unitCostMmk, 0) / li.quantity,
+        );
         variant.inventoryQty = Math.max(0, variant.inventoryQty - li.quantity);
         appendItemLedger(db, {
           tenantId: tenant.id,
@@ -4199,15 +4202,25 @@ export async function startServer() {
       if (prod && variant) {
         if (restockItems) {
           const originalLine = order.items.find((line) => line.id === item.orderLineId);
-          if (!originalLine?.batchAllocations?.length || !Array.isArray(db.inventoryBatchAllocations)) {
-            throw new Error('Original FIFO batch provenance is missing for this refund. Manual review is required; stock was not silently assigned to a new lot.');
+          if (originalLine?.batchAllocations?.length && Array.isArray(db.inventoryBatchAllocations)) {
+            const restored = restoreBatchAllocations(
+              db.inventoryBatches || [], db.inventoryBatchAllocations,
+              { tenantId: order.tenantId, productId: prod.id, variantId: variant.id, orderLineId: item.orderLineId, quantity: item.quantity },
+            );
+            db.inventoryBatches = restored.batches;
+            db.inventoryBatchAllocations = restored.allocations;
+          } else {
+            // Pre-FIFO orders have no source-lot provenance. Record a clearly marked return lot;
+            // never claim it came from the original supplier or expiry batch.
+            if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+            db.inventoryBatches.push(receiveInventoryBatch({
+              tenantId: order.tenantId, productId: prod.id, variantId: variant.id,
+              batchNo: `RETURN-${order.displayId}`, receivedAt: new Date().toISOString(),
+              receivedQty: item.quantity,
+              unitCostMmk: resolveRefundUnitCostMmk(originalLine?.unitCostMmk, variant.costMmk),
+              referenceId: order.displayId, source: 'return_restock',
+            }));
           }
-          const restored = restoreBatchAllocations(
-            db.inventoryBatches || [], db.inventoryBatchAllocations,
-            { tenantId: order.tenantId, productId: prod.id, variantId: variant.id, orderLineId: item.orderLineId, quantity: item.quantity },
-          );
-          db.inventoryBatches = restored.batches;
-          db.inventoryBatchAllocations = restored.allocations;
           variant.inventoryQty += item.quantity;
           appendItemLedger(db, {
             tenantId: order.tenantId,
