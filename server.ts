@@ -1962,7 +1962,7 @@ export async function startServer() {
     const backupProductById = new Map(backupProducts.map((product) => [product.id, product]));
     const backupBatches = (rawTenantData.inventoryBatches ?? []) as InventoryBatch[];
     const backupBatchIds = new Set<string>();
-    const validExpiry = (value: string) => /^\\d{4}-\\d{2}-\\d{2}$/.test(value) &&
+    const validExpiry = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) &&
       !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) &&
       new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
     const invalidBatch = backupBatches.some((batch) => {
