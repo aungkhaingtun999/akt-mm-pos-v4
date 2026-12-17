@@ -205,9 +205,9 @@ try {
   }
   console.log('MANAGER AND OWNER BROWSER E2E PASS');
   // End-to-end Inventory In UI -> Maker -> Checker approval with isolated JSON fixture.
-  const intakeProduct = db.products.find((product) => product.id === 'prod_ret_1' && product.tenantId === tenantId);
+  const intakeProduct = db.products.find((product) => product.id === 'prod_ret_2' && product.tenantId === tenantId);
   assert.ok(intakeProduct, 'Expected the seeded Mingalar Mart tea product for Inventory In E2E.');
-  const intakeVariant = intakeProduct.variants.find((variant) => variant.id === 'var_ret_1a');
+  const intakeVariant = intakeProduct.variants.find((variant) => variant.id === 'var_ret_2a');
   assert.ok(intakeVariant?.sku, 'Inventory In E2E requires a stable SKU identity.');
   const originalIntakeQty = intakeVariant.inventoryQty;
   const intakeQty = 3;
