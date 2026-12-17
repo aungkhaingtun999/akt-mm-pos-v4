@@ -14,7 +14,7 @@ import { resolveRefundUnitCostMmk } from './server/refund-cost.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import { validateVariantIdentityUniqueness } from './server/inventory-identity-guard.ts';
 import { parsePositiveWholeRestockQuantity, resolveExistingCsvVariant } from './server/csv-import-identity.ts';
-import { consumeFifoBatches, getUnexpiredBatchQuantity, receiveInventoryBatch } from './server/inventory-batches.ts';
+import { consumeFifoBatches, getUnexpiredBatchQuantity, receiveInventoryBatch, restoreBatchAllocations } from './server/inventory-batches.ts';
 import {
   checkLoginLockout,
   clearFailedLogins,
@@ -4198,6 +4198,16 @@ export async function startServer() {
       const variant = prod?.variants.find((v) => v.id === item.variantId);
       if (prod && variant) {
         if (restockItems) {
+          const originalLine = order.items.find((line) => line.id === item.orderLineId);
+          if (!originalLine?.batchAllocations?.length || !Array.isArray(db.inventoryBatchAllocations)) {
+            throw new Error('Original FIFO batch provenance is missing for this refund. Manual review is required; stock was not silently assigned to a new lot.');
+          }
+          const restored = restoreBatchAllocations(
+            db.inventoryBatches || [], db.inventoryBatchAllocations,
+            { tenantId: order.tenantId, productId: prod.id, variantId: variant.id, orderLineId: item.orderLineId, quantity: item.quantity },
+          );
+          db.inventoryBatches = restored.batches;
+          db.inventoryBatchAllocations = restored.allocations;
           variant.inventoryQty += item.quantity;
           appendItemLedger(db, {
             tenantId: order.tenantId,
