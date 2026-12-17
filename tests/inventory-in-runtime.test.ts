@@ -288,6 +288,7 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
     const productBeforeEdit = afterCsvUpsert.products.find((item: any) => item.id === product.id);
     const editedVariants = productBeforeEdit.variants.map((item: any) => ({
       ...item,
+      ...(otherVariant && item.id === otherVariant.id ? { sku: `RUNTIME-RESTORED-${otherVariant.id}` } : {}),
       inventoryQty: item.id === variant.id ? csvTargetQty - 2 : item.inventoryQty,
     }));
     editedVariants.push({
