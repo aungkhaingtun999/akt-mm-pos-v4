@@ -40,14 +40,13 @@ import type {
   ExpenseCategory,
   ExpenseRecord,
   HeldTicket,
-  InventoryBatch,
-  InventoryBatchAllocation,
   ItemLedgerEntry,
   ItemLedgerEntryType,
   InventoryApprovalRequest,
   KitchenStatus,
   OperatorRole,
   Order,
+  OrderLineItem,
   OrderStatus,
   PaymentMethod,
   PlanTier,
@@ -3643,7 +3642,7 @@ export async function startServer() {
       return;
     }
 
-    const lineItems = [];
+    const lineItems: OrderLineItem[] = [];
     let subtotalMmk = 0;
     let exemptSubtotalMmk = 0;
     let maximumDiscountMinorUnits = 0;
