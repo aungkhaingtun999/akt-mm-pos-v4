@@ -134,6 +134,8 @@ export interface OrderLineItem {
   pricingSource?: 'customer_special' | 'promotion' | 'wholesale' | 'retail';
   /** Sale-time unit cost snapshot; absent on legacy orders. */
   unitCostMmk?: number;
+  /** Exact source-lot provenance for FIFO COGS and returns. */
+  batchAllocations?: Array<{ batchId: string; quantity: number; unitCostMmk: number }>;
   totalMmk: number;
   modifiers: SelectedModifier[];
   note?: string;
