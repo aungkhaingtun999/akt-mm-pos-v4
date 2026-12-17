@@ -303,8 +303,8 @@ try {
   await intakeMakerContext.close();
   console.log('E2E: closed Maker browser context before Checker login');
 
-  const intakeCheckerContext = await browser.newContext();
-  const intakeCheckerPage = await intakeCheckerContext.newPage();
+  let intakeCheckerContext = await browser.newContext();
+  let intakeCheckerPage = await intakeCheckerContext.newPage();
   intakeCheckerContext.on('close', () => console.error('E2E: Inventory In Checker context closed unexpectedly'));
   intakeCheckerPage.on('close', () => console.error('E2E: Inventory In Checker page closed unexpectedly'));
   console.log('E2E: Inventory In Checker context and page created');
@@ -366,11 +366,34 @@ try {
   assert.equal(firstLotApproval.request.itemReviews['row:1'], undefined,
     'Approving the first lot must leave the second lot independently pending.');
 
+  // A fresh Checker browser context avoids relying on the first review page after
+  // its post-response lifecycle. Re-authenticate and prove row:1 is still pending.
+  console.log('E2E: Reopening a clean Checker session for the independently pending second lot.');
+  await intakeCheckerContext.close().catch(() => undefined);
+  intakeCheckerContext = await browser.newContext();
+  intakeCheckerPage = await intakeCheckerContext.newPage();
+  intakeCheckerPage.setDefaultTimeout(12000);
+  await intakeCheckerPage.goto(baseUrl, { waitUntil: 'commit' });
+  await intakeCheckerPage.locator('input[type="email"]').waitFor({ timeout: 15000 });
+  await intakeCheckerPage.locator('input[type="email"]').fill(owner.email);
+  await intakeCheckerPage.locator('input[type="password"]').fill(password);
+  const secondCheckerBootstrap = intakeCheckerPage.waitForResponse((response) =>
+    response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
+  );
+  await intakeCheckerPage.getByRole('button', { name: 'Continue' }).click();
+  assert.equal((await secondCheckerBootstrap).status(), 200, 'Second Checker session bootstrap should succeed.');
+  await intakeCheckerPage.getByRole('button', { name: 'Admin Control' }).click();
+  await intakeCheckerPage.getByRole('button', { name: /Approval Queue/ }).click();
+  const secondCheckerArticle = intakeCheckerPage.locator('article').filter({ hasText: intakeSummary });
+  await secondCheckerArticle.waitFor({ state: 'visible' });
+  await secondCheckerArticle.getByText('E2E-LOT-A', { exact: true }).waitFor();
+  await secondCheckerArticle.getByText('E2E-LOT-B', { exact: true }).waitFor();
+  await secondCheckerArticle.getByText(/APPROVED/i).waitFor();
   const approveSecondLot = intakeCheckerPage.waitForResponse((response) =>
     response.url().endsWith(`/api/inventory-approvals/${intakeRequest.id}/review`) &&
     response.request().method() === 'POST'
   );
-  await intakeArticle.getByRole('button', { name: 'Approve row', exact: true }).click();
+  await secondCheckerArticle.getByRole('button', { name: 'Approve row', exact: true }).click();
   const secondLotApprovalResponse = await approveSecondLot;
   assert.equal(secondLotApprovalResponse.status(), 200, 'Checker approval of second Inventory In lot should succeed.');
   const secondLotApproval = await secondLotApprovalResponse.json();
