@@ -89,30 +89,30 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
       setError('Select at least one existing product variant.');
       return;
     }
-    const resolved = rows.map((row) => {
-      const product = tenantProducts.find((item) => item.id === row.productId);
-      const variant = product?.variants.find((item) => item.id === row.variantId);
-      const quantity = Number(row.quantity);
-      const unitCost = Number(row.unitCostMmk);
-      if (!product || !variant) throw new Error('A selected product changed or is no longer available. Close and reopen Inventory In.');
-      if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error(`Enter a positive whole-number quantity for ${product.title}.`);
-      if (!Number.isSafeInteger(unitCost) || unitCost < 0) throw new Error(`Enter a valid non-negative whole-number unit cost for ${product.title}.`);
-      return {
-        title: product.title,
-        category: product.category,
-        variantTitle: variant.title,
-        sku: variant.sku || undefined,
-        barcode: variant.barcode || undefined,
-        unit: product.unit || 'pcs',
-        priceMmk: variant.priceMmk,
-        costMmk: unitCost,
-        inventoryQty: quantity,
-        lowStockThreshold: variant.lowStockThreshold,
-      };
-    });
     setBusy(true);
     setError(null);
     try {
+      const resolved = rows.map((row) => {
+        const product = tenantProducts.find((item) => item.id === row.productId);
+        const variant = product?.variants.find((item) => item.id === row.variantId);
+        const quantity = Number(row.quantity);
+        const unitCost = Number(row.unitCostMmk);
+        if (!product || !variant) throw new Error('A selected product changed or is no longer available. Close and reopen Inventory In.');
+        if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error(`Enter a positive whole-number quantity for ${product.title}.`);
+        if (!Number.isSafeInteger(unitCost) || unitCost < 0) throw new Error(`Enter a valid non-negative whole-number unit cost for ${product.title}.`);
+        return {
+          title: product.title,
+          category: product.category,
+          variantTitle: variant.title,
+          sku: variant.sku || undefined,
+          barcode: variant.barcode || undefined,
+          unit: product.unit || 'pcs',
+          priceMmk: variant.priceMmk,
+          costMmk: unitCost,
+          inventoryQty: quantity,
+          lowStockThreshold: variant.lowStockThreshold,
+        };
+      });
       await onSubmit({
         tenantId: tenant.id,
         upsertBySku: false,
