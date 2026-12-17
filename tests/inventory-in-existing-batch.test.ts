@@ -10,9 +10,10 @@ const queue = readFileSync(new URL('../src/components/InventoryApprovalQueue.tsx
 const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
 const types = readFileSync(new URL('../src/types/pos.ts', import.meta.url), 'utf8');
 
-test('Inventory In selects existing tenant variants using stable SKU or barcode identity', () => {
+test('Inventory In lists all existing tenant variants, including rows with duplicate or blank identifiers', () => {
   assert.match(modal, /products\.filter\(\(product\) => product\.tenantId === tenant\.id\)/u);
-  assert.match(modal, /variant\.sku\.trim\(\) \|\| variant\.barcode\.trim\(\)/u);
+  assert.match(modal, /product\.variants\.map\(\(variant\) => \(\{ product, variant \}\)\)/u);
+  assert.doesNotMatch(modal, /variant\.sku\.trim\(\) \|\| variant\.barcode\.trim\(\)/u);
   assert.doesNotMatch(modal, /resolveExistingCsvVariant/u);
   assert.match(modal, /importMode: 'restock_existing'/u);
 });
@@ -58,6 +59,7 @@ test('Checker approval re-resolves selected existing product identity before sto
   const end = server.indexOf("default:\n      throw new Error('Unsupported inventory approval action.')", start);
   const restock = server.slice(start, end);
   assert.ok(start >= 0 && end > start);
+  assert.match(restock, /resolveExistingInventoryTarget\(db\.products, tenant\.id, row\)/u);
   assert.match(restock, /resolveExistingCsvVariant\(db\.products, tenant\.id, row\)/u);
   assert.match(restock, /parsePositiveWholeRestockQuantity\(row\.inventoryQty\)/u);
   assert.match(restock, /applyApprovedStockDelta\(currentQty, qtyToAdd\)/u);
