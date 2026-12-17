@@ -2000,6 +2000,7 @@ export async function startServer() {
         (allocation.restoredQty !== undefined &&
           (!Number.isSafeInteger(allocation.restoredQty) || allocation.restoredQty < 0 || allocation.restoredQty > allocation.quantity)) ||
         !Number.isSafeInteger(allocation.unitCostMmk) || allocation.unitCostMmk < 0 ||
+        allocation.unitCostMmk !== batch.unitCostMmk ||
         typeof allocation.referenceId !== 'string' || !allocation.referenceId ||
         typeof allocation.orderLineId !== 'string' || !allocation.orderLineId ||
         typeof allocation.createdAt !== 'string' || Number.isNaN(Date.parse(allocation.createdAt));
