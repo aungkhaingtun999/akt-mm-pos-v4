@@ -13,7 +13,8 @@ import { resolveCheckoutReplay } from './server/checkout-idempotency.ts';
 import { resolveRefundUnitCostMmk } from './server/refund-cost.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import { validateVariantIdentityUniqueness } from './server/inventory-identity-guard.ts';
-import { parsePositiveWholeRestockQuantity, resolveExistingCsvVariant } from './server/csv-import-identity.ts';
+import { parsePositiveWholeRestockQuantity, resolveExistingCsvVariant, resolveExistingInventoryTarget } from './server/csv-import-identity.ts';
+import { consumeFifoBatches, getUnexpiredBatchQuantity, receiveInventoryBatch, restoreBatchAllocations } from './server/inventory-batches.ts';
 import {
   checkLoginLockout,
   clearFailedLogins,
@@ -42,9 +43,12 @@ import type {
   ItemLedgerEntry,
   ItemLedgerEntryType,
   InventoryApprovalRequest,
+  InventoryBatch,
+  InventoryBatchAllocation,
   KitchenStatus,
   OperatorRole,
   Order,
+  OrderLineItem,
   OrderStatus,
   PaymentMethod,
   PlanTier,
@@ -347,6 +351,8 @@ function ensureDb(): PosDatabase {
       customers: parsed.customers || seed.customers,
       creditTransactions,
       itemLedger,
+      inventoryBatches: Array.isArray(parsed.inventoryBatches) ? parsed.inventoryBatches : [],
+      inventoryBatchAllocations: Array.isArray(parsed.inventoryBatchAllocations) ? parsed.inventoryBatchAllocations : [],
       inventoryApprovalRequests: Array.isArray(parsed.inventoryApprovalRequests) ? parsed.inventoryApprovalRequests : [],
       pricingRules: Array.isArray(parsed.pricingRules) ? parsed.pricingRules : [],
       refundIdempotencyRecords: Array.isArray(parsed.refundIdempotencyRecords) ? parsed.refundIdempotencyRecords : [],
@@ -358,6 +364,24 @@ function ensureDb(): PosDatabase {
       platformConfig,
     };
 
+    if (!Array.isArray(parsed.inventoryBatches)) {
+      // One-time legacy opening layer: preserve aggregate quantity without inventing historic lot details.
+      db.inventoryBatches = products.flatMap((product) => product.variants
+        .filter((variant) => Number.isSafeInteger(variant.inventoryQty) && variant.inventoryQty > 0)
+        .map((variant) => ({
+          id: `legacy_${product.tenantId}_${variant.id}`,
+          tenantId: product.tenantId, productId: product.id, variantId: variant.id,
+          receivedAt: product.createdAt || new Date(0).toISOString(),
+          receivedQty: variant.inventoryQty, remainingQty: variant.inventoryQty,
+          unitCostMmk: variant.costMmk, referenceId: 'LEGACY-OPENING',
+          source: 'legacy_opening' as const,
+        })));
+      dirty = true;
+    }
+    if (!Array.isArray(parsed.inventoryBatchAllocations)) {
+      db.inventoryBatchAllocations = [];
+      dirty = true;
+    }
     if (dirty) {
       fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
     }
@@ -457,7 +481,8 @@ function buildBackupPayload(db: PosDatabase, backupType: 'manual' | 'automatic')
 
 const TENANT_BACKUP_COLLECTIONS = [
   'products', 'orders', 'tables', 'shifts', 'staff', 'customers',
-  'creditTransactions', 'itemLedger', 'inventoryApprovalRequests', 'expenses', 'heldTickets',
+  'creditTransactions', 'itemLedger', 'inventoryBatches', 'inventoryBatchAllocations',
+  'inventoryApprovalRequests', 'expenses', 'heldTickets',
 ] as const;
 
 function buildTenantBackupPayload(db: PosDatabase, tenantId: string) {
@@ -658,6 +683,41 @@ function recordAudit(
   }
 }
 
+function recordInventoryBatchReceipt(
+  db: PosDatabase,
+  product: Product,
+  variant: ProductVariant,
+  quantity: number,
+  referenceId: string,
+  source: 'legacy_opening' | 'purchase_in' | 'return_restock' | 'adjustment',
+  metadata: { supplier?: string; batchNo?: string; expiryDate?: string } = {},
+): void {
+  if (!Number.isSafeInteger(quantity) || quantity <= 0) return;
+  if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+  db.inventoryBatches.push(receiveInventoryBatch({
+    tenantId: product.tenantId, productId: product.id, variantId: variant.id,
+    receivedAt: new Date().toISOString(), receivedQty: quantity, unitCostMmk: variant.costMmk,
+    referenceId, source, ...metadata,
+  }));
+}
+
+function consumeInventoryBatchQuantity(
+  db: PosDatabase,
+  tenantId: string,
+  productId: string,
+  variantId: string,
+  quantity: number,
+  referenceId: string,
+  includeExpired = true,
+): void {
+  if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Batch depletion quantity must be a positive whole number.');
+  const result = consumeFifoBatches(db.inventoryBatches || [], {
+    tenantId, productId, variantId, quantity, referenceId,
+    orderLineId: `adjustment_${crypto.randomUUID()}`, includeExpired,
+  });
+  db.inventoryBatches = result.batches;
+}
+
 function appendItemLedger(
   db: PosDatabase,
   entry: Omit<ItemLedgerEntry, 'id' | 'createdAt'> & { createdAt?: string }
@@ -745,7 +805,10 @@ function applyInventoryApproval(
         taxExempt: Boolean(body.taxExempt), expiryDate: body.expiryDate || undefined, modifiers: body.modifiers?.length ? body.modifiers : undefined,
         variants, createdAt: new Date().toISOString() };
       db.products.push(product);
-      for (const variant of variants) ledger(product, variant, 'opening_stock', variant.inventoryQty, 'MC-APPROVED-CREATE', 'Initial stock via approved product creation');
+      for (const variant of variants) {
+        recordInventoryBatchReceipt(db, product, variant, variant.inventoryQty, 'MC-APPROVED-CREATE', 'legacy_opening');
+        ledger(product, variant, 'opening_stock', variant.inventoryQty, 'MC-APPROVED-CREATE', 'Initial stock via approved product creation');
+      }
       break;
     }
     case 'product_update': {
@@ -763,19 +826,60 @@ function applyInventoryApproval(
       if (typeof changes.taxExempt === 'boolean') product.taxExempt = changes.taxExempt;
       if (changes.expiryDate !== undefined) product.expiryDate = changes.expiryDate?.trim() || undefined;
       if (Array.isArray(changes.variants) && changes.variants.length) {
-        const oldQty = new Map(product.variants.map((v) => [v.id, v.inventoryQty]));
-        const updatedVariants = changes.variants.map((v: ProductVariant, idx: number) => ({
+        const oldVariants = product.variants;
+        const oldQty = new Map(oldVariants.map((v) => [v.id, v.inventoryQty]));
+        const updatedVariants: ProductVariant[] = changes.variants.map((v: ProductVariant, idx: number) => ({
           id: v.id || `var_${Date.now()}_${idx}`, title: v.title?.trim() || 'Standard', sku: v.sku?.trim() || `SKU-${Date.now()}-${idx}`,
           barcode: v.barcode?.trim() || `${Math.floor(8850000 + Math.random() * 999999)}`, priceMmk: Math.max(100, Math.round(Number(v.priceMmk) || 1000)),
           costMmk: Math.max(0, Math.round(Number(v.costMmk) || 0)), inventoryQty: Math.max(0, Math.round(Number(v.inventoryQty) || 0)),
           lowStockThreshold: Math.max(1, Math.round(Number(v.lowStockThreshold) || 5)), options: v.options || { Variant: v.title || 'Standard' },
         }));
+        const updatedIds = new Set(updatedVariants.map((variant) => variant.id));
+        if (updatedIds.size !== updatedVariants.length) throw new Error('Variant IDs must be unique within a product.');
+        for (const removed of oldVariants.filter((variant) => !updatedIds.has(variant.id))) {
+          const variantBatches = (db.inventoryBatches || []).filter((batch) =>
+            batch.tenantId === tenant.id && batch.productId === product.id && batch.variantId === removed.id
+          );
+          const batchBalance = variantBatches.reduce((total, batch) => total + batch.remainingQty, 0);
+          const hasAllocationHistory = (db.inventoryBatchAllocations || []).some((allocation) =>
+            allocation.tenantId === tenant.id && allocation.productId === product.id && allocation.variantId === removed.id
+          );
+          if (removed.inventoryQty > 0 || variantBatches.length > 0 || hasAllocationHistory) {
+            throw new Error(`Cannot remove variant "${removed.title}" while inventory batch or sale allocation history exists. Keep the variant to preserve audit and restore integrity.`);
+          }
+        }
         const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, updatedVariants, product.id);
         if (identityError) throw new Error(identityError);
         product.variants = updatedVariants;
         for (const variant of product.variants) {
           const previous = oldQty.get(variant.id);
-          if (previous !== undefined && previous !== variant.inventoryQty) ledger(product, variant, 'adjustment', variant.inventoryQty - previous, 'MC-APPROVED-EDIT', `Approved product edit stock update (${previous} -> ${variant.inventoryQty})`);
+          if (previous === undefined) {
+            if (variant.inventoryQty > 0) {
+              recordInventoryBatchReceipt(db, product, variant, variant.inventoryQty, 'MC-APPROVED-EDIT', 'adjustment');
+              ledger(product, variant, 'adjustment', variant.inventoryQty, 'MC-APPROVED-EDIT', 'Approved product edit added a new variant with opening stock');
+            }
+            continue;
+          }
+          const delta = variant.inventoryQty - previous;
+          if (delta !== 0) {
+            const batchBalance = (db.inventoryBatches || []).filter((batch) =>
+              batch.tenantId === tenant.id && batch.productId === product.id && batch.variantId === variant.id
+            ).reduce((total, batch) => total + batch.remainingQty, 0);
+            if (batchBalance !== previous) {
+              throw new Error(`Cannot change stock for "${variant.title}" because its FIFO batch balance (${batchBalance}) does not match the catalog balance (${previous}). Reconcile inventory first.`);
+            }
+            if (delta > 0) {
+              recordInventoryBatchReceipt(db, product, variant, delta, 'MC-APPROVED-EDIT', 'adjustment');
+            } else {
+              const consumed = consumeFifoBatches(db.inventoryBatches || [], {
+                tenantId: tenant.id, productId: product.id, variantId: variant.id,
+                quantity: Math.abs(delta), referenceId: 'MC-APPROVED-EDIT',
+                orderLineId: approval.id, includeExpired: true,
+              });
+              db.inventoryBatches = consumed.batches;
+            }
+            ledger(product, variant, 'adjustment', delta, 'MC-APPROVED-EDIT', `Approved product edit stock update (${previous} -> ${variant.inventoryQty})`);
+          }
         }
       }
       if (changes.modifiers !== undefined) product.modifiers = changes.modifiers.length ? changes.modifiers : undefined;
@@ -786,6 +890,16 @@ function applyInventoryApproval(
       if (!approval.beforeSnapshot || hasApprovalSnapshotConflict(product, approval.beforeSnapshot)) {
         throw new Error('Product changed after the request was submitted. Refresh and submit a new request.');
       }
+      // Retain catalog identity while any FIFO lot or sale allocation references it.
+      // Deleting these rows would orphan batch provenance and make a valid tenant backup unrestorable.
+      const hasInventoryHistory = (db.inventoryBatches || []).some((batch) =>
+        batch.tenantId === tenant.id && batch.productId === product.id
+      ) || (db.inventoryBatchAllocations || []).some((allocation) =>
+        allocation.tenantId === tenant.id && allocation.productId === product.id
+      );
+      if (hasInventoryHistory) {
+        throw new Error('Cannot delete this product because inventory batch or sale allocation history exists. Keep the product record to preserve audit and restore integrity.');
+      }
       db.products = db.products.filter((item) => item.id !== product.id);
       break;
     }
@@ -794,6 +908,20 @@ function applyInventoryApproval(
       const variant = product.variants.find((item) => item.id === payload.variantId) || product.variants[0];
       const delta = Number(payload.delta);
       if (!variant || !Number.isSafeInteger(delta) || delta === 0) throw new Error('A valid non-zero stock delta is required.');
+      if (delta > 0) {
+        if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+        db.inventoryBatches.push(receiveInventoryBatch({
+          tenantId: tenant.id, productId: product.id, variantId: variant.id,
+          receivedAt: new Date().toISOString(), receivedQty: delta, unitCostMmk: variant.costMmk,
+          referenceId: 'MC-APPROVED-STOCK', source: 'adjustment',
+        }));
+      } else {
+        const consumed = consumeFifoBatches(db.inventoryBatches || [], {
+          tenantId: tenant.id, productId: product.id, variantId: variant.id, quantity: Math.abs(delta),
+          referenceId: 'MC-APPROVED-STOCK', orderLineId: approval.id, includeExpired: true,
+        });
+        db.inventoryBatches = consumed.batches;
+      }
       variant.inventoryQty = applyApprovedStockDelta(variant.inventoryQty, delta);
       ledger(product, variant, delta > 0 ? 'purchase_in' : 'adjustment', delta, 'MC-APPROVED-STOCK', String(payload.note || 'Approved stock adjustment'));
       break;
@@ -807,6 +935,22 @@ function applyInventoryApproval(
       if (payload.type === 'purchase_in' || payload.type === 'opening_stock') delta = Math.abs(delta);
       if (payload.type === 'damage_out') delta = -Math.abs(delta);
       if (!delta) throw new Error('Invalid quantity change or insufficient stock.');
+      const ledgerUnitCost = Number.isSafeInteger(Number(payload.unitCostMmk)) && Number(payload.unitCostMmk) >= 0 ? Number(payload.unitCostMmk) : variant.costMmk;
+      if (delta > 0) {
+        if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+        db.inventoryBatches.push(receiveInventoryBatch({
+          tenantId: tenant.id, productId: product.id, variantId: variant.id,
+          receivedAt: new Date().toISOString(), receivedQty: delta, unitCostMmk: ledgerUnitCost,
+          referenceId: String(payload.referenceId || 'MC-APPROVED-LEDGER'),
+          source: payload.type === 'opening_stock' ? 'legacy_opening' : 'adjustment',
+        }));
+      } else {
+        const consumed = consumeFifoBatches(db.inventoryBatches || [], {
+          tenantId: tenant.id, productId: product.id, variantId: variant.id, quantity: Math.abs(delta),
+          referenceId: String(payload.referenceId || 'MC-APPROVED-LEDGER'), orderLineId: approval.id, includeExpired: true,
+        });
+        db.inventoryBatches = consumed.batches;
+      }
       variant.inventoryQty = applyApprovedStockDelta(variant.inventoryQty, delta);
       if (payload.type === 'purchase_in' && Number.isFinite(Number(payload.unitCostMmk)) && Number(payload.unitCostMmk) >= 0) variant.costMmk = Math.round(Number(payload.unitCostMmk));
       ledger(product, variant, payload.type, delta, String(payload.referenceId || 'MC-APPROVED-LEDGER'), String(payload.note || `Approved ${payload.type}`), Number.isFinite(Number(payload.unitCostMmk)) ? Math.max(0, Math.round(Number(payload.unitCostMmk))) : variant.costMmk);
@@ -916,7 +1060,10 @@ function applyInventoryApproval(
         const incomingBarcode = String(row.barcode || '').trim();
         const importMode = String(payload.importMode || 'create_new');
         if (importMode === 'restock_existing' || importMode === 'restock_or_create') {
-          const resolved = resolveExistingCsvVariant(db.products, tenant.id, row);
+          const hasSelectedCatalogIds = Boolean(row.productId || row.variantId);
+          const resolved = hasSelectedCatalogIds
+            ? resolveExistingInventoryTarget(db.products, tenant.id, row)
+            : resolveExistingCsvVariant(db.products, tenant.id, row);
           if (resolved.error) throw new Error(`CSV row ${index + 1}: ${resolved.error}`);
           if (resolved.match) {
             const qtyToAdd = parsePositiveWholeRestockQuantity(row.inventoryQty);
@@ -931,10 +1078,17 @@ function applyInventoryApproval(
             const expiryDate = String(row.expiryDate || '').trim();
             if (supplier.length > 120) throw new Error(`CSV row ${index + 1}: Supplier must be 120 characters or fewer.`);
             if (batchNo.length > 100) throw new Error(`CSV row ${index + 1}: Batch / lot number must be 100 characters or fewer.`);
-            if (expiryDate && (!/^\\d{4}-\\d{2}-\\d{2}$/.test(expiryDate) || Number.isNaN(Date.parse(`${expiryDate}T00:00:00Z`)) || new Date(`${expiryDate}T00:00:00Z`).toISOString().slice(0, 10) !== expiryDate)) {
+            if (expiryDate && (!/^\d{4}-\d{2}-\d{2}$/.test(expiryDate) || Number.isNaN(Date.parse(`${expiryDate}T00:00:00Z`)) || new Date(`${expiryDate}T00:00:00Z`).toISOString().slice(0, 10) !== expiryDate)) {
               throw new Error(`CSV row ${index + 1}: Expiry date must be a valid YYYY-MM-DD date.`);
             }
             resolved.match.variant.inventoryQty = applyApprovedStockDelta(currentQty, qtyToAdd);
+            if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+            db.inventoryBatches.push(receiveInventoryBatch({
+              tenantId: tenant.id, productId: resolved.match.product.id, variantId: resolved.match.variant.id,
+              batchNo: batchNo || undefined, supplier: supplier || undefined, expiryDate: expiryDate || undefined,
+              receivedAt: new Date().toISOString(), receivedQty: qtyToAdd, unitCostMmk,
+              referenceId: String(payload.importReference || approval.id), source: 'purchase_in',
+            }));
             ledger(
               resolved.match.product, resolved.match.variant, 'purchase_in', qtyToAdd,
               String(payload.importReference || approval.id), `Approved CSV restock (+${qtyToAdd})`,
@@ -947,35 +1101,88 @@ function applyInventoryApproval(
             throw new Error(`CSV row ${index + 1}: No existing product matched by SKU or barcode. Choose "Restock or create new" or correct the identifiers.`);
           }
         }
-        const identityCandidates = importMode === 'create_new'
-          ? [
-              ...rows.slice(0, index).map((prior: Record<string, any>, priorIndex: number) => ({
-                id: `csv-pending-${priorIndex}`,
-                sku: String(prior.sku || '').trim() || `CSV-${now}-${priorIndex}`,
-                barcode: String(prior.barcode || '').trim() || '',
-              })),
-              { id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode },
-            ]
-          : [{ id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode }];
-        const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, identityCandidates);
-        if (identityError) throw new Error(`CSV row ${index + 1}: ${identityError}`);
-        const title = String(row.title || '').trim(); const price = Math.round(Number(row.priceMmk) || 0);
+        const title = String(row.title || '').trim();
+        const price = Math.round(Number(row.priceMmk) || 0);
         if (!title || price <= 0) throw new Error(`CSV row ${index + 1} has invalid title or price.`);
-        const sku = String(row.sku || '').trim(); const qty = Math.max(0, Math.round(Number(row.inventoryQty) || 0));
+        const sku = String(row.sku || '').trim();
+        const qty = Math.max(0, Math.round(Number(row.inventoryQty) || 0));
         const cost = Math.max(0, Math.round(Number(row.costMmk) || price * 0.6));
         const existing = sku ? db.products.flatMap((p) => p.variants.map((v) => ({ p, v }))).find(({ p, v }) => p.tenantId === tenant.id && v.sku.toLowerCase() === sku.toLowerCase()) : undefined;
+        const isExistingSkuUpsert = Boolean(existing && payload.upsertBySku !== false);
+        if (!isExistingSkuUpsert) {
+          const identityCandidates = importMode === 'create_new'
+            ? [
+                ...rows.slice(0, index).map((prior: Record<string, any>, priorIndex: number) => ({
+                  id: `csv-pending-${priorIndex}`,
+                  sku: String(prior.sku || '').trim() || `CSV-${now}-${priorIndex}`,
+                  barcode: String(prior.barcode || '').trim() || '',
+                })),
+                { id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode },
+              ]
+            : [{ id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode }];
+          const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, identityCandidates);
+          if (identityError) throw new Error(`CSV row ${index + 1}: ${identityError}`);
+        }
         if (existing && payload.upsertBySku !== false) {
-          const oldQty = existing.v.inventoryQty; existing.v.title = String(row.variantTitle || 'Standard'); existing.v.priceMmk = Math.max(100, price); existing.v.costMmk = cost; existing.v.inventoryQty = qty;
-          if (oldQty !== qty) ledger(existing.p, existing.v, 'csv_import', qty - oldQty, 'MC-APPROVED-CSV', `Approved CSV stock update (${oldQty} -> ${qty})`);
+          const oldQty = existing.v.inventoryQty;
+          const stockDelta = qty - oldQty;
+          const supplier = String(row.supplier || '').trim();
+          const batchNo = String(row.batchNo || '').trim();
+          const expiryDate = String(row.expiryDate || '').trim();
+          if (supplier.length > 120) throw new Error(`CSV row ${index + 1}: Supplier must be 120 characters or fewer.`);
+          if (batchNo.length > 100) throw new Error(`CSV row ${index + 1}: Batch / lot number must be 100 characters or fewer.`);
+
+          // Keep the explicit lot balances aligned with the approved absolute
+          // stock quantity when a CSV row upserts an existing SKU.
+          if (stockDelta > 0) {
+            if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+            db.inventoryBatches.push(receiveInventoryBatch({
+              tenantId: tenant.id, productId: existing.p.id, variantId: existing.v.id,
+              supplier: supplier || undefined, batchNo: batchNo || undefined,
+              expiryDate: expiryDate || undefined, receivedAt: new Date().toISOString(),
+              receivedQty: stockDelta, unitCostMmk: cost,
+              referenceId: 'MC-APPROVED-CSV', source: 'purchase_in',
+            }));
+          } else if (stockDelta < 0) {
+            const depleted = consumeFifoBatches(db.inventoryBatches || [], {
+              tenantId: tenant.id, productId: existing.p.id, variantId: existing.v.id,
+              quantity: Math.abs(stockDelta), referenceId: 'MC-APPROVED-CSV',
+              orderLineId: approval.id, includeExpired: true,
+            });
+            db.inventoryBatches = depleted.batches;
+          }
+
+          existing.v.title = String(row.variantTitle || 'Standard');
+          existing.v.priceMmk = Math.max(100, price);
+          existing.v.costMmk = cost;
+          existing.v.inventoryQty = qty;
+          if (stockDelta !== 0) {
+            ledger(existing.p, existing.v, 'csv_import', stockDelta, 'MC-APPROVED-CSV',
+              `Approved CSV stock update (${oldQty} -> ${qty})`, cost,
+              { ...(supplier ? { supplier } : {}), ...(batchNo ? { batchNo } : {}), ...(expiryDate ? { expiryDate } : {}) });
+          }
           continue;
         }
         const product = db.products.find((p) => p.tenantId === tenant.id && p.title.toLowerCase() === title.toLowerCase() && p.category.toLowerCase() === String(row.category || 'General').toLowerCase());
         const variant: ProductVariant = { id: `var_${now}_${index}`, title: String(row.variantTitle || 'Standard'), sku: sku || `CSV-${now}-${index}`, barcode: String(row.barcode || `${Math.floor(8850000 + Math.random() * 999999)}`), priceMmk: Math.max(100, price), costMmk: cost, inventoryQty: qty, lowStockThreshold: Math.max(1, Math.round(Number(row.lowStockThreshold) || 5)), options: { Variant: String(row.variantTitle || 'Standard') } };
-        if (product) { product.variants.push(variant); ledger(product, variant, 'csv_import', qty, 'MC-APPROVED-CSV', 'Approved CSV variant import'); }
-        else {
+        if (product) {
+          product.variants.push(variant);
+          recordInventoryBatchReceipt(db, product, variant, qty, 'MC-APPROVED-CSV', 'purchase_in', {
+            supplier: String(row.supplier || '').trim() || undefined,
+            batchNo: String(row.batchNo || '').trim() || undefined,
+            expiryDate: String(row.expiryDate || '').trim() || undefined,
+          });
+          ledger(product, variant, 'csv_import', qty, 'MC-APPROVED-CSV', 'Approved CSV variant import');
+        } else {
           if (db.platformConfig?.enforcePlanLimits !== false && productCount >= maxProducts) throw new Error(`CSV import exceeds plan quota (${maxProducts}).`);
           const created: Product = { id: `prod_${now}_${index}`, tenantId: tenant.id, title, handle: title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), category: String(row.category || 'General'), unit: String(row.unit || 'pcs'), supplier: row.supplier || undefined, batchNo: row.batchNo || undefined, description: row.description || undefined, taxExempt: Boolean(row.taxExempt), expiryDate: row.expiryDate || undefined, variants: [variant], createdAt: new Date().toISOString() };
-          db.products.push(created); productCount += 1; ledger(created, variant, 'csv_import', qty, 'MC-APPROVED-CSV', 'Approved CSV product import');
+          db.products.push(created); productCount += 1;
+          recordInventoryBatchReceipt(db, created, variant, qty, 'MC-APPROVED-CSV', 'purchase_in', {
+            supplier: String(row.supplier || '').trim() || undefined,
+            batchNo: String(row.batchNo || '').trim() || undefined,
+            expiryDate: String(row.expiryDate || '').trim() || undefined,
+          });
+          ledger(created, variant, 'csv_import', qty, 'MC-APPROVED-CSV', 'Approved CSV product import');
         }
       }
       break;
@@ -1751,20 +1958,188 @@ export async function startServer() {
       res.status(400).json({ error: 'Invalid tenant backup or tenant identity mismatch. This backup belongs to a different shop or format.' });
       return;
     }
-    const tenantData = backup.tenantData;
-    const incomingTenant = tenantData.tenant as Record<string, unknown> | undefined;
+    const rawTenantData = backup.tenantData;
+    const incomingTenant = rawTenantData.tenant as Record<string, unknown> | undefined;
     if (!incomingTenant || incomingTenant.id !== auth.tenantId) {
       res.status(400).json({ error: 'Backup tenant identity validation failed.' });
       return;
     }
+    const hasInventoryBatches = rawTenantData.inventoryBatches !== undefined;
+    const hasInventoryBatchAllocations = rawTenantData.inventoryBatchAllocations !== undefined;
+    // Legacy version-1 backups omit both FIFO collections. A partial FIFO snapshot
+    // is unsafe because it could silently discard batch-level sale/refund provenance.
+    if (hasInventoryBatches !== hasInventoryBatchAllocations) {
+      res.status(400).json({ error: 'Backup validation failed: inventory batches and FIFO allocations must both be present, or both be omitted for a legacy backup.' });
+      return;
+    }
     for (const key of TENANT_BACKUP_COLLECTIONS) {
-      const rows = tenantData[key];
+      const rows = rawTenantData[key];
+      // Older version-1 tenant backups omit both FIFO collections; reconstruct them safely below.
+      if (rows === undefined && !hasInventoryBatches && !hasInventoryBatchAllocations &&
+          (key === 'inventoryBatches' || key === 'inventoryBatchAllocations')) continue;
       if (!Array.isArray(rows) || rows.some((row: any) => !row || row.tenantId !== auth.tenantId)) {
         res.status(400).json({ error: `Backup validation failed: ${key} is missing or contains records outside this tenant.` });
         return;
       }
     }
-    const restoredStaff = tenantData.staff as any[];
+    const backupProducts = rawTenantData.products as Product[];
+    const invalidProductStock = backupProducts.some((product) =>
+      !product || typeof product.id !== 'string' || !product.id ||
+      !Array.isArray(product.variants) || product.variants.some((variant) =>
+        !variant || typeof variant.id !== 'string' || !variant.id ||
+        !Number.isSafeInteger(variant.inventoryQty) || variant.inventoryQty < 0
+      )
+    );
+    if (invalidProductStock) {
+      res.status(400).json({ error: 'Backup validation failed: products must contain valid variants with non-negative whole-number stock quantities.' });
+      return;
+    }
+    const backupProductById = new Map(backupProducts.map((product) => [product.id, product]));
+    const backupBatches = (rawTenantData.inventoryBatches ?? []) as InventoryBatch[];
+    const backupBatchIds = new Set<string>();
+    const validExpiry = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+      !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) &&
+      new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+    const invalidBatch = backupBatches.some((batch) => {
+      const product = backupProductById.get(batch.productId);
+      const variant = product?.variants.find((item) => item.id === batch.variantId);
+      const invalid = !batch || typeof batch.id !== 'string' || !batch.id ||
+        backupBatchIds.has(batch.id) || !product || product.tenantId !== auth.tenantId || !variant ||
+        !Number.isSafeInteger(batch.receivedQty) || batch.receivedQty <= 0 ||
+        !Number.isSafeInteger(batch.remainingQty) || batch.remainingQty < 0 || batch.remainingQty > batch.receivedQty ||
+        !Number.isSafeInteger(batch.unitCostMmk) || batch.unitCostMmk < 0 ||
+        typeof batch.receivedAt !== 'string' || Number.isNaN(Date.parse(batch.receivedAt)) ||
+        typeof batch.referenceId !== 'string' || !batch.referenceId ||
+        !['legacy_opening', 'purchase_in', 'return_restock', 'adjustment'].includes(batch.source) ||
+        (batch.expiryDate !== undefined && !validExpiry(batch.expiryDate)) ||
+        (batch.batchNo !== undefined && typeof batch.batchNo !== 'string') ||
+        (batch.supplier !== undefined && typeof batch.supplier !== 'string');
+      if (!invalid) backupBatchIds.add(batch.id);
+      return invalid;
+    });
+    if (invalidBatch) {
+      res.status(400).json({ error: 'Backup validation failed: inventory batches contain duplicate IDs, invalid quantities/costs, or mismatched tenant/product/variant references.' });
+      return;
+    }
+    if (rawTenantData.inventoryBatches !== undefined) {
+      const remainingByVariant = new Map<string, number>();
+      for (const batch of backupBatches) {
+        const key = `${batch.productId}::${batch.variantId}`;
+        remainingByVariant.set(key, (remainingByVariant.get(key) || 0) + batch.remainingQty);
+      }
+      const stockMismatch = backupProducts.some((product) => product.variants.some((variant) =>
+        (remainingByVariant.get(`${product.id}::${variant.id}`) || 0) !== variant.inventoryQty
+      ));
+      if (stockMismatch) {
+        res.status(400).json({ error: 'Backup validation failed: FIFO batch balances do not match product stock quantities. Reconcile inventory before restoring.' });
+        return;
+      }
+    }
+    const backupAllocations = (rawTenantData.inventoryBatchAllocations ?? []) as InventoryBatchAllocation[];
+    const allocationIds = new Set<string>();
+    const unreturnedQuantityByBatch = new Map<string, number>();
+    const invalidAllocation = backupAllocations.some((allocation) => {
+      const batch = backupBatches.find((item) => item.id === allocation.batchId);
+      const invalid = !allocation || typeof allocation.id !== 'string' || !allocation.id ||
+        allocationIds.has(allocation.id) || !batch ||
+        allocation.tenantId !== auth.tenantId || allocation.tenantId !== batch.tenantId ||
+        allocation.productId !== batch.productId || allocation.variantId !== batch.variantId ||
+        !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0 ||
+        (allocation.restoredQty !== undefined &&
+          (!Number.isSafeInteger(allocation.restoredQty) || allocation.restoredQty < 0 || allocation.restoredQty > allocation.quantity)) ||
+        !Number.isSafeInteger(allocation.unitCostMmk) || allocation.unitCostMmk < 0 ||
+        allocation.unitCostMmk !== batch.unitCostMmk ||
+        typeof allocation.referenceId !== 'string' || !allocation.referenceId ||
+        typeof allocation.orderLineId !== 'string' || !allocation.orderLineId ||
+        typeof allocation.createdAt !== 'string' || Number.isNaN(Date.parse(allocation.createdAt));
+      if (!invalid) {
+        allocationIds.add(allocation.id);
+        const unreturned = allocation.quantity - (allocation.restoredQty || 0);
+        unreturnedQuantityByBatch.set(allocation.batchId,
+          (unreturnedQuantityByBatch.get(allocation.batchId) || 0) + unreturned);
+      }
+      return invalid;
+    });
+    const allocationExceedsBatchDepletion = backupBatches.some((batch) =>
+      (unreturnedQuantityByBatch.get(batch.id) || 0) > batch.receivedQty - batch.remainingQty
+    );
+
+    // The order-line snapshot and allocation ledger are two copies of the same
+    // sale provenance. Validate both directions so a re-checksummed backup cannot
+    // silently detach a refund from its original FIFO lots.
+    const backupOrders = (rawTenantData.orders ?? []) as Order[];
+    const orderByDisplayId = new Map<string, Order>();
+    let invalidOrderAllocationSnapshot = false;
+    for (const order of backupOrders) {
+      if (!order || order.tenantId !== auth.tenantId || typeof order.displayId !== 'string' ||
+          orderByDisplayId.has(order.displayId) || !Array.isArray(order.items)) {
+        invalidOrderAllocationSnapshot = true;
+        continue;
+      }
+      orderByDisplayId.set(order.displayId, order);
+    }
+    const ledgerByOrderLine = new Map<string, Map<string, { quantity: number; unitCostMmk: number }>>();
+    for (const allocation of backupAllocations) {
+      const order = orderByDisplayId.get(allocation.referenceId);
+      const line = order?.items.find((item) => item.id === allocation.orderLineId);
+      if (!order || !line || line.productId !== allocation.productId ||
+          line.variantId !== allocation.variantId || line.quantity < allocation.quantity) {
+        invalidOrderAllocationSnapshot = true;
+        continue;
+      }
+      const lineKey = `${allocation.referenceId}::${allocation.orderLineId}`;
+      const byBatch = ledgerByOrderLine.get(lineKey) || new Map<string, { quantity: number; unitCostMmk: number }>();
+      const existing = byBatch.get(allocation.batchId);
+      if (existing && existing.unitCostMmk !== allocation.unitCostMmk) {
+        invalidOrderAllocationSnapshot = true;
+      }
+      byBatch.set(allocation.batchId, {
+        quantity: (existing?.quantity || 0) + allocation.quantity,
+        unitCostMmk: allocation.unitCostMmk,
+      });
+      ledgerByOrderLine.set(lineKey, byBatch);
+    }
+    for (const order of backupOrders) {
+      for (const line of order.items) {
+        const lineKey = `${order.displayId}::${line.id}`;
+        const ledgerAllocations = ledgerByOrderLine.get(lineKey) || new Map<string, { quantity: number; unitCostMmk: number }>();
+        const snapshot = Array.isArray(line.batchAllocations) ? line.batchAllocations : [];
+        const snapshotByBatch = new Map<string, { quantity: number; unitCostMmk: number }>();
+        for (const allocation of snapshot) {
+          if (!allocation || typeof allocation.batchId !== 'string' ||
+              !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0 ||
+              !Number.isSafeInteger(allocation.unitCostMmk) || allocation.unitCostMmk < 0) {
+            invalidOrderAllocationSnapshot = true;
+            continue;
+          }
+          const existing = snapshotByBatch.get(allocation.batchId);
+          snapshotByBatch.set(allocation.batchId, {
+            quantity: (existing?.quantity || 0) + allocation.quantity,
+            unitCostMmk: allocation.unitCostMmk,
+          });
+        }
+        if (ledgerAllocations.size !== snapshotByBatch.size) {
+          if (ledgerAllocations.size > 0 || snapshotByBatch.size > 0) invalidOrderAllocationSnapshot = true;
+          continue;
+        }
+        for (const [batchId, ledgerAllocation] of ledgerAllocations) {
+          const orderSnapshot = snapshotByBatch.get(batchId);
+          if (!orderSnapshot || orderSnapshot.quantity !== ledgerAllocation.quantity ||
+              orderSnapshot.unitCostMmk !== ledgerAllocation.unitCostMmk) {
+            invalidOrderAllocationSnapshot = true;
+          }
+        }
+        if (snapshotByBatch.size > 0 &&
+            [...snapshotByBatch.values()].reduce((total, item) => total + item.quantity, 0) !== line.quantity) {
+          invalidOrderAllocationSnapshot = true;
+        }
+      }
+    }
+    if (invalidAllocation || allocationExceedsBatchDepletion || invalidOrderAllocationSnapshot) {
+      res.status(400).json({ error: 'Backup validation failed: FIFO allocations contain duplicate IDs, invalid quantities/costs, or mismatched source-batch references.' });
+      return;
+    }
+    const restoredStaff = rawTenantData.staff as any[];
     const validRoles = new Set(['store_owner', 'manager', 'cashier']);
     const staffInvalid = restoredStaff.some((member: any) =>
       typeof member.id !== 'string' || !member.id ||
@@ -1781,12 +2156,28 @@ export async function startServer() {
       res.status(400).json({ error: 'Staff validation failed. Backup must contain valid non-platform staff roles and the currently signed-in active Store Owner account.' });
       return;
     }
-    const canonical = JSON.stringify(tenantData, null, 2);
+    const canonical = JSON.stringify(rawTenantData, null, 2);
     const digest = crypto.createHash('sha256').update(canonical, 'utf-8').digest('hex');
     if (typeof backup.sha256 !== 'string' || backup.sha256 !== digest) {
       res.status(400).json({ error: 'Tenant backup checksum mismatch. The file may be damaged or modified.' });
       return;
     }
+
+    const tenantData: Record<string, unknown> = { ...rawTenantData };
+    if (tenantData.inventoryBatches === undefined) {
+      const restoredProducts = tenantData.products as Product[];
+      tenantData.inventoryBatches = restoredProducts.flatMap((product) => product.variants
+        .filter((variant) => Number.isSafeInteger(variant.inventoryQty) && variant.inventoryQty > 0)
+        .map((variant) => ({
+          id: `legacy_${product.tenantId}_${variant.id}`,
+          tenantId: product.tenantId, productId: product.id, variantId: variant.id,
+          receivedAt: product.createdAt || new Date(0).toISOString(),
+          receivedQty: variant.inventoryQty, remainingQty: variant.inventoryQty,
+          unitCostMmk: Number.isSafeInteger(variant.costMmk) && variant.costMmk >= 0 ? variant.costMmk : 0,
+          referenceId: 'LEGACY-TENANT-RESTORE', source: 'legacy_opening',
+        })));
+    }
+    if (tenantData.inventoryBatchAllocations === undefined) tenantData.inventoryBatchAllocations = [];
 
     try {
       const existingTenant = db.tenants.find((item) => item.id === auth.tenantId);
@@ -2226,6 +2617,9 @@ export async function startServer() {
     db.locations.push({ id: newTenant.stockLocationId, tenantId: newTenant.id, name: 'Main Branch', code: 'MAIN', isActive: true, createdAt: newTenant.createdAt });
     const starterProducts = createStarterProductsForTenant(newTenant);
     db.products.push(...starterProducts);
+    for (const product of starterProducts) for (const variant of product.variants) {
+      recordInventoryBatchReceipt(db, product, variant, variant.inventoryQty, 'TENANT-STARTER-OPENING', 'legacy_opening');
+    }
 
     db.staff.push({
       id: `stf_${Date.now()}`,
@@ -2558,20 +2952,43 @@ export async function startServer() {
       const matchedVariantIds = new Set<string>();
       for (const [index, row] of payload.rows.entries()) {
         if (importMode === 'create_new') {
-          unmatchedRows.push({ sku: String(row.sku || ''), barcode: String(row.barcode || '') });
+          // SKU upsert is an intentional update to the selected existing variant,
+          // not a new identity claim. Keep duplicate-identity checks for genuinely
+          // new rows and for callers that explicitly disable upsert.
+          const existingSku = payload.upsertBySku !== false && String(row.sku || '').trim()
+            ? db.products.flatMap((item) => item.variants.map((variant) => ({ product: item, variant })))
+                .find(({ product: item, variant }) =>
+                  item.tenantId === tenant.id &&
+                  variant.sku.toLowerCase() === String(row.sku).trim().toLowerCase())
+            : undefined;
+          if (!existingSku) {
+            unmatchedRows.push({ sku: String(row.sku || ''), barcode: String(row.barcode || '') });
+          } else if (row.barcode && existingSku.variant.barcode &&
+            String(row.barcode).trim() !== existingSku.variant.barcode) {
+            res.status(409).json({ error: `CSV row ${index + 1}: Barcode does not match the existing SKU target.` });
+            return;
+          }
           continue;
         }
-        const resolved = resolveExistingCsvVariant(db.products, tenant.id, row);
+        const hasSelectedCatalogIds = Boolean(row.productId || row.variantId);
+        const resolved = hasSelectedCatalogIds
+          ? resolveExistingInventoryTarget(db.products, tenant.id, row)
+          : resolveExistingCsvVariant(db.products, tenant.id, row);
         if (resolved.error) { res.status(409).json({ error: `CSV row ${index + 1}: ${resolved.error}` }); return; }
         if ((importMode === 'restock_existing' || importMode === 'restock_or_create') &&
             parsePositiveWholeRestockQuantity(row.inventoryQty) === null) {
           res.status(400).json({ error: `CSV row ${index + 1}: Restock quantity must be a positive whole number.` }); return;
         }
         if (resolved.match) {
-          if (matchedVariantIds.has(resolved.match.variant.id)) {
-            res.status(409).json({ error: `CSV rows contain more than one restock line for the same existing variant (${resolved.match.variant.sku}). Combine quantities into one row.` }); return;
+          // Explicit Inventory In selections may repeat the same variant for distinct lots.
+          // CSV restock rows remain consolidated to avoid ambiguous duplicate lines.
+          if (!hasSelectedCatalogIds) {
+            const matchedKey = `${resolved.match.product.id}:${resolved.match.variant.id}`;
+            if (matchedVariantIds.has(matchedKey)) {
+              res.status(409).json({ error: `CSV rows contain more than one restock line for the same existing variant (${resolved.match.variant.sku || resolved.match.variant.barcode || resolved.match.variant.title}). Combine quantities into one row.` }); return;
+            }
+            matchedVariantIds.add(matchedKey);
           }
-          matchedVariantIds.add(resolved.match.variant.id);
         } else if (importMode === 'restock_existing') {
           res.status(409).json({ error: `CSV row ${index + 1}: No existing product matched by SKU or barcode.` }); return;
         } else {
@@ -2692,6 +3109,11 @@ export async function startServer() {
       if (!rows.length || rows.length > 2000) { res.status(400).json({ error: 'CSV import must contain 1 to 2,000 rows.' }); return; }
       const beforeBySku: Record<string, ProductVariant> = {};
       for (const row of rows) {
+        // Inventory In rows already carry tenant-scoped product/variant IDs and
+        // are revalidated against their selected catalog snapshot at approval.
+        // Do not apply the legacy SKU-only snapshot guard to these rows: duplicate
+        // SKUs can legitimately belong to a different explicitly selected variant.
+        if (row.productId || row.variantId) continue;
         const sku = String(row.sku || '').trim().toLowerCase();
         if (!sku) continue;
         const match = db.products.flatMap((p) => p.variants.map((v) => ({ p, v }))).find(({ p, v }) => p.tenantId === tenant.id && v.sku.toLowerCase() === sku);
@@ -2982,6 +3404,7 @@ export async function startServer() {
 
     db.products.push(newProduct);
     for (const v of newProduct.variants) {
+      recordInventoryBatchReceipt(db, newProduct, v, v.inventoryQty, 'PRODUCT-CREATE-OPENING', 'legacy_opening');
       appendItemLedger(db, {
         tenantId: tenant.id,
         productId: newProduct.id,
@@ -3298,6 +3721,7 @@ export async function startServer() {
       for (const v of product.variants) {
         const prev = oldVariantQty.get(v.id);
         if (prev === undefined && v.inventoryQty > 0) {
+          recordInventoryBatchReceipt(db, product, v, v.inventoryQty, 'VARIANT-NEW', 'legacy_opening');
           appendItemLedger(db, {
             tenantId: product.tenantId,
             productId: product.id,
@@ -3315,6 +3739,9 @@ export async function startServer() {
             actorName: auth.name,
           });
         } else if (prev !== undefined && v.inventoryQty !== prev) {
+          const delta = v.inventoryQty - prev;
+          if (delta > 0) recordInventoryBatchReceipt(db, product, v, delta, 'EDIT-PROD', 'adjustment');
+          else consumeInventoryBatchQuantity(db, product.tenantId, product.id, v.id, Math.abs(delta), 'EDIT-PROD', true);
           appendItemLedger(db, {
             tenantId: product.tenantId,
             productId: product.id,
@@ -3613,7 +4040,11 @@ export async function startServer() {
       return;
     }
 
-    const lineItems = [];
+    const lineItems: OrderLineItem[] = [];
+    // Aggregate repeated cart rows for the same variant before validating stock.
+    // Otherwise two rows can each pass against the same batch balance and the later
+    // FIFO deduction can fail after checkout has begun mutating its working snapshot.
+    const requestedBatchQtyByVariant = new Map<string, number>();
     let subtotalMmk = 0;
     let exemptSubtotalMmk = 0;
     let maximumDiscountMinorUnits = 0;
@@ -3638,8 +4069,14 @@ export async function startServer() {
         return;
       }
       const qty = reqItem.quantity;
-      if (variant.inventoryQty < qty) {
-        res.status(400).json({ error: `Insufficient stock for ${product.title} (${variant.title}).` });
+      const stockKey = `${product.id}:${variant.id}`;
+      const cumulativeRequestedQty = (requestedBatchQtyByVariant.get(stockKey) || 0) + qty;
+      requestedBatchQtyByVariant.set(stockKey, cumulativeRequestedQty);
+      const batchAvailable = getUnexpiredBatchQuantity(db.inventoryBatches || [], tenant.id, product.id, variant.id);
+      if (batchAvailable < cumulativeRequestedQty) {
+        res.status(400).json({
+          error: `Insufficient unexpired batch stock for ${product.title} (${variant.title}). Available: ${batchAvailable}; requested across cart lines: ${cumulativeRequestedQty}.`,
+        });
         return;
       }
 
@@ -3785,6 +4222,19 @@ export async function startServer() {
       const product = db.products.find((p) => p.id === li.productId && p.tenantId === tenant.id);
       const variant = product?.variants.find((v) => v.id === li.variantId);
       if (product && variant) {
+        const allocationResult = consumeFifoBatches(db.inventoryBatches || [], {
+          tenantId: tenant.id, productId: product.id, variantId: variant.id,
+          quantity: li.quantity, referenceId: displayId, orderLineId: li.id,
+        });
+        db.inventoryBatches = allocationResult.batches;
+        if (!Array.isArray(db.inventoryBatchAllocations)) db.inventoryBatchAllocations = [];
+        db.inventoryBatchAllocations.push(...allocationResult.allocations);
+        li.batchAllocations = allocationResult.allocations.map((allocation) => ({
+          batchId: allocation.batchId, quantity: allocation.quantity, unitCostMmk: allocation.unitCostMmk,
+        }));
+        li.unitCostMmk = Math.round(
+          allocationResult.allocations.reduce((total, allocation) => total + allocation.quantity * allocation.unitCostMmk, 0) / li.quantity,
+        );
         variant.inventoryQty = Math.max(0, variant.inventoryQty - li.quantity);
         appendItemLedger(db, {
           tenantId: tenant.id,
@@ -3796,7 +4246,8 @@ export async function startServer() {
           type: 'sale',
           qtyDelta: -li.quantity,
           balanceAfter: variant.inventoryQty,
-          unitCostMmk: variant.costMmk,
+          // Use the FIFO-derived line cost, not the variant's current master cost.
+          unitCostMmk: li.unitCostMmk,
           unitPriceMmk: li.unitPriceMmk,
           referenceId: displayId,
           note: `POS Sale (${paymentMethod})`,
@@ -4157,6 +4608,26 @@ export async function startServer() {
       const variant = prod?.variants.find((v) => v.id === item.variantId);
       if (prod && variant) {
         if (restockItems) {
+          const originalLine = order.items.find((line) => line.id === item.orderLineId);
+          if (originalLine?.batchAllocations?.length && Array.isArray(db.inventoryBatchAllocations)) {
+            const restored = restoreBatchAllocations(
+              db.inventoryBatches || [], db.inventoryBatchAllocations,
+              { tenantId: order.tenantId, productId: prod.id, variantId: variant.id, orderLineId: item.orderLineId, quantity: item.quantity },
+            );
+            db.inventoryBatches = restored.batches;
+            db.inventoryBatchAllocations = restored.allocations;
+          } else {
+            // Pre-FIFO orders have no source-lot provenance. Record a clearly marked return lot;
+            // never claim it came from the original supplier or expiry batch.
+            if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+            db.inventoryBatches.push(receiveInventoryBatch({
+              tenantId: order.tenantId, productId: prod.id, variantId: variant.id,
+              batchNo: `RETURN-${order.displayId}`, receivedAt: new Date().toISOString(),
+              receivedQty: item.quantity,
+              unitCostMmk: resolveRefundUnitCostMmk(originalLine?.unitCostMmk, variant.costMmk),
+              referenceId: order.displayId, source: 'return_restock',
+            }));
+          }
           variant.inventoryQty += item.quantity;
           appendItemLedger(db, {
             tenantId: order.tenantId,

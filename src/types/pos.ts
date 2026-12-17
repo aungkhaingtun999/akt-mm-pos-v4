@@ -134,6 +134,8 @@ export interface OrderLineItem {
   pricingSource?: 'customer_special' | 'promotion' | 'wholesale' | 'retail';
   /** Sale-time unit cost snapshot; absent on legacy orders. */
   unitCostMmk?: number;
+  /** Exact source-lot provenance for FIFO COGS and returns. */
+  batchAllocations?: Array<{ batchId: string; quantity: number; unitCostMmk: number }>;
   totalMmk: number;
   modifiers: SelectedModifier[];
   note?: string;
@@ -239,6 +241,37 @@ export type ItemLedgerEntryType =
   | 'damage_out'
   | 'adjustment'
   | 'csv_import';
+
+export interface InventoryBatch {
+  id: string;
+  tenantId: string;
+  productId: string;
+  variantId: string;
+  batchNo?: string;
+  supplier?: string;
+  expiryDate?: string;
+  receivedAt: string;
+  receivedQty: number;
+  remainingQty: number;
+  unitCostMmk: number;
+  referenceId: string;
+  source: 'legacy_opening' | 'purchase_in' | 'return_restock' | 'adjustment';
+  locationId?: string;
+}
+
+export interface InventoryBatchAllocation {
+  id: string;
+  batchId: string;
+  tenantId: string;
+  productId: string;
+  variantId: string;
+  referenceId: string;
+  orderLineId: string;
+  quantity: number;
+  restoredQty?: number;
+  unitCostMmk: number;
+  createdAt: string;
+}
 
 export interface ItemLedgerEntry {
   id: string;
@@ -512,6 +545,10 @@ export interface PosDatabase {
   customers: Customer[];
   creditTransactions: CreditTransaction[];
   itemLedger: ItemLedgerEntry[];
+  /** Explicit lot-level balances; legacy balances are migrated as one legacy opening batch. */
+  inventoryBatches?: InventoryBatch[];
+  /** Immutable batch-to-sale allocation records used for COGS and exact return provenance. */
+  inventoryBatchAllocations?: InventoryBatchAllocation[];
   inventoryApprovalRequests: InventoryApprovalRequest[];
   /** Optional for legacy JSON databases; initialized to [] during load. */
   pricingRules?: PricingRule[];
