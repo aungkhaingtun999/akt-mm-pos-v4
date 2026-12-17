@@ -342,7 +342,8 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                     { key: 'barcode', label: 'Barcode' },
                     { key: 'unit', label: 'Unit' },
                     { key: 'supplier', label: 'Supplier' },
-                    { key: 'batchNo', label: 'Batch' },
+                    { key: 'batchNo', label: 'Batch / Lot' },
+                    { key: 'expiryDate', label: 'Expiry Date' },
                     { key: 'description', label: 'Description' },
                     { key: 'priceMmk', label: 'Price (MMK)' },
                     { key: 'costMmk', label: 'Cost (MMK)' },
@@ -356,7 +357,7 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                   return (
                     <div className="mt-4 space-y-3 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-800">CSV Import Review</span>
+                        <span className="text-xs font-semibold text-slate-800">{request.payload.importMode === 'restock_existing' ? 'Inventory In Review' : 'CSV Import Review'}</span>
                         <span className="rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-600">
                           {rows.length} row(s) · {request.payload.upsertBySku === true ? 'Update matching SKU' : 'Create new products'}
                         </span>
