@@ -2130,7 +2130,7 @@ export async function startServer() {
           }
         }
         if (snapshotByBatch.size > 0 &&
-            snapshotByBatch.values().reduce((total, item) => total + item.quantity, 0) !== line.quantity) {
+            [...snapshotByBatch.values()].reduce((total, item) => total + item.quantity, 0) !== line.quantity) {
           invalidOrderAllocationSnapshot = true;
         }
       }
