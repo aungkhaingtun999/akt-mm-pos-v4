@@ -7,6 +7,7 @@ import path from 'node:path';
 import test, { after, before } from 'node:test';
 
 const sessionSecret = 'checkout-stock-aggregate-test-secret-2026-12-17';
+process.env.SESSION_SECRET = sessionSecret;
 const tenantId = 'ten_mingalar_mart';
 const productId = 'prod_ret_1';
 const variantId = 'var_ret_1a';
