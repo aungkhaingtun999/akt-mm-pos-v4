@@ -243,6 +243,8 @@ export function sanitizeDatabaseForUser(
     customers: db.customers.filter((c) => c.tenantId === tid),
     creditTransactions: (db.creditTransactions || []).filter((ct) => ct.tenantId === tid),
     itemLedger: (db.itemLedger || []).filter((le) => le.tenantId === tid),
+    inventoryBatches: (db.inventoryBatches || []).filter((batch) => batch.tenantId === tid),
+    inventoryBatchAllocations: (db.inventoryBatchAllocations || []).filter((allocation) => allocation.tenantId === tid),
     inventoryApprovalRequests: (db.inventoryApprovalRequests || []).filter((r) => r.tenantId === tid),
     pricingRules: (db.pricingRules || []).filter((rule) => rule.tenantId === tid),
     expenses: db.expenses.filter((e) => e.tenantId === tid),
