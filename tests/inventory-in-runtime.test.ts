@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+const sessionSecret = 'inventory-in-runtime-test-secret-2026-12-17';
+process.env.SESSION_SECRET = sessionSecret;
+
+const [{ createInitialDatabase }, { signSessionToken }] = await Promise.all([
+  import('../server/seed.ts'),
+  import('../server/auth.ts'),
+]);
+
+const tenantId = 'ten_mingalar_mart';
+const makerId = 'stf_mm_mgr';
+const checkerId = 'stf_mm_owner';
+
+async function unusedPort(): Promise<number> {
+  const listener = net.createServer();
+  await new Promise<void>((resolve, reject) => listener.listen(0, '127.0.0.1', resolve).once('error', reject));
+  const address = listener.address();
+  if (!address || typeof address === 'string') throw new Error('Could not allocate isolated test port.');
+  const port = address.port;
+  await new Promise<void>((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
+  return port;
+}
+
+test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds stock only after approval', async () => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'akt-mm-inventory-in-runtime-'));
+  const port = await unusedPort();
+  let server: ChildProcess | undefined;
+
+  try {
+    const db = createInitialDatabase() as any;
+    const maker = db.staff.find((member: any) => member.id === makerId);
+    const checker = db.staff.find((member: any) => member.id === checkerId);
+    const product = db.products.find((item: any) => item.tenantId === tenantId && item.variants?.length);
+    assert.ok(maker && checker && product, 'seeded tenant, Maker, Checker and catalog product must exist');
+    const variant = product.variants[0];
+    assert.ok(variant, 'selected catalog product must have a variant');
+
+    // Create a duplicate SKU on another existing catalog variant. The selected
+    // Product ID + Variant ID must still identify the intended receiving target.
+    const otherVariant = db.products
+      .filter((item: any) => item.tenantId === tenantId)
+      .flatMap((item: any) => item.variants)
+      .find((item: any) => item.id !== variant.id);
+    if (otherVariant) {
+      const duplicateSku = variant.sku || 'DUPLICATE-INVENTORY-SKU';
+      variant.sku = duplicateSku;
+      otherVariant.sku = duplicateSku;
+    }
+
+    db.inventoryBatches ??= [];
+    db.inventoryBatchAllocations ??= [];
+    db.platformConfig.superAdminTotpEnabled = true;
+    const originalQty = variant.inventoryQty;
+    const originalBatchCount = db.inventoryBatches.filter((batch: any) =>
+      batch.tenantId === tenantId && batch.productId === product.id && batch.variantId === variant.id
+    ).length;
+    await writeFile(path.join(dataDir, 'kala-pos-db.json'), JSON.stringify(db, null, 2), 'utf8');
+
+    const makerToken = signSessionToken({
+      id: maker.id, role: maker.role, tenantId, name: maker.name, email: maker.email,
+    });
+    const checkerToken = signSessionToken({
+      id: checker.id, role: checker.role, tenantId, name: checker.name, email: checker.email,
+    });
+
+    server = spawn(process.execPath, ['--experimental-strip-types', path.resolve('server.ts')], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        AKT_MM_POS_TEST_MODE: '1',
+        AKT_MM_POS_DATA_DIR: dataDir,
+        AKT_MM_POS_PORT: String(port),
+        SESSION_SECRET: sessionSecret,
+        SUPABASE_URL: '',
+        SUPABASE_SECRET_KEY: '',
+        SUPABASE_SERVICE_ROLE_KEY: '',
+      },
+      stdio: 'ignore',
+    });
+
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const waitUntilReady = async () => {
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline) {
+        if (server?.exitCode !== null && server?.exitCode !== undefined) {
+          throw new Error(`Isolated Inventory In server exited with code ${server.exitCode}.`);
+        }
+        try {
+          const response = await fetch(`${baseUrl}/api/auth/status`);
+          if (response.ok) return;
+        } catch { /* server is still starting */ }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error('Isolated Inventory In server did not become ready.');
+    };
+    await waitUntilReady();
+
+    const dbPath = path.join(dataDir, 'kala-pos-db.json');
+    const readDb = async () => JSON.parse(await readFile(dbPath, 'utf8'));
+    const request = async (route: string, token: string, method: string, body?: unknown) => {
+      const response = await fetch(`${baseUrl}${route}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: response.status, body: await response.json() as any };
+    };
+
+    const makeRow = (batchNo: string, quantity: number, unitCostMmk: number, supplier: string, expiryDate: string) => ({
+      title: product.title,
+      category: product.category,
+      variantTitle: variant.title,
+      productId: product.id,
+      variantId: variant.id,
+      sku: variant.sku || undefined,
+      barcode: variant.barcode || undefined,
+      unit: product.unit,
+      priceMmk: variant.priceMmk,
+      costMmk: unitCostMmk,
+      inventoryQty: quantity,
+      supplier,
+      batchNo,
+      expiryDate,
+      lowStockThreshold: variant.lowStockThreshold || 0,
+    });
+
+    const rows = [
+      makeRow('RUNTIME-LOT-A', 10, 1250, 'Runtime Supplier A', '2027-03-31'),
+      makeRow('RUNTIME-LOT-B', 6, 1400, 'Runtime Supplier B', '2027-06-30'),
+    ];
+    const submitted = await request('/api/inventory-approvals', makerToken, 'POST', {
+      action: 'bulk_import',
+      tenantId,
+      summary: 'Runtime Inventory In: two separate lots for one existing variant',
+      payload: {
+        tenantId,
+        upsertBySku: false,
+        importMode: 'restock_existing',
+        importReference: 'RUNTIME-INVENTORY-IN-LOT-TEST',
+        rows,
+      },
+    });
+    assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
+    assert.equal(submitted.body.request.status, 'pending');
+
+    let currentDb = await readDb();
+    let currentProduct = currentDb.products.find((item: any) => item.id === product.id);
+    let currentVariant = currentProduct.variants.find((item: any) => item.id === variant.id);
+    assert.equal(currentVariant.inventoryQty, originalQty, 'Maker submission must not change stock');
+    assert.equal(currentDb.inventoryBatches.filter((batch: any) =>
+      batch.tenantId === tenantId && batch.productId === product.id && batch.variantId === variant.id
+    ).length, originalBatchCount, 'Maker submission must not create batches');
+
+    const selfApproval = await request(
+      `/api/inventory-approvals/${submitted.body.request.id}/review`,
+      makerToken,
+      'POST',
+      { decision: 'approve', note: 'Self-approval must be blocked.' },
+    );
+    assert.equal(selfApproval.status, 403, 'Maker cannot approve their own Inventory In request');
+
+    const approved = await request(
+      `/api/inventory-approvals/${submitted.body.request.id}/review`,
+      checkerToken,
+      'POST',
+      { decision: 'approve', note: 'Approve the two independent receiving lots.' },
+    );
+    assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    assert.equal(approved.body.request.status, 'approved');
+    assert.equal(approved.body.request.checkerId, checkerId);
+
+    currentDb = await readDb();
+    currentProduct = currentDb.products.find((item: any) => item.id === product.id);
+    currentVariant = currentProduct.variants.find((item: any) => item.id === variant.id);
+    assert.equal(currentVariant.inventoryQty, originalQty + 16, 'approved quantities must add to current stock');
+
+    const createdBatches = currentDb.inventoryBatches.filter((batch: any) =>
+      batch.tenantId === tenantId &&
+      batch.productId === product.id &&
+      batch.variantId === variant.id &&
+      batch.referenceId === 'RUNTIME-INVENTORY-IN-LOT-TEST'
+    );
+    assert.equal(createdBatches.length, 2, 'Checker approval must create one batch per intake row');
+    assert.deepEqual(
+      createdBatches.map((batch: any) => [batch.batchNo, batch.receivedQty, batch.remainingQty, batch.unitCostMmk, batch.supplier, batch.expiryDate]),
+      [
+        ['RUNTIME-LOT-A', 10, 10, 1250, 'Runtime Supplier A', '2027-03-31'],
+        ['RUNTIME-LOT-B', 6, 6, 1400, 'Runtime Supplier B', '2027-06-30'],
+      ],
+    );
+    assert.notEqual(createdBatches[0].id, createdBatches[1].id, 'each lot must have a unique batch ID');
+  } finally {
+    if (server && server.exitCode === null) {
+      server.kill('SIGTERM');
+      await new Promise<void>((resolve) => {
+        const timeout = setTimeout(() => { server?.kill('SIGKILL'); resolve(); }, 3000);
+        server?.once('exit', () => { clearTimeout(timeout); resolve(); });
+      });
+    }
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
