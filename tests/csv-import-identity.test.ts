@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Product } from '../src/types/pos.ts';
-import { resolveExistingCsvVariant } from '../server/csv-import-identity.ts';
+import { parsePositiveWholeRestockQuantity, resolveExistingCsvVariant } from '../server/csv-import-identity.ts';
 
 const products: Product[] = [{
   id: 'p1', tenantId: 't1', title: 'Green Tea', handle: 'green-tea', category: 'Drinks', unit: 'bottle',
@@ -73,4 +73,14 @@ test('does not collapse leading zeroes in barcodes', () => {
   const result = resolveExistingCsvVariant(products, 't1', { ...matchingRow, barcode: '88512345' });
   assert.equal(result.match, null);
   assert.match(result.error || '', /Barcode does not match/u);
+});
+
+test('accepts only positive safe whole-number restock quantities', () => {
+  assert.equal(parsePositiveWholeRestockQuantity('12'), 12);
+  assert.equal(parsePositiveWholeRestockQuantity(1), 1);
+  assert.equal(parsePositiveWholeRestockQuantity('1.5'), null);
+  assert.equal(parsePositiveWholeRestockQuantity('0'), null);
+  assert.equal(parsePositiveWholeRestockQuantity('-2'), null);
+  assert.equal(parsePositiveWholeRestockQuantity('9007199254740992'), null);
+  assert.equal(parsePositiveWholeRestockQuantity('not-a-number'), null);
 });
