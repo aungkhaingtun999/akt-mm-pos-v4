@@ -254,6 +254,10 @@ export interface ItemLedgerEntry {
   unitCostMmk?: number;
   unitPriceMmk?: number;
   referenceId?: string;
+  /** Purchase-specific metadata captured per stock intake, not overwritten onto product master. */
+  supplier?: string;
+  batchNo?: string;
+  expiryDate?: string;
   note: string;
   actorName: string;
   createdAt: string;

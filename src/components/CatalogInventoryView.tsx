@@ -17,6 +17,7 @@ import {
 import type { Customer, ItemLedgerEntry, PricingRule, Product, ProductVariant, Tenant } from '../types/pos';
 import { PricingRulesPanel } from './PricingRulesPanel';
 import { BulkPricingPanel } from './BulkPricingPanel';
+import { InventoryInModal } from './InventoryInModal';
 import { PLAN_CATALOG } from '../types/pos';
 import type { CopyDict } from '../lib/i18n';
 import { daysUntil, formatMmk, formatShortDate, formatTimeShort } from '../lib/format';
@@ -70,6 +71,7 @@ interface CatalogInventoryViewProps {
     tenantId: string;
     upsertBySku: boolean;
     importMode: 'create_new' | 'restock_existing' | 'restock_or_create';
+    importReference?: string;
     rows: Array<{
       title: string;
       category: string;
@@ -185,6 +187,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
 
   // CSV Import Modal
   const [showCsvModal, setShowCsvModal] = useState(false);
+  const [showInventoryInModal, setShowInventoryInModal] = useState(false);
   const [csvRawText, setCsvRawText] = useState('');
   const [csvFileName, setCsvFileName] = useState('');
   const [importMode, setImportMode] = useState<'create_new' | 'restock_existing' | 'restock_or_create'>('create_new');
@@ -674,6 +677,12 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canManageCatalog && (
+            <button type="button" disabled={tenant.status === 'suspended'} onClick={() => setShowInventoryInModal(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap">
+              <Plus className="h-3.5 w-3.5" />
+              <span>Inventory In</span>
+            </button>
+          )}
           {canManageCatalog && (
             <button
               type="button"
@@ -1182,6 +1191,10 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {showInventoryInModal && (
+        <InventoryInModal tenant={tenant} products={products} onClose={() => setShowInventoryInModal(false)} onSubmit={onBulkImportProducts} onSubmitted={setApprovalNotice} />
       )}
 
       {/* Bulk CSV Import Modal */}

@@ -521,6 +521,7 @@ export default function App() {
     tenantId: string;
     upsertBySku: boolean;
     importMode: 'create_new' | 'restock_existing' | 'restock_or_create';
+    importReference?: string;
     rows: Array<{
       title: string;
       category: string;
@@ -539,7 +540,8 @@ export default function App() {
       expiryDate?: string;
     }>;
   }): Promise<BulkImportResult> => {
-    const request = await submitInventoryApproval('bulk_import', payload.tenantId, payload as unknown as Record<string, unknown>, `CSV import request (${payload.rows.length} rows)`);
+    const summary = payload.importMode === 'restock_existing' ? `Inventory In request (${payload.rows.length} existing item(s))` : `CSV import request (${payload.rows.length} rows)`;
+    const request = await submitInventoryApproval('bulk_import', payload.tenantId, payload as unknown as Record<string, unknown>, summary);
     return { createdProducts: 0, createdVariants: 0, updatedVariants: 0, skippedRows: 0, errors: [], approvalRequestId: request.id };
   };
 

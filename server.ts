@@ -696,13 +696,20 @@ function applyInventoryApproval(
     if (!product) throw new Error('Product no longer exists in this tenant.');
     return product;
   };
-  const ledger = (product: Product, variant: ProductVariant, type: ItemLedgerEntryType, delta: number, referenceId: string, note: string, unitCostMmk = variant.costMmk) => {
+  const ledger = (
+    product: Product, variant: ProductVariant, type: ItemLedgerEntryType, delta: number,
+    referenceId: string, note: string, unitCostMmk = variant.costMmk,
+    intakeMetadata?: { supplier?: string; batchNo?: string; expiryDate?: string },
+  ) => {
     const balance = variant.inventoryQty;
     appendItemLedger(db, {
       tenantId: product.tenantId, productId: product.id, productTitle: product.title,
       variantId: variant.id, variantTitle: variant.title, sku: variant.sku, type,
       qtyDelta: delta, balanceAfter: balance, unitCostMmk, unitPriceMmk: variant.priceMmk,
       referenceId, note, actorName: checkerName,
+      ...(intakeMetadata?.supplier ? { supplier: intakeMetadata.supplier } : {}),
+      ...(intakeMetadata?.batchNo ? { batchNo: intakeMetadata.batchNo } : {}),
+      ...(intakeMetadata?.expiryDate ? { expiryDate: intakeMetadata.expiryDate } : {}),
     });
   };
 
@@ -915,8 +922,25 @@ function applyInventoryApproval(
             const qtyToAdd = parsePositiveWholeRestockQuantity(row.inventoryQty);
             if (qtyToAdd === null) throw new Error(`CSV row ${index + 1}: Restock quantity must be a positive whole number.`);
             const currentQty = resolved.match.variant.inventoryQty;
+            const unitCostMmk = Number(row.costMmk);
+            if (!Number.isSafeInteger(unitCostMmk) || unitCostMmk < 0) {
+              throw new Error(`CSV row ${index + 1}: Unit cost must be a non-negative whole number.`);
+            }
+            const supplier = String(row.supplier || '').trim();
+            const batchNo = String(row.batchNo || '').trim();
+            const expiryDate = String(row.expiryDate || '').trim();
+            if (supplier.length > 120) throw new Error(`CSV row ${index + 1}: Supplier must be 120 characters or fewer.`);
+            if (batchNo.length > 100) throw new Error(`CSV row ${index + 1}: Batch / lot number must be 100 characters or fewer.`);
+            if (expiryDate && (!/^\\d{4}-\\d{2}-\\d{2}$/.test(expiryDate) || Number.isNaN(Date.parse(`${expiryDate}T00:00:00Z`)) || new Date(`${expiryDate}T00:00:00Z`).toISOString().slice(0, 10) !== expiryDate)) {
+              throw new Error(`CSV row ${index + 1}: Expiry date must be a valid YYYY-MM-DD date.`);
+            }
             resolved.match.variant.inventoryQty = applyApprovedStockDelta(currentQty, qtyToAdd);
-            ledger(resolved.match.product, resolved.match.variant, 'purchase_in', qtyToAdd, String(payload.importReference || approval.id), `Approved CSV restock (+${qtyToAdd})`, Math.max(0, Math.round(Number(row.costMmk) || resolved.match.variant.costMmk)));
+            ledger(
+              resolved.match.product, resolved.match.variant, 'purchase_in', qtyToAdd,
+              String(payload.importReference || approval.id), `Approved CSV restock (+${qtyToAdd})`,
+              unitCostMmk,
+              { ...(supplier ? { supplier } : {}), ...(batchNo ? { batchNo } : {}), ...(expiryDate ? { expiryDate } : {}) },
+            );
             continue;
           }
           if (importMode === 'restock_existing') {
