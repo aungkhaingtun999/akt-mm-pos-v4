@@ -283,6 +283,58 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
       .filter((batch: any) => batch.tenantId === tenantId && batch.productId === product.id && batch.variantId === variant.id)
       .reduce((sum: number, batch: any) => sum + batch.remainingQty, 0);
     assert.equal(csvBatchBalance, csvTargetQty, 'FIFO batch balance must equal the approved product stock balance');
+
+    // Product Master edits must also keep aggregate stock and FIFO layers aligned.
+    const productBeforeEdit = afterCsvUpsert.products.find((item: any) => item.id === product.id);
+    const editedVariants = productBeforeEdit.variants.map((item: any) => ({
+      ...item,
+      inventoryQty: item.id === variant.id ? csvTargetQty - 2 : item.inventoryQty,
+    }));
+    editedVariants.push({
+      id: 'runtime-product-edit-new-variant',
+      title: 'Runtime Added Variant',
+      sku: 'RUNTIME-PRODUCT-EDIT-NEW-SKU',
+      barcode: 'RUNTIME-PRODUCT-EDIT-NEW-BARCODE',
+      priceMmk: 2500,
+      costMmk: 1700,
+      inventoryQty: 3,
+      lowStockThreshold: 2,
+      options: { Variant: 'Runtime Added Variant' },
+    });
+    const editSubmitted = await request('/api/inventory-approvals', makerToken, 'POST', {
+      action: 'product_update',
+      tenantId,
+      productId: product.id,
+      payload: {
+        productId: product.id,
+        changes: { variants: editedVariants },
+      },
+    });
+    assert.equal(editSubmitted.status, 201, JSON.stringify(editSubmitted.body));
+    const editApproved = await request(
+      `/api/inventory-approvals/${editSubmitted.body.request.id}/review`,
+      checkerToken,
+      'POST',
+      { decision: 'approve', note: 'Verify product edit stock remains represented by FIFO batches.' },
+    );
+    assert.equal(editApproved.status, 200, JSON.stringify(editApproved.body));
+
+    const afterProductEdit = await readDb();
+    const editedProduct = afterProductEdit.products.find((item: any) => item.id === product.id);
+    const editedOriginalVariant = editedProduct.variants.find((item: any) => item.id === variant.id);
+    assert.equal(editedOriginalVariant.inventoryQty, csvTargetQty - 2);
+    const editedOriginalBatchBalance = afterProductEdit.inventoryBatches
+      .filter((batch: any) => batch.tenantId === tenantId && batch.productId === product.id && batch.variantId === variant.id)
+      .reduce((sum: number, batch: any) => sum + batch.remainingQty, 0);
+    assert.equal(editedOriginalBatchBalance, csvTargetQty - 2,
+      'Negative product edit stock delta must consume FIFO layers.');
+    const addedVariant = editedProduct.variants.find((item: any) => item.id === 'runtime-product-edit-new-variant');
+    assert.ok(addedVariant, 'Approved product edit must retain the newly added variant.');
+    const addedVariantBatches = afterProductEdit.inventoryBatches.filter((batch: any) =>
+      batch.tenantId === tenantId && batch.productId === product.id && batch.variantId === addedVariant.id
+    );
+    assert.equal(addedVariantBatches.reduce((sum: number, batch: any) => sum + batch.remainingQty, 0), 3,
+      'New variant opening stock must create a matching FIFO batch.');
   } finally {
     if (server && server.exitCode === null) {
       server.kill('SIGTERM');
