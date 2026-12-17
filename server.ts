@@ -1047,23 +1047,28 @@ function applyInventoryApproval(
             throw new Error(`CSV row ${index + 1}: No existing product matched by SKU or barcode. Choose "Restock or create new" or correct the identifiers.`);
           }
         }
-        const identityCandidates = importMode === 'create_new'
-          ? [
-              ...rows.slice(0, index).map((prior: Record<string, any>, priorIndex: number) => ({
-                id: `csv-pending-${priorIndex}`,
-                sku: String(prior.sku || '').trim() || `CSV-${now}-${priorIndex}`,
-                barcode: String(prior.barcode || '').trim() || '',
-              })),
-              { id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode },
-            ]
-          : [{ id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode }];
-        const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, identityCandidates);
-        if (identityError) throw new Error(`CSV row ${index + 1}: ${identityError}`);
-        const title = String(row.title || '').trim(); const price = Math.round(Number(row.priceMmk) || 0);
+        const title = String(row.title || '').trim();
+        const price = Math.round(Number(row.priceMmk) || 0);
         if (!title || price <= 0) throw new Error(`CSV row ${index + 1} has invalid title or price.`);
-        const sku = String(row.sku || '').trim(); const qty = Math.max(0, Math.round(Number(row.inventoryQty) || 0));
+        const sku = String(row.sku || '').trim();
+        const qty = Math.max(0, Math.round(Number(row.inventoryQty) || 0));
         const cost = Math.max(0, Math.round(Number(row.costMmk) || price * 0.6));
         const existing = sku ? db.products.flatMap((p) => p.variants.map((v) => ({ p, v }))).find(({ p, v }) => p.tenantId === tenant.id && v.sku.toLowerCase() === sku.toLowerCase()) : undefined;
+        const isExistingSkuUpsert = Boolean(existing && payload.upsertBySku !== false);
+        if (!isExistingSkuUpsert) {
+          const identityCandidates = importMode === 'create_new'
+            ? [
+                ...rows.slice(0, index).map((prior: Record<string, any>, priorIndex: number) => ({
+                  id: `csv-pending-${priorIndex}`,
+                  sku: String(prior.sku || '').trim() || `CSV-${now}-${priorIndex}`,
+                  barcode: String(prior.barcode || '').trim() || '',
+                })),
+                { id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode },
+              ]
+            : [{ id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode }];
+          const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, identityCandidates);
+          if (identityError) throw new Error(`CSV row ${index + 1}: ${identityError}`);
+        }
         if (existing && payload.upsertBySku !== false) {
           const oldQty = existing.v.inventoryQty;
           const stockDelta = qty - oldQty;
