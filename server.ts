@@ -923,14 +923,17 @@ function applyInventoryApproval(
             throw new Error(`CSV row ${index + 1}: No existing product matched by SKU or barcode. Choose "Restock or create new" or correct the identifiers.`);
           }
         }
-        const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, [
-          ...rows.slice(0, index).map((prior: Record<string, any>, priorIndex: number) => ({
-            id: `csv-pending-${priorIndex}`,
-            sku: String(prior.sku || '').trim() || `CSV-${now}-${priorIndex}`,
-            barcode: String(prior.barcode || '').trim() || '',
-          })),
-          { id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode },
-        ]);
+        const identityCandidates = importMode === 'create_new'
+          ? [
+              ...rows.slice(0, index).map((prior: Record<string, any>, priorIndex: number) => ({
+                id: `csv-pending-${priorIndex}`,
+                sku: String(prior.sku || '').trim() || `CSV-${now}-${priorIndex}`,
+                barcode: String(prior.barcode || '').trim() || '',
+              })),
+              { id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode },
+            ]
+          : [{ id: `csv-incoming-${index}`, sku: incomingSku, barcode: incomingBarcode }];
+        const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, identityCandidates);
         if (identityError) throw new Error(`CSV row ${index + 1}: ${identityError}`);
         const title = String(row.title || '').trim(); const price = Math.round(Number(row.priceMmk) || 0);
         if (!title || price <= 0) throw new Error(`CSV row ${index + 1} has invalid title or price.`);
