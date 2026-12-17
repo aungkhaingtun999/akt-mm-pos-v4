@@ -1,4 +1,4 @@
-import type { ItemLedgerEntry, PosDatabase } from '../src/types/pos.ts';
+import type { InventoryBatch, ItemLedgerEntry, PosDatabase } from '../src/types/pos.ts';
 
 function daysFromNow(days: number): string {
   const date = new Date();
@@ -1142,5 +1142,22 @@ export function createInitialDatabase(): PosDatabase {
     }
   }
   baseDb.itemLedger = seededLedger;
+  // Seeded opening quantities must have matching FIFO layers, including fresh installs,
+  // demo resets and explicit Supabase seed bootstraps.
+  baseDb.inventoryBatches = baseDb.products.flatMap((product) => product.variants
+    .filter((variant) => Number.isSafeInteger(variant.inventoryQty) && variant.inventoryQty > 0)
+    .map((variant): InventoryBatch => ({
+      id: `legacy_${product.tenantId}_${variant.id}`,
+      tenantId: product.tenantId,
+      productId: product.id,
+      variantId: variant.id,
+      receivedAt: product.createdAt || new Date(0).toISOString(),
+      receivedQty: variant.inventoryQty,
+      remainingQty: variant.inventoryQty,
+      unitCostMmk: variant.costMmk,
+      referenceId: 'LEGACY-OPENING',
+      source: 'legacy_opening',
+    })));
+  baseDb.inventoryBatchAllocations = [];
   return baseDb;
 }
