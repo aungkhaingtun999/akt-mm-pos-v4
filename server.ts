@@ -837,11 +837,15 @@ function applyInventoryApproval(
         const updatedIds = new Set(updatedVariants.map((variant) => variant.id));
         if (updatedIds.size !== updatedVariants.length) throw new Error('Variant IDs must be unique within a product.');
         for (const removed of oldVariants.filter((variant) => !updatedIds.has(variant.id))) {
-          const batchBalance = (db.inventoryBatches || []).filter((batch) =>
+          const variantBatches = (db.inventoryBatches || []).filter((batch) =>
             batch.tenantId === tenant.id && batch.productId === product.id && batch.variantId === removed.id
-          ).reduce((total, batch) => total + batch.remainingQty, 0);
-          if (removed.inventoryQty > 0 || batchBalance > 0) {
-            throw new Error(`Cannot remove variant "${removed.title}" while it still has stock. Adjust or transfer its stock first.`);
+          );
+          const batchBalance = variantBatches.reduce((total, batch) => total + batch.remainingQty, 0);
+          const hasAllocationHistory = (db.inventoryBatchAllocations || []).some((allocation) =>
+            allocation.tenantId === tenant.id && allocation.productId === product.id && allocation.variantId === removed.id
+          );
+          if (removed.inventoryQty > 0 || variantBatches.length > 0 || hasAllocationHistory) {
+            throw new Error(`Cannot remove variant "${removed.title}" while inventory batch or sale allocation history exists. Keep the variant to preserve audit and restore integrity.`);
           }
         }
         const identityError = validateVariantIdentityUniqueness(db.products, tenant.id, updatedVariants, product.id);
