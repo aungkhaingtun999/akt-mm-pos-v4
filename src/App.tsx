@@ -1424,6 +1424,7 @@ export default function App() {
                 tenant={activeTenant}
                 products={tenantProducts}
                 itemLedger={tenantItemLedger}
+                inventoryBatches={(data.inventoryBatches || []).filter((batch) => batch.tenantId === activeTenant.id)}
                 customers={tenantCustomers}
                 pricingRules={(data.pricingRules || []).filter((rule) => rule.tenantId === activeTenant.id && rule.status === 'approved')}
                 onSubmitPricingRule={handleSubmitPricingRule}
