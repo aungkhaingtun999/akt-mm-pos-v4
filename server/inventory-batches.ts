@@ -81,6 +81,10 @@ export function restoreBatchAllocations(
     item.productId === input.productId && item.variantId === input.variantId &&
     item.orderLineId === input.orderLineId);
   const availableToRestore = matching.reduce((total, item) => total + item.quantity - (item.restoredQty || 0), 0);
+  const batchIds = new Set(batches.map((batch) => batch.id));
+  if (matching.some((item) => !batchIds.has(item.batchId))) {
+    throw new Error('Original source batch is missing; manual inventory reconciliation is required.');
+  }
   if (availableToRestore < input.quantity) throw new Error('Original batch allocation is unavailable or already fully restored; manual review is required.');
   let remaining = input.quantity;
   const nextAllocations = allocations.map((item) => {
