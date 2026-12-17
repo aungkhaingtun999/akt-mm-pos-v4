@@ -7,6 +7,9 @@ type IntakeRow = {
   variantId: string;
   quantity: string;
   unitCostMmk: string;
+  supplier: string;
+  batchNo: string;
+  expiryDate: string;
 };
 
 type BulkImportPayload = {
@@ -24,6 +27,9 @@ type BulkImportPayload = {
     priceMmk: number;
     costMmk: number;
     inventoryQty: number;
+    supplier?: string;
+    batchNo?: string;
+    expiryDate?: string;
     lowStockThreshold: number;
   }>;
 };
@@ -74,6 +80,9 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
       variantId: selected.variant.id,
       quantity: '1',
       unitCostMmk: String(selected.variant.costMmk),
+      supplier: '',
+      batchNo: '',
+      expiryDate: '',
     }]);
     setSelection('');
     setError(null);
@@ -111,6 +120,9 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
           costMmk: unitCost,
           inventoryQty: quantity,
           lowStockThreshold: variant.lowStockThreshold,
+          supplier: row.supplier.trim() || undefined,
+          batchNo: row.batchNo.trim() || undefined,
+          expiryDate: row.expiryDate || undefined,
         };
       });
       await onSubmit({
@@ -166,7 +178,7 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
             const product = tenantProducts.find((item) => item.id === row.productId)!;
             const variant = product.variants.find((item) => item.id === row.variantId)!;
             return (
-              <div key={row.variantId} className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-[minmax(0,1fr)_110px_145px_auto] sm:items-center">
+              <div key={row.variantId} className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_100px_130px_150px_130px_145px_auto] lg:items-end">
                 <div className="min-w-0">
                   <div className="truncate text-xs font-semibold text-slate-900">{product.title} · {variant.title}</div>
                   <div className="truncate text-[11px] text-slate-500">SKU {variant.sku || '—'} · Barcode {variant.barcode || '—'} · Current stock {variant.inventoryQty} {product.unit || 'pcs'}</div>
@@ -178,6 +190,15 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
                 <label className="text-[10px] text-slate-500">Unit cost (MMK)
                   <input type="number" min="0" step="1" inputMode="numeric" value={row.unitCostMmk} onChange={(event) => updateRow(index, { unitCostMmk: event.target.value })} className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-xs text-slate-900" />
                 </label>
+                <label className="text-[10px] text-slate-500">Supplier (optional)
+                  <input value={row.supplier} maxLength={120} onChange={(event) => updateRow(index, { supplier: event.target.value })} className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-xs text-slate-900" />
+                </label>
+                <label className="text-[10px] text-slate-500">Batch / Lot No. (optional)
+                  <input value={row.batchNo} maxLength={100} onChange={(event) => updateRow(index, { batchNo: event.target.value })} className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-xs text-slate-900" />
+                </label>
+                <label className="text-[10px] text-slate-500">Expiry date (optional)
+                  <input type="date" value={row.expiryDate} onChange={(event) => updateRow(index, { expiryDate: event.target.value })} className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-xs text-slate-900" />
+                </label>
                 <button type="button" onClick={() => setRows((current) => current.filter((_, rowIndex) => rowIndex !== index))} className="flex h-8 w-8 items-center justify-center rounded border border-red-200 text-red-600 hover:bg-red-50" aria-label="Remove item"><Trash2 className="h-3.5 w-3.5" /></button>
               </div>
             );
@@ -187,7 +208,7 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
         <label className="mt-4 block text-[11px] font-medium text-slate-600">Purchase reference / invoice number (optional)
           <input value={reference} onChange={(event) => setReference(event.target.value)} maxLength={100} placeholder="e.g. INV-2026-001" className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900" />
         </label>
-        <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800">Stock is not increased immediately. The Checker must approve the request. Existing product name, SKU, barcode, variant, category and selling price will not be overwritten.</p>
+        <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800">Stock is not increased immediately. The Checker must approve the request. Supplier, batch / lot and expiry are stored on each purchase-in ledger entry; product master identity and selling price are not overwritten.</p>
         {error && <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{error}</div>}
         <div className="mt-4 flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-3">
           <button type="button" onClick={onClose} disabled={busy} className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700">Cancel</button>
