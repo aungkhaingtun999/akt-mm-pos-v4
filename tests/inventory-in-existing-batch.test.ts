@@ -11,7 +11,7 @@ const types = readFileSync(new URL('../src/types/pos.ts', import.meta.url), 'utf
 test('Inventory In selects existing tenant variants using stable SKU or barcode identity', () => {
   assert.match(modal, /products\.filter\(\(product\) => product\.tenantId === tenant\.id\)/u);
   assert.match(modal, /variant\.sku\.trim\(\) \|\| variant\.barcode\.trim\(\)/u);
-  assert.match(modal, /resolveExistingCsvVariant/u) === false;
+  assert.doesNotMatch(modal, /resolveExistingCsvVariant/u);
   assert.match(modal, /importMode: 'restock_existing'/u);
 });
 
