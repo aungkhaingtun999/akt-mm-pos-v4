@@ -3,6 +3,7 @@ import { Plus, Search, Trash2, X, PackagePlus } from 'lucide-react';
 import type { InventoryBatch, Product, ProductVariant, Tenant } from '../types/pos';
 
 type IntakeRow = {
+  rowId: string;
   productId: string;
   variantId: string;
   quantity: string;
@@ -21,6 +22,8 @@ type BulkImportPayload = {
     title: string;
     category: string;
     variantTitle: string;
+    productId: string;
+    variantId: string;
     sku?: string;
     barcode?: string;
     unit?: string;
@@ -58,7 +61,7 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
     [products, tenant.id],
   );
   const choices = useMemo(() => tenantProducts.flatMap((product) =>
-    product.variants.filter((variant) => Boolean(variant.sku.trim() || variant.barcode.trim())).map((variant) => ({ product, variant })),
+    product.variants.map((variant) => ({ product, variant })),
   ), [tenantProducts]);
   const filteredChoices = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -72,11 +75,8 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
 
   const addSelected = () => {
     if (!selected) return;
-    if (rows.some((row) => row.productId === selected.product.id && row.variantId === selected.variant.id)) {
-      setError('This variant is already in the intake list. Edit its quantity instead of adding it twice.');
-      return;
-    }
     setRows((current) => [...current, {
+      rowId: crypto.randomUUID(),
       productId: selected.product.id,
       variantId: selected.variant.id,
       quantity: '1',
@@ -111,6 +111,8 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
         if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error(`Enter a positive whole-number quantity for ${product.title}.`);
         if (!Number.isSafeInteger(unitCost) || unitCost < 0) throw new Error(`Enter a valid non-negative whole-number unit cost for ${product.title}.`);
         return {
+          productId: product.id,
+          variantId: variant.id,
           title: product.title,
           category: product.category,
           variantTitle: variant.title,
@@ -148,7 +150,7 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
           <div>
             <h3 id="inventory-in-title" className="flex items-center gap-2 text-sm font-semibold text-slate-900"><PackagePlus className="h-4 w-4 text-emerald-700" />Inventory In · {tenant.name}</h3>
-            <p className="mt-1 text-[11px] text-slate-500">Select existing products only. One item or multiple items can be submitted as a single Maker–Checker request.</p>
+            <p className="mt-1 text-[11px] text-slate-500">Select any existing product, including items with blank or duplicated SKU/barcode. Add the same variant more than once to receive separate lots.</p>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-500 hover:bg-slate-100" aria-label="Close"><X className="h-4 w-4" /></button>
         </div>
@@ -172,14 +174,14 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
         </div>
 
         <div className="mt-4 space-y-2">
-          {choices.length === 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">No existing variants have an SKU or barcode. Add a unique SKU or barcode to the product first; Inventory In will not guess product identity.</div>}
+          {choices.length === 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">No existing product variants are available in this store.</div>}
           {rows.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">No items selected yet. Search and add an existing product above.</div>
           ) : rows.map((row, index) => {
             const product = tenantProducts.find((item) => item.id === row.productId)!;
             const variant = product.variants.find((item) => item.id === row.variantId)!;
             return (
-              <div key={row.variantId} className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_100px_130px_150px_130px_145px_auto] lg:items-end">
+              <div key={row.rowId} className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_100px_130px_150px_130px_145px_auto] lg:items-end">
                 <div className="min-w-0">
                   <div className="truncate text-xs font-semibold text-slate-900">{product.title} · {variant.title}</div>
                   <div className="truncate text-[11px] text-slate-500">SKU {variant.sku || '—'} · Barcode {variant.barcode || '—'} · Current stock {variant.inventoryQty} {product.unit || 'pcs'}</div>
