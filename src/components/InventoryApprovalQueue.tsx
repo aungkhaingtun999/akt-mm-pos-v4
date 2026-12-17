@@ -225,7 +225,7 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                       type="button"
                       role="checkbox"
                       aria-checked={selected}
-                      aria-label={`Select ${request.summary}`}
+                      aria-label={`Select ${request.action === 'ledger_entry' ? `Manual stock entry for ${products.find((item) => item.id === request.payload.productId)?.title || 'product'}` : request.summary}`}
                       onClick={() => toggleSelected(request.id)}
                       disabled={batchBusy || Boolean(busyId)}
                       className={`mt-0.5 flex h-12 w-12 shrink-0 touch-manipulation items-center justify-center rounded-xl border-2 transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -239,7 +239,7 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                   )}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <h4 className="text-sm font-bold leading-5 text-slate-900">{request.summary}</h4>
+                      <h4 className="text-sm font-bold leading-5 text-slate-900">{request.action === 'ledger_entry' ? `Manual stock entry · ${products.find((item) => item.id === request.payload.productId)?.title || 'Unknown product'}` : request.summary}</h4>
                       <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide ${
                         request.status === 'approved' ? 'bg-emerald-50 text-emerald-700' :
                         request.status === 'rejected' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'
@@ -413,6 +413,34 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                       <p className="text-[10px] text-slate-500">Review the imported values above before approving. This preview does not modify product or stock records.</p>
                     </div>
                   );
+                })( ) : request.action === 'ledger_entry' ? (() => {
+                  const payload = request.payload;
+                  const product = products.find((item) => item.id === payload.productId);
+                  const variant = product?.variants.find((item) => item.id === payload.variantId);
+                  const typeLabels: Record<string, string> = {
+                    opening_stock: 'Opening stock', purchase_in: 'Stock received', sale: 'Sale',
+                    return_restock: 'Customer return', damage_out: 'Damaged / expired stock out',
+                    adjustment: 'Stock adjustment', csv_import: 'CSV stock import',
+                  };
+                  const ledgerType = String(payload.type || 'adjustment');
+                  const qtyDelta = Number(payload.qtyDelta || 0);
+                  const quantityLabel = Number.isFinite(qtyDelta)
+                    ? `${qtyDelta > 0 ? '+' : ''}${qtyDelta.toLocaleString('en-US')} ${Math.abs(qtyDelta) === 1 ? 'unit' : 'units'}`
+                    : '—';
+                  return (
+                    <div className="mt-3 space-y-3 rounded-xl border border-amber-100 bg-amber-50/50 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">Manual stock ledger review</span>
+                        <span className="rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-600">{typeLabels[ledgerType] || ledgerType.replaceAll('_', ' ')}</span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="rounded-lg bg-white p-3"><p className="text-[10px] font-semibold uppercase text-slate-500">Product</p><p className="mt-1 break-words text-sm font-semibold text-slate-900">{product?.title || 'Product not found'}</p></div>
+                        <div className="rounded-lg bg-white p-3"><p className="text-[10px] font-semibold uppercase text-slate-500">Variant</p><p className="mt-1 break-words text-sm font-semibold text-slate-900">{variant?.title || 'Variant not found'}</p></div>
+                        <div className="rounded-lg bg-white p-3"><p className="text-[10px] font-semibold uppercase text-slate-500">Quantity change</p><p className={`mt-1 text-lg font-bold ${qtyDelta < 0 ? 'text-red-700' : qtyDelta > 0 ? 'text-emerald-700' : 'text-slate-700'}`}>{quantityLabel}</p></div>
+                        <div className="rounded-lg bg-white p-3"><p className="text-[10px] font-semibold uppercase text-slate-500">Reason / note</p><p className="mt-1 break-words text-sm text-slate-800">{String(payload.note || 'No note provided')}</p></div>
+                      </div>
+                    </div>
+                  );
                 })() : request.action === 'pricing_rule_upsert' ? (() => {
                   const payload = request.payload;
                   const before = request.beforeSnapshot || {};
@@ -460,12 +488,60 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                       )}
                     </div>
                   );
-                })() : (
-                  <details className="mt-3">
-                    <summary className="cursor-pointer text-xs font-semibold text-blue-700">View request details</summary>
-                    <pre className="mt-2 max-h-56 overflow-auto rounded-lg bg-slate-50 p-3 text-[10px] text-slate-700">{JSON.stringify(request.payload, null, 2)}</pre>
-                  </details>
-                )}
+                })() : (() => {
+                  const payloadEntries = Object.entries(request.payload || {});
+                  const formatKey = (key: string) => key.replace(/([A-Z])/g, ' $1').replaceAll('_', ' ').replace(/^./, (letter) => letter.toUpperCase());
+                  const formatValue = (key: string, value: unknown): string => {
+                    if (value === null || value === undefined || value === '') return '—';
+                    if (key === 'productId' && typeof value === 'string') {
+                      return products.find((item) => item.id === value)?.title || 'Product not found';
+                    }
+                    if (key === 'variantId' && typeof value === 'string') {
+                      for (const item of products) {
+                        const match = item.variants.find((entry) => entry.id === value);
+                        if (match) return match.title;
+                      }
+                      return 'Variant not found';
+                    }
+                    if (key === 'customerId' && typeof value === 'string') {
+                      return customers.find((item) => item.id === value)?.name || 'Customer not found';
+                    }
+                    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+                    if (Array.isArray(value)) return `${value.length} item(s)`;
+                    if (typeof value === 'object') return 'Additional structured details';
+                    return String(value);
+                  };
+                  return (
+                    <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                      <p className="mb-2 text-xs font-semibold text-slate-800">Request summary</p>
+                      {payloadEntries.length ? (
+                        <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {payloadEntries.map(([key, value]) => (
+                            <div key={key} className="min-w-0 rounded-lg bg-white p-3">
+                              <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{formatKey(key)}</dt>
+                              <dd className="mt-1 break-words text-sm text-slate-800">{formatValue(key, value)}</dd>
+                              {Array.isArray(value) && value.length > 0 && (
+                                <ul className="mt-2 space-y-1 text-xs text-slate-600">
+                                  {value.slice(0, 10).map((entry, index) => (
+                                    <li key={index} className="break-words">{typeof entry === 'object' && entry !== null ? Object.entries(entry as Record<string, unknown>).map(([childKey, childValue]) => `${formatKey(childKey)}: ${formatValue(childKey, childValue)}`).join(' · ') : String(entry)}</li>
+                                  ))}
+                                  {value.length > 10 && <li>And {value.length - 10} more…</li>}
+                                </ul>
+                              )}
+                              {value !== null && typeof value === 'object' && !Array.isArray(value) && (
+                                <dl className="mt-2 space-y-1 border-t border-slate-100 pt-2 text-xs text-slate-600">
+                                  {Object.entries(value as Record<string, unknown>).map(([childKey, childValue]) => (
+                                    <div key={childKey} className="flex flex-wrap gap-1"><dt className="font-medium">{formatKey(childKey)}:</dt><dd className="break-words">{formatValue(childKey, childValue)}</dd></div>
+                                  ))}
+                                </dl>
+                              )}
+                            </div>
+                          ))}
+                        </dl>
+                      ) : <p className="text-xs text-slate-500">No additional request details.</p>}
+                    </div>
+                  );
+                })()}
 
                 {(request.checkerName || request.reviewNote) && (
                   <p className="mt-3 text-[11px] text-slate-500">Reviewed by {request.checkerName || 'Checker'}{request.reviewNote ? ` · ${request.reviewNote}` : ''}</p>
