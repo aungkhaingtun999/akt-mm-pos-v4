@@ -14,7 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { Customer, InventoryBatch, ItemLedgerEntry, PricingRule, Product, ProductVariant, Tenant } from '../types/pos';
+import type { BranchLocation, Customer, InventoryBatch, ItemLedgerEntry, PricingRule, Product, ProductVariant, Tenant } from '../types/pos';
 import { PricingRulesPanel } from './PricingRulesPanel';
 import { BulkPricingPanel } from './BulkPricingPanel';
 import { InventoryInModal } from './InventoryInModal';
@@ -41,6 +41,7 @@ interface CatalogInventoryViewProps {
   products: Product[];
   itemLedger: ItemLedgerEntry[];
   inventoryBatches: InventoryBatch[];
+  locations: BranchLocation[];
   customers: Customer[];
   pricingRules: PricingRule[];
   onSubmitPricingRule: (payload: Record<string, unknown>, summary: string, productId: string) => Promise<void>;
@@ -127,6 +128,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
   products,
   itemLedger,
   inventoryBatches,
+  locations,
   customers,
   pricingRules,
   onSubmitPricingRule,
@@ -664,7 +666,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
         <div>
           <h2 className="text-lg font-semibold text-slate-900">{copy.catalogTitle}</h2>
           <p className="text-xs text-slate-500">
-            Stock Location <span className="font-mono">{tenant.stockLocationId}</span> · Plan Quota{' '}
+            Stock Location <span className="font-medium text-slate-700">{locations.find((location) => location.id === tenant.stockLocationId)?.name || 'Location unavailable'}</span> · Plan Quota{' '}
             <span className="font-mono tabular-nums">
               {products.length}/{maxProducts}
             </span>{' '}
@@ -1941,7 +1943,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
                           </td>
                           <td className={`px-3 py-2.5 font-semibold ${meta.cls}`}>{meta.label}</td>
                           <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600">
-                            {entry.referenceId || '—'}
+                            {entry.referenceId ? <><span className="font-sans text-[10px] text-slate-400">Reference No. </span>{entry.referenceId}</> : '—'}
                           </td>
                           <td className="px-3 py-2.5 text-right font-mono font-semibold tabular-nums text-emerald-700">
                             {entry.qtyDelta > 0 ? `+${entry.qtyDelta}` : '—'}

@@ -156,9 +156,6 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <div className="pt-2 text-center text-[10px] text-slate-500">
                 {tenant.receiptFooter}
               </div>
-              <div className="text-center text-[10px] text-slate-400">
-                Channel: {order.salesChannelId}
-              </div>
             </div>
           </div>
         </div>
