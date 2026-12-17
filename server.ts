@@ -816,6 +816,20 @@ function applyInventoryApproval(
       const variant = product.variants.find((item) => item.id === payload.variantId) || product.variants[0];
       const delta = Number(payload.delta);
       if (!variant || !Number.isSafeInteger(delta) || delta === 0) throw new Error('A valid non-zero stock delta is required.');
+      if (delta > 0) {
+        if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+        db.inventoryBatches.push(receiveInventoryBatch({
+          tenantId: tenant.id, productId: product.id, variantId: variant.id,
+          receivedAt: new Date().toISOString(), receivedQty: delta, unitCostMmk: variant.costMmk,
+          referenceId: 'MC-APPROVED-STOCK', source: 'adjustment',
+        }));
+      } else {
+        const consumed = consumeFifoBatches(db.inventoryBatches || [], {
+          tenantId: tenant.id, productId: product.id, variantId: variant.id, quantity: Math.abs(delta),
+          referenceId: 'MC-APPROVED-STOCK', orderLineId: approval.id, includeExpired: true,
+        });
+        db.inventoryBatches = consumed.batches;
+      }
       variant.inventoryQty = applyApprovedStockDelta(variant.inventoryQty, delta);
       ledger(product, variant, delta > 0 ? 'purchase_in' : 'adjustment', delta, 'MC-APPROVED-STOCK', String(payload.note || 'Approved stock adjustment'));
       break;
@@ -829,6 +843,22 @@ function applyInventoryApproval(
       if (payload.type === 'purchase_in' || payload.type === 'opening_stock') delta = Math.abs(delta);
       if (payload.type === 'damage_out') delta = -Math.abs(delta);
       if (!delta) throw new Error('Invalid quantity change or insufficient stock.');
+      const ledgerUnitCost = Number.isSafeInteger(Number(payload.unitCostMmk)) && Number(payload.unitCostMmk) >= 0 ? Number(payload.unitCostMmk) : variant.costMmk;
+      if (delta > 0) {
+        if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+        db.inventoryBatches.push(receiveInventoryBatch({
+          tenantId: tenant.id, productId: product.id, variantId: variant.id,
+          receivedAt: new Date().toISOString(), receivedQty: delta, unitCostMmk: ledgerUnitCost,
+          referenceId: String(payload.referenceId || 'MC-APPROVED-LEDGER'),
+          source: payload.type === 'opening_stock' ? 'legacy_opening' : 'adjustment',
+        }));
+      } else {
+        const consumed = consumeFifoBatches(db.inventoryBatches || [], {
+          tenantId: tenant.id, productId: product.id, variantId: variant.id, quantity: Math.abs(delta),
+          referenceId: String(payload.referenceId || 'MC-APPROVED-LEDGER'), orderLineId: approval.id, includeExpired: true,
+        });
+        db.inventoryBatches = consumed.batches;
+      }
       variant.inventoryQty = applyApprovedStockDelta(variant.inventoryQty, delta);
       if (payload.type === 'purchase_in' && Number.isFinite(Number(payload.unitCostMmk)) && Number(payload.unitCostMmk) >= 0) variant.costMmk = Math.round(Number(payload.unitCostMmk));
       ledger(product, variant, payload.type, delta, String(payload.referenceId || 'MC-APPROVED-LEDGER'), String(payload.note || `Approved ${payload.type}`), Number.isFinite(Number(payload.unitCostMmk)) ? Math.max(0, Math.round(Number(payload.unitCostMmk))) : variant.costMmk);
