@@ -13,7 +13,7 @@ import { resolveCheckoutReplay } from './server/checkout-idempotency.ts';
 import { resolveRefundUnitCostMmk } from './server/refund-cost.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import { validateVariantIdentityUniqueness } from './server/inventory-identity-guard.ts';
-import { resolveExistingCsvVariant } from './server/csv-import-identity.ts';
+import { parsePositiveWholeRestockQuantity, resolveExistingCsvVariant } from './server/csv-import-identity.ts';
 import {
   checkLoginLockout,
   clearFailedLogins,
@@ -912,8 +912,8 @@ function applyInventoryApproval(
           const resolved = resolveExistingCsvVariant(db.products, tenant.id, row);
           if (resolved.error) throw new Error(`CSV row ${index + 1}: ${resolved.error}`);
           if (resolved.match) {
-            const qtyToAdd = Math.max(0, Math.round(Number(row.inventoryQty) || 0));
-            if (qtyToAdd <= 0) throw new Error(`CSV row ${index + 1}: Restock quantity must be greater than zero.`);
+            const qtyToAdd = parsePositiveWholeRestockQuantity(row.inventoryQty);
+            if (qtyToAdd === null) throw new Error(`CSV row ${index + 1}: Restock quantity must be a positive whole number.`);
             const currentQty = resolved.match.variant.inventoryQty;
             resolved.match.variant.inventoryQty = applyApprovedStockDelta(currentQty, qtyToAdd);
             ledger(resolved.match.product, resolved.match.variant, 'purchase_in', qtyToAdd, String(payload.importReference || approval.id), `Approved CSV restock (+${qtyToAdd})`, Math.max(0, Math.round(Number(row.costMmk) || resolved.match.variant.costMmk)));
@@ -2540,7 +2540,7 @@ export async function startServer() {
         const resolved = resolveExistingCsvVariant(db.products, tenant.id, row);
         if (resolved.error) { res.status(409).json({ error: `CSV row ${index + 1}: ${resolved.error}` }); return; }
         if ((importMode === 'restock_existing' || importMode === 'restock_or_create') &&
-            (!Number.isSafeInteger(Number(row.inventoryQty)) || Number(row.inventoryQty) <= 0)) {
+            parsePositiveWholeRestockQuantity(row.inventoryQty) === null) {
           res.status(400).json({ error: `CSV row ${index + 1}: Restock quantity must be a positive whole number.` }); return;
         }
         if (resolved.match) {
