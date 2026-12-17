@@ -664,3 +664,97 @@ test('FIFO checkout and partial/final refunds preserve exact source batch quanti
   allocations = finalDb.inventoryBatchAllocations.filter((item: any) => item.orderLineId === line.id);
   assert.ok(allocations.every((item: any) => item.restoredQty === item.quantity));
 });
+
+test('checkout rejects expired-only batch stock without changing orders, stock, or batch balances', async () => {
+  await resetDb();
+  const db = await readDb();
+  const variant = db.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId);
+  const expiredQty = variant.inventoryQty;
+  assert.ok(expiredQty > 0, 'fixture must start with positive stock');
+  db.inventoryBatches = (db.inventoryBatches || []).filter((batch: any) =>
+    !(batch.tenantId === tenantId && batch.productId === productId && batch.variantId === variantId)
+  );
+  db.inventoryBatches.push({
+    id: 'runtime-expired-only',
+    tenantId,
+    productId,
+    variantId,
+    batchNo: 'EXPIRED-ONLY',
+    receivedAt: '2026-01-01T00:00:00.000Z',
+    expiryDate: '2000-01-01',
+    receivedQty: expiredQty,
+    remainingQty: expiredQty,
+    unitCostMmk: variant.costMmk,
+    referenceId: 'RUNTIME-EXPIRED-PO',
+    source: 'purchase_in',
+  });
+  await writeDb(db);
+
+  const before = await readDb();
+  const ordersBefore = before.orders.length;
+  const stockBefore = before.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  const rejected = await api('/api/orders', makerToken, 'POST', {
+    checkoutRequestId: `e1000000-0000-4000-8000-${String(++saleRequestSequence).padStart(12, '0')}`,
+    tenantId,
+    customerName: 'Expired Batch Checkout Guard',
+    paymentMethod: 'cash',
+    discountMmk: 0,
+    items: [{ productId, variantId, quantity: 1, modifiers: [] }],
+  });
+  assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
+  assert.match(String(rejected.body.error), /unexpired batch stock/i);
+
+  const after = await readDb();
+  const stockAfter = after.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty;
+  const expiredBatch = after.inventoryBatches.find((batch: any) => batch.id === 'runtime-expired-only');
+  assert.equal(after.orders.length, ordersBefore, 'Rejected checkout must not create an order.');
+  assert.equal(stockAfter, stockBefore, 'Rejected checkout must not change aggregate stock.');
+  assert.equal(expiredBatch.remainingQty, expiredQty, 'Rejected checkout must not consume expired stock.');
+});
+
+test('legacy pre-FIFO order refund creates a clearly marked return batch without fabricated source-lot metadata', async () => {
+  await resetDb();
+  const order = await createSale(1);
+  const dbBeforeRefund = await readDb();
+  const storedOrder = dbBeforeRefund.orders.find((item: any) => item.id === order.id);
+  const line = storedOrder.items[0];
+  assert.ok(line.batchAllocations?.length, 'fixture sale must initially have FIFO provenance');
+
+  // Model a genuine pre-FIFO order: no line snapshot and no allocation ledger.
+  delete line.batchAllocations;
+  dbBeforeRefund.inventoryBatchAllocations = (dbBeforeRefund.inventoryBatchAllocations || [])
+    .filter((allocation: any) => allocation.orderLineId !== line.id);
+  await writeDb(dbBeforeRefund);
+
+  const refund = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    action: 'refund',
+    idempotencyKey: 'e2000000-0000-4000-8000-000000000001',
+    reason: 'Legacy pre-FIFO return provenance runtime test',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ orderLineId: line.id, productId, variantId, quantity: 1 }],
+  });
+  assert.equal(refund.status, 200, JSON.stringify(refund.body));
+  assert.equal(refund.body.order.status, 'refunded');
+
+  const after = await readDb();
+  const returnBatches = after.inventoryBatches.filter((batch: any) =>
+    batch.tenantId === tenantId && batch.productId === productId &&
+    batch.variantId === variantId && batch.referenceId === order.displayId &&
+    batch.source === 'return_restock'
+  );
+  assert.equal(returnBatches.length, 1);
+  assert.equal(returnBatches[0].receivedQty, 1);
+  assert.equal(returnBatches[0].remainingQty, 1);
+  assert.equal(returnBatches[0].batchNo, `RETURN-${order.displayId}`);
+  assert.equal(returnBatches[0].supplier, undefined);
+  assert.equal(returnBatches[0].expiryDate, undefined);
+  const variant = after.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId);
+  assert.equal(variant.inventoryQty, dbBeforeRefund.products.find((item: any) => item.id === productId).variants
+    .find((item: any) => item.id === variantId).inventoryQty + 1);
+});
+
