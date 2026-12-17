@@ -1,0 +1,92 @@
+import type { InventoryBatch, InventoryBatchAllocation } from '../src/types/pos.ts';
+
+export function getUnexpiredBatchQuantity(
+  batches: InventoryBatch[],
+  tenantId: string,
+  productId: string,
+  variantId: string,
+  asOf = new Date(),
+): number {
+  const today = asOf.toISOString().slice(0, 10);
+  return batches
+    .filter((batch) => batch.tenantId === tenantId && batch.productId === productId &&
+      batch.variantId === variantId && batch.remainingQty > 0 &&
+      (!batch.expiryDate || batch.expiryDate >= today))
+    .reduce((total, batch) => total + batch.remainingQty, 0);
+}
+
+export function receiveInventoryBatch(input: Omit<InventoryBatch, 'id' | 'remainingQty'> & { id?: string }): InventoryBatch {
+  if (!Number.isSafeInteger(input.receivedQty) || input.receivedQty <= 0) {
+    throw new Error('Received quantity must be a positive whole number.');
+  }
+  if (!Number.isSafeInteger(input.unitCostMmk) || input.unitCostMmk < 0) {
+    throw new Error('Batch unit cost must be a non-negative whole number.');
+  }
+  if (input.expiryDate && (!/^\\d{4}-\\d{2}-\\d{2}$/.test(input.expiryDate) ||
+      Number.isNaN(Date.parse(`${input.expiryDate}T00:00:00Z`)) ||
+      new Date(`${input.expiryDate}T00:00:00Z`).toISOString().slice(0, 10) !== input.expiryDate)) {
+    throw new Error('Batch expiry date must be a valid YYYY-MM-DD date.');
+  }
+  return { ...input, id: input.id || `bat_${input.tenantId}_${input.variantId}_${Date.now()}`, remainingQty: input.receivedQty };
+}
+
+export function consumeFifoBatches(
+  batches: InventoryBatch[],
+  input: { tenantId: string; productId: string; variantId: string; quantity: number; referenceId: string; orderLineId: string; asOf?: Date },
+): { batches: InventoryBatch[]; allocations: InventoryBatchAllocation[] } {
+  if (!Number.isSafeInteger(input.quantity) || input.quantity <= 0) throw new Error('Sale quantity must be a positive whole number.');
+  const today = (input.asOf || new Date()).toISOString().slice(0, 10);
+  const eligible = batches
+    .filter((batch) => batch.tenantId === input.tenantId && batch.productId === input.productId &&
+      batch.variantId === input.variantId && batch.remainingQty > 0 &&
+      (!batch.expiryDate || batch.expiryDate >= today))
+    .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id));
+  const available = eligible.reduce((total, batch) => total + batch.remainingQty, 0);
+  if (available < input.quantity) {
+    throw new Error(`Insufficient unexpired batch stock. Available: ${available}; requested: ${input.quantity}.`);
+  }
+  let remaining = input.quantity;
+  const next = batches.map((batch) => ({ ...batch }));
+  const allocations: InventoryBatchAllocation[] = [];
+  for (const candidate of eligible) {
+    if (remaining === 0) break;
+    const batch = next.find((item) => item.id === candidate.id)!;
+    const quantity = Math.min(batch.remainingQty, remaining);
+    batch.remainingQty -= quantity;
+    remaining -= quantity;
+    allocations.push({
+      id: `bala_${input.referenceId}_${input.orderLineId}_${allocations.length}`,
+      batchId: batch.id,
+      tenantId: input.tenantId,
+      productId: input.productId,
+      variantId: input.variantId,
+      referenceId: input.referenceId,
+      orderLineId: input.orderLineId,
+      quantity,
+      unitCostMmk: batch.unitCostMmk,
+      createdAt: (input.asOf || new Date()).toISOString(),
+    });
+  }
+  return { batches: next, allocations };
+}
+
+export function restoreBatchAllocations(
+  batches: InventoryBatch[],
+  allocations: InventoryBatchAllocation[],
+  input: { tenantId: string; productId: string; variantId: string; orderLineId: string; quantity: number },
+): InventoryBatch[] {
+  if (!Number.isSafeInteger(input.quantity) || input.quantity <= 0) throw new Error('Restock quantity must be a positive whole number.');
+  const matching = allocations.filter((item) => item.tenantId === input.tenantId &&
+    item.productId === input.productId && item.variantId === input.variantId &&
+    item.orderLineId === input.orderLineId);
+  const allocated = matching.reduce((total, item) => total + item.quantity, 0);
+  if (allocated < input.quantity) throw new Error('Original batch allocation is unavailable; manual review is required.');
+  let remaining = input.quantity;
+  return batches.map((batch) => {
+    const allocation = matching.find((item) => item.batchId === batch.id);
+    if (!allocation || remaining === 0) return batch;
+    const restoreQty = Math.min(allocation.quantity, remaining);
+    remaining -= restoreQty;
+    return batch.tenantId === input.tenantId ? { ...batch, remainingQty: batch.remainingQty + restoreQty } : batch;
+  });
+}
