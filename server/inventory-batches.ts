@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { InventoryBatch, InventoryBatchAllocation } from '../src/types/pos.ts';
 
 export function getUnexpiredBatchQuantity(
@@ -27,7 +28,7 @@ export function receiveInventoryBatch(input: Omit<InventoryBatch, 'id' | 'remain
       new Date(`${input.expiryDate}T00:00:00Z`).toISOString().slice(0, 10) !== input.expiryDate)) {
     throw new Error('Batch expiry date must be a valid YYYY-MM-DD date.');
   }
-  return { ...input, id: input.id || `bat_${input.tenantId}_${input.variantId}_${Date.now()}`, remainingQty: input.receivedQty };
+  return { ...input, id: input.id || `bat_${randomUUID()}`, remainingQty: input.receivedQty };
 }
 
 export function consumeFifoBatches(
