@@ -14,6 +14,7 @@ import { resolveRefundUnitCostMmk } from './server/refund-cost.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import { validateVariantIdentityUniqueness } from './server/inventory-identity-guard.ts';
 import { parsePositiveWholeRestockQuantity, resolveExistingCsvVariant } from './server/csv-import-identity.ts';
+import { consumeFifoBatches, getUnexpiredBatchQuantity, receiveInventoryBatch } from './server/inventory-batches.ts';
 import {
   checkLoginLockout,
   clearFailedLogins,
@@ -39,6 +40,8 @@ import type {
   ExpenseCategory,
   ExpenseRecord,
   HeldTicket,
+  InventoryBatch,
+  InventoryBatchAllocation,
   ItemLedgerEntry,
   ItemLedgerEntryType,
   InventoryApprovalRequest,
@@ -347,6 +350,8 @@ function ensureDb(): PosDatabase {
       customers: parsed.customers || seed.customers,
       creditTransactions,
       itemLedger,
+      inventoryBatches: Array.isArray(parsed.inventoryBatches) ? parsed.inventoryBatches : [],
+      inventoryBatchAllocations: Array.isArray(parsed.inventoryBatchAllocations) ? parsed.inventoryBatchAllocations : [],
       inventoryApprovalRequests: Array.isArray(parsed.inventoryApprovalRequests) ? parsed.inventoryApprovalRequests : [],
       pricingRules: Array.isArray(parsed.pricingRules) ? parsed.pricingRules : [],
       refundIdempotencyRecords: Array.isArray(parsed.refundIdempotencyRecords) ? parsed.refundIdempotencyRecords : [],
@@ -358,6 +363,24 @@ function ensureDb(): PosDatabase {
       platformConfig,
     };
 
+    if (!Array.isArray(parsed.inventoryBatches)) {
+      // One-time legacy opening layer: preserve aggregate quantity without inventing historic lot details.
+      db.inventoryBatches = products.flatMap((product) => product.variants
+        .filter((variant) => Number.isSafeInteger(variant.inventoryQty) && variant.inventoryQty > 0)
+        .map((variant) => ({
+          id: `legacy_${product.tenantId}_${variant.id}`,
+          tenantId: product.tenantId, productId: product.id, variantId: variant.id,
+          receivedAt: product.createdAt || new Date(0).toISOString(),
+          receivedQty: variant.inventoryQty, remainingQty: variant.inventoryQty,
+          unitCostMmk: variant.costMmk, referenceId: 'LEGACY-OPENING',
+          source: 'legacy_opening' as const,
+        })));
+      dirty = true;
+    }
+    if (!Array.isArray(parsed.inventoryBatchAllocations)) {
+      db.inventoryBatchAllocations = [];
+      dirty = true;
+    }
     if (dirty) {
       fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
     }
@@ -935,6 +958,13 @@ function applyInventoryApproval(
               throw new Error(`CSV row ${index + 1}: Expiry date must be a valid YYYY-MM-DD date.`);
             }
             resolved.match.variant.inventoryQty = applyApprovedStockDelta(currentQty, qtyToAdd);
+            if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+            db.inventoryBatches.push(receiveInventoryBatch({
+              tenantId: tenant.id, productId: resolved.match.product.id, variantId: resolved.match.variant.id,
+              batchNo: batchNo || undefined, supplier: supplier || undefined, expiryDate: expiryDate || undefined,
+              receivedAt: new Date().toISOString(), receivedQty: qtyToAdd, unitCostMmk,
+              referenceId: String(payload.importReference || approval.id), source: 'purchase_in',
+            }));
             ledger(
               resolved.match.product, resolved.match.variant, 'purchase_in', qtyToAdd,
               String(payload.importReference || approval.id), `Approved CSV restock (+${qtyToAdd})`,
@@ -3638,8 +3668,9 @@ export async function startServer() {
         return;
       }
       const qty = reqItem.quantity;
-      if (variant.inventoryQty < qty) {
-        res.status(400).json({ error: `Insufficient stock for ${product.title} (${variant.title}).` });
+      const batchAvailable = getUnexpiredBatchQuantity(db.inventoryBatches || [], tenant.id, product.id, variant.id);
+      if (batchAvailable < qty) {
+        res.status(400).json({ error: `Insufficient unexpired batch stock for ${product.title} (${variant.title}). Available: ${batchAvailable}.` });
         return;
       }
 
@@ -3785,6 +3816,16 @@ export async function startServer() {
       const product = db.products.find((p) => p.id === li.productId && p.tenantId === tenant.id);
       const variant = product?.variants.find((v) => v.id === li.variantId);
       if (product && variant) {
+        const allocationResult = consumeFifoBatches(db.inventoryBatches || [], {
+          tenantId: tenant.id, productId: product.id, variantId: variant.id,
+          quantity: li.quantity, referenceId: displayId, orderLineId: li.id,
+        });
+        db.inventoryBatches = allocationResult.batches;
+        if (!Array.isArray(db.inventoryBatchAllocations)) db.inventoryBatchAllocations = [];
+        db.inventoryBatchAllocations.push(...allocationResult.allocations);
+        li.batchAllocations = allocationResult.allocations.map((allocation) => ({
+          batchId: allocation.batchId, quantity: allocation.quantity, unitCostMmk: allocation.unitCostMmk,
+        }));
         variant.inventoryQty = Math.max(0, variant.inventoryQty - li.quantity);
         appendItemLedger(db, {
           tenantId: tenant.id,
