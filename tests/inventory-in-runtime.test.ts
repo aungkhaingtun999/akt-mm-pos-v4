@@ -418,7 +418,7 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
     overdrawnAllocationBackup.tenantData.inventoryBatchAllocations[0].quantity =
       overdrawnAllocationBackup.tenantData.inventoryBatches.find((batch: any) =>
         batch.id === overdrawnAllocationBackup.tenantData.inventoryBatchAllocations[0].batchId
-      ).receivedQty;
+      ).receivedQty + 1;
     overdrawnAllocationBackup.sha256 = createHash('sha256')
       .update(JSON.stringify(overdrawnAllocationBackup.tenantData, null, 2), 'utf-8')
       .digest('hex');
