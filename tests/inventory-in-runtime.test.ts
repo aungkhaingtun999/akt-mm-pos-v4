@@ -418,6 +418,26 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
     assert.equal(invalidAllocationCostRestore.status, 400,
       'Tenant restore must reject allocation costs that differ from their source batch even with a recomputed checksum');
 
+    // A partial FIFO snapshot is not a valid legacy backup: it would lose either
+    // batch quantities or the source allocation provenance needed for returns.
+    const missingAllocationsBackup = structuredClone(tenantBackup);
+    delete missingAllocationsBackup.tenantData.inventoryBatchAllocations;
+    missingAllocationsBackup.sha256 = createHash('sha256')
+      .update(JSON.stringify(missingAllocationsBackup.tenantData, null, 2), 'utf-8')
+      .digest('hex');
+    const missingAllocationsRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', missingAllocationsBackup);
+    assert.equal(missingAllocationsRestore.status, 400,
+      'Tenant restore must reject a FIFO backup that omits allocation provenance');
+
+    const missingBatchesBackup = structuredClone(tenantBackup);
+    delete missingBatchesBackup.tenantData.inventoryBatches;
+    missingBatchesBackup.sha256 = createHash('sha256')
+      .update(JSON.stringify(missingBatchesBackup.tenantData, null, 2), 'utf-8')
+      .digest('hex');
+    const missingBatchesRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', missingBatchesBackup);
+    assert.equal(missingBatchesRestore.status, 400,
+      'Tenant restore must reject allocations without their source batch collection');
+
     // Backward compatibility: a pre-FIFO version-1 tenant backup has no batch collections.
     // Restore must reconstruct a clearly marked aggregate opening lot, not silently lose stock.
     const legacyTenantBackup = structuredClone(tenantBackup);
