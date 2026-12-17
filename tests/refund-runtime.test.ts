@@ -584,3 +584,83 @@ test('line-identified partial refunds can complete the same sale line without ex
   assert.equal(stockAfterExcess, stockBeforeExcess);
   assert.equal(afterExcess.orders.find((item: any) => item.id === order.id).refundedItems.length, 2);
 });
+
+
+test('FIFO checkout and partial/final refunds preserve exact source batch quantities and costs', async () => {
+  await resetDb();
+  const db = await readDb();
+  const product = db.products.find((item: any) => item.id === productId);
+  const variant = product.variants.find((item: any) => item.id === variantId);
+  variant.inventoryQty = 10;
+  db.inventoryBatches = (db.inventoryBatches || []).filter((batch: any) =>
+    !(batch.tenantId === tenantId && batch.productId === productId && batch.variantId === variantId)
+  );
+  db.inventoryBatches.push(
+    {
+      id: 'runtime-fifo-old', tenantId, productId, variantId, batchNo: 'RUNTIME-OLD',
+      receivedAt: '2026-01-01T00:00:00.000Z', receivedQty: 4, remainingQty: 4,
+      unitCostMmk: 1000, referenceId: 'RUNTIME-PO-OLD', source: 'purchase_in',
+    },
+    {
+      id: 'runtime-fifo-new', tenantId, productId, variantId, batchNo: 'RUNTIME-NEW',
+      receivedAt: '2026-02-01T00:00:00.000Z', receivedQty: 6, remainingQty: 6,
+      unitCostMmk: 2000, referenceId: 'RUNTIME-PO-NEW', source: 'purchase_in',
+    },
+  );
+  await writeDb(db);
+
+  const order = await createSale(5);
+  const line = order.items[0];
+  assert.deepEqual(
+    line.batchAllocations.map((item: any) => [item.batchId, item.quantity, item.unitCostMmk]),
+    [['runtime-fifo-old', 4, 1000], ['runtime-fifo-new', 1, 2000]],
+  );
+  assert.equal(line.unitCostMmk, 1200);
+
+  let afterSale = await readDb();
+  let batches = afterSale.inventoryBatches.filter((batch: any) => batch.productId === productId && batch.variantId === variantId);
+  assert.deepEqual(batches.map((batch: any) => [batch.id, batch.remainingQty]), [
+    ['runtime-fifo-old', 0], ['runtime-fifo-new', 5],
+  ]);
+  const saleLedger = afterSale.itemLedger.find((entry: any) =>
+    entry.referenceId === order.displayId && entry.type === 'sale' && entry.productId === productId
+  );
+  assert.equal(saleLedger.unitCostMmk, 1200, 'Sale ledger must use the FIFO-derived weighted line cost.');
+
+  const firstRefund = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    action: 'refund',
+    idempotencyKey: 'f9000000-0000-4000-8000-000000000001',
+    reason: 'FIFO source lot partial return',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ orderLineId: line.id, productId, variantId, quantity: 3 }],
+  });
+  assert.equal(firstRefund.status, 200, JSON.stringify(firstRefund.body));
+  afterSale = await readDb();
+  batches = afterSale.inventoryBatches.filter((batch: any) => batch.productId === productId && batch.variantId === variantId);
+  assert.deepEqual(batches.map((batch: any) => [batch.id, batch.remainingQty]), [
+    ['runtime-fifo-old', 3], ['runtime-fifo-new', 5],
+  ]);
+  let allocations = afterSale.inventoryBatchAllocations.filter((item: any) => item.orderLineId === line.id);
+  assert.deepEqual(allocations.map((item: any) => [item.batchId, item.quantity, item.restoredQty || 0]), [
+    ['runtime-fifo-old', 4, 3], ['runtime-fifo-new', 1, 0],
+  ]);
+
+  const finalRefund = await api(`/api/orders/${order.id}/refund`, ownerToken, 'POST', {
+    action: 'refund',
+    idempotencyKey: 'f9000000-0000-4000-8000-000000000002',
+    reason: 'FIFO source lot final return',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ orderLineId: line.id, productId, variantId, quantity: 2 }],
+  });
+  assert.equal(finalRefund.status, 200, JSON.stringify(finalRefund.body));
+  assert.equal(finalRefund.body.order.status, 'refunded');
+  const finalDb = await readDb();
+  batches = finalDb.inventoryBatches.filter((batch: any) => batch.productId === productId && batch.variantId === variantId);
+  assert.deepEqual(batches.map((batch: any) => [batch.id, batch.remainingQty]), [
+    ['runtime-fifo-old', 4], ['runtime-fifo-new', 6],
+  ]);
+  allocations = finalDb.inventoryBatchAllocations.filter((item: any) => item.orderLineId === line.id);
+  assert.ok(allocations.every((item: any) => item.restoredQty === item.quantity));
+});
