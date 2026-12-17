@@ -311,6 +311,12 @@ try {
   intakeCheckerPage.on('pageerror', (error) => console.error('E2E INVENTORY CHECKER PAGE ERROR:', error.message));
   intakeCheckerPage.on('console', (message) => { if (message.type() === 'error') console.error('E2E INVENTORY CHECKER CONSOLE ERROR:', message.text()); });
   intakeCheckerPage.on('framenavigated', (frame) => { if (frame === intakeCheckerPage.mainFrame()) console.log('E2E: Inventory In Checker main-frame navigation:', frame.url()); });
+  intakeCheckerPage.on('request', (request) => { if (request.url().includes(`/api/inventory-approvals/${intakeRequest.id}/review`)) console.log('E2E: Checker approval request started:', request.method(), request.url()); });
+  intakeCheckerPage.on('requestfailed', (request) => { if (request.url().includes(`/api/inventory-approvals/${intakeRequest.id}/review`)) console.error('E2E: Checker approval request failed:', request.failure()?.errorText); });
+  intakeCheckerPage.on('response', (response) => { if (response.url().includes(`/api/inventory-approvals/${intakeRequest.id}/review`)) console.log('E2E: Checker approval response received:', response.status()); });
+  intakeCheckerContext.on('page', (newPage) => console.log('E2E: Checker context opened another page:', newPage.url()));
+  server.on('exit', (code, signal) => console.error('E2E: Isolated server process exited:', { code, signal }));
+  server.on('error', (error) => console.error('E2E: Isolated server process error:', error.message));
   await intakeCheckerPage.addInitScript(() => {
     window.addEventListener('beforeunload', () => console.error('E2E INVENTORY CHECKER beforeunload fired'));
     window.addEventListener('pagehide', () => console.error('E2E INVENTORY CHECKER pagehide fired'));
@@ -349,7 +355,9 @@ try {
     response.url().endsWith(`/api/inventory-approvals/${intakeRequest.id}/review`) &&
     response.request().method() === 'POST'
   );
+  console.log('E2E: Clicking first Inventory In Approve row; server exitCode:', server.exitCode, 'page closed:', intakeCheckerPage.isClosed());
   await intakeArticle.getByRole('button', { name: 'Approve row', exact: true }).nth(0).click();
+  console.log('E2E: First Inventory In Approve row click resolved; page closed:', intakeCheckerPage.isClosed());
   const firstLotApprovalResponse = await approveFirstLot;
   assert.equal(firstLotApprovalResponse.status(), 200, 'Checker approval of first Inventory In lot should succeed.');
   const firstLotApproval = await firstLotApprovalResponse.json();
