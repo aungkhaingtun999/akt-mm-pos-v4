@@ -304,23 +304,32 @@ try {
 
   const intakeCheckerContext = await browser.newContext();
   const intakeCheckerPage = await intakeCheckerContext.newPage();
+  intakeCheckerContext.on('close', () => console.error('E2E: Inventory In Checker context closed unexpectedly'));
   intakeCheckerPage.on('close', () => console.error('E2E: Inventory In Checker page closed unexpectedly'));
+  console.log('E2E: Inventory In Checker context and page created');
   intakeCheckerPage.on('crash', () => console.error('E2E: Inventory In Checker page crashed'));
   intakeCheckerPage.on('pageerror', (error) => console.error('E2E INVENTORY CHECKER PAGE ERROR:', error.message));
   intakeCheckerPage.on('console', (message) => { if (message.type() === 'error') console.error('E2E INVENTORY CHECKER CONSOLE ERROR:', message.text()); });
   browser.on('disconnected', () => console.error('E2E: Chromium browser disconnected during Inventory In Checker flow'));
   intakeCheckerPage.setDefaultTimeout(12000);
+  console.log('E2E: Inventory In Checker navigating to login');
   await intakeCheckerPage.goto(baseUrl, { waitUntil: 'commit' });
+  console.log('E2E: Inventory In Checker login document committed');
   await intakeCheckerPage.locator('input[type="email"]').waitFor({ timeout: 15000 });
+  console.log('E2E: Inventory In Checker login form ready');
   await intakeCheckerPage.locator('input[type="email"]').fill(owner.email);
   await intakeCheckerPage.locator('input[type="password"]').fill(password);
   const intakeCheckerBootstrap = intakeCheckerPage.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
   );
+  console.log('E2E: Inventory In Checker submitting login');
   await intakeCheckerPage.getByRole('button', { name: 'Continue' }).click();
   assert.equal((await intakeCheckerBootstrap).status(), 200, 'Inventory In Checker bootstrap should succeed.');
+  console.log('E2E: Inventory In Checker bootstrap succeeded');
   await intakeCheckerPage.getByRole('button', { name: 'Admin Control' }).click();
+  console.log('E2E: Inventory In Checker opened Admin Control');
   await intakeCheckerPage.getByRole('button', { name: /Approval Queue/ }).click();
+  console.log('E2E: Inventory In Checker opened Approval Queue');
   const intakeArticle = intakeCheckerPage.locator('article').filter({ hasText: intakeSummary });
   await intakeArticle.waitFor({ state: 'visible' });
   await intakeArticle.getByText('E2E Supplier A', { exact: true }).waitFor();
@@ -330,6 +339,7 @@ try {
   await intakeArticle.getByText('2027-03-31', { exact: true }).waitFor();
   await intakeArticle.getByText('2027-06-30', { exact: true }).waitFor();
 
+  console.log('E2E: Inventory In Checker approval rows are visible');
   const approveFirstLot = intakeCheckerPage.waitForResponse((response) =>
     response.url().endsWith(`/api/inventory-approvals/${intakeRequest.id}/review`) &&
     response.request().method() === 'POST'
