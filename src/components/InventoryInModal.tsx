@@ -149,8 +149,8 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
       <form onSubmit={submit} className="w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
           <div>
-            <h3 id="inventory-in-title" className="flex items-center gap-2 text-sm font-semibold text-slate-900"><PackagePlus className="h-4 w-4 text-emerald-700" />Inventory In · {tenant.name}</h3>
-            <p className="mt-1 text-[11px] text-slate-500">Select any existing product, including items with blank or duplicated SKU/barcode. Add the same variant more than once to receive separate lots.</p>
+            <h3 id="inventory-in-title" className="flex items-center gap-2 text-sm font-semibold text-slate-900"><PackagePlus className="h-4 w-4 text-emerald-700" />Existing Product · New Batch · {tenant.name}</h3>
+            <p className="mt-1 text-[11px] text-slate-500">Receive additional stock for an existing product or variant. Each row creates a separate new batch; adding stock never merges into an older batch. Add the same variant more than once to receive different lots.</p>
           </div>
           <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-500 hover:bg-slate-100" aria-label="Close"><X className="h-4 w-4" /></button>
         </div>

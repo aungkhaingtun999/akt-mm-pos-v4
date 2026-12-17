@@ -246,8 +246,8 @@ try {
   await intakeMakerPage.getByRole('button', { name: 'Continue' }).click();
   assert.equal((await intakeMakerBootstrap).status(), 200, 'Inventory In Maker bootstrap should succeed.');
   await intakeMakerPage.getByRole('button', { name: 'Catalog & Stock' }).click();
-  await intakeMakerPage.getByRole('button', { name: 'Inventory In', exact: true }).click();
-  const intakeDialog = intakeMakerPage.getByRole('dialog', { name: /Inventory In/ });
+  await intakeMakerPage.getByRole('button', { name: 'Existing Product · New Batch', exact: true }).click();
+  const intakeDialog = intakeMakerPage.getByRole('dialog', { name: /Existing Product · New Batch/ });
   await intakeDialog.waitFor({ state: 'visible' });
   await intakeDialog.getByPlaceholder('Search product, variant, SKU or barcode').fill(intakeProduct.title);
 
