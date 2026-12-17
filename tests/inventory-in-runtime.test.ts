@@ -229,6 +229,60 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
     assert.equal(currentDb.inventoryBatches.filter((batch: any) =>
       batch.tenantId === tenantId && batch.productId === product.id && batch.variantId === variant.id
     ).length, originalBatchCount + 2, 'invalid expiry approval must not create a partial batch');
+
+    // Approved CSV SKU upserts set an absolute stock balance. Their delta must
+    // also be reflected in the FIFO batch ledger rather than silently diverging.
+    const csvTargetQty = originalQty + 20;
+    const csvSubmitted = await request('/api/inventory-approvals', makerToken, 'POST', {
+      action: 'bulk_import',
+      tenantId,
+      summary: 'Runtime CSV SKU upsert must preserve FIFO batch balance',
+      payload: {
+        tenantId,
+        upsertBySku: true,
+        importMode: 'create_new',
+        rows: [{
+          title: product.title,
+          category: product.category,
+          variantTitle: variant.title,
+          sku: variant.sku,
+          barcode: variant.barcode,
+          priceMmk: variant.priceMmk,
+          costMmk: 1600,
+          inventoryQty: csvTargetQty,
+          supplier: 'Runtime CSV Upsert Supplier',
+          batchNo: 'RUNTIME-CSV-UPSERT-LOT',
+          expiryDate: '2027-09-30',
+        }],
+      },
+    });
+    assert.equal(csvSubmitted.status, 201, JSON.stringify(csvSubmitted.body));
+    const csvApproved = await request(
+      `/api/inventory-approvals/${csvSubmitted.body.request.id}/review`,
+      checkerToken,
+      'POST',
+      { decision: 'approve', note: 'Verify CSV SKU upsert updates FIFO balances.' },
+    );
+    assert.equal(csvApproved.status, 200, JSON.stringify(csvApproved.body));
+
+    const afterCsvUpsert = await readDb();
+    const csvVariant = afterCsvUpsert.products.find((item: any) => item.id === product.id)
+      .variants.find((item: any) => item.id === variant.id);
+    assert.equal(csvVariant.inventoryQty, csvTargetQty);
+    const csvBatch = afterCsvUpsert.inventoryBatches.find((batch: any) =>
+      batch.tenantId === tenantId && batch.productId === product.id &&
+      batch.variantId === variant.id && batch.batchNo === 'RUNTIME-CSV-UPSERT-LOT'
+    );
+    assert.ok(csvBatch, 'positive CSV upsert delta must create a new FIFO batch');
+    assert.equal(csvBatch.receivedQty, 4);
+    assert.equal(csvBatch.remainingQty, 4);
+    assert.equal(csvBatch.unitCostMmk, 1600);
+    assert.equal(csvBatch.supplier, 'Runtime CSV Upsert Supplier');
+    assert.equal(csvBatch.expiryDate, '2027-09-30');
+    const csvBatchBalance = afterCsvUpsert.inventoryBatches
+      .filter((batch: any) => batch.tenantId === tenantId && batch.productId === product.id && batch.variantId === variant.id)
+      .reduce((sum: number, batch: any) => sum + batch.remainingQty, 0);
+    assert.equal(csvBatchBalance, csvTargetQty, 'FIFO batch balance must equal the approved product stock balance');
   } finally {
     if (server && server.exitCode === null) {
       server.kill('SIGTERM');
