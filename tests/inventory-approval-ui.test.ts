@@ -152,7 +152,7 @@ test('pricing form discards unsent drafts when the active tenant changes', () =>
 test('mobile approval queue supports safe multi-select and batch review actions', () => {
   assert.match(queue, /reviewableRequests = useMemo/u);
   assert.match(queue, /request\.makerId !== currentUserId/u);
-  assert.ok(queue.includes('aria-label={`Select ${request.summary}`}'));
+  assert.match(queue, /aria-label=\{`Select \$\{request\.action === 'ledger_entry'/u);
   assert.match(queue, /Approve selected/u);
   assert.match(queue, /Reject selected/u);
   assert.match(queue, /const selectAll = \(\)/u);
@@ -249,8 +249,8 @@ test('CSV bulk-import approval requests render a readable row review instead of 
   assert.match(queue, /No import rows were found in this request/u);
   assert.match(queue, /Review the imported values above before approving/u);
   const bulkImportBranch = queue.indexOf("request.action === 'bulk_import'");
-  const rawFallback = queue.indexOf('JSON.stringify(request.payload, null, 2)');
-  assert.ok(bulkImportBranch >= 0 && rawFallback > bulkImportBranch, 'bulk_import must have a dedicated renderer before the generic fallback');
+  assert.ok(bulkImportBranch >= 0, 'bulk_import must have a dedicated renderer');
+  assert.doesNotMatch(queue, /JSON\.stringify\(request\.payload, null, 2\)/u, 'approval payloads must never fall back to raw JSON');
 });
 
 test('bulk-import review displays the fields actually submitted by the CSV importer', () => {
