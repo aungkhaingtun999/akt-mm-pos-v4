@@ -2037,6 +2037,7 @@ export async function startServer() {
     }
     const backupAllocations = (rawTenantData.inventoryBatchAllocations ?? []) as InventoryBatchAllocation[];
     const allocationIds = new Set<string>();
+    const unreturnedQuantityByBatch = new Map<string, number>();
     const invalidAllocation = backupAllocations.some((allocation) => {
       const batch = backupBatches.find((item) => item.id === allocation.batchId);
       const invalid = !allocation || typeof allocation.id !== 'string' || !allocation.id ||
@@ -2051,10 +2052,18 @@ export async function startServer() {
         typeof allocation.referenceId !== 'string' || !allocation.referenceId ||
         typeof allocation.orderLineId !== 'string' || !allocation.orderLineId ||
         typeof allocation.createdAt !== 'string' || Number.isNaN(Date.parse(allocation.createdAt));
-      if (!invalid) allocationIds.add(allocation.id);
+      if (!invalid) {
+        allocationIds.add(allocation.id);
+        const unreturned = allocation.quantity - (allocation.restoredQty || 0);
+        unreturnedQuantityByBatch.set(allocation.batchId,
+          (unreturnedQuantityByBatch.get(allocation.batchId) || 0) + unreturned);
+      }
       return invalid;
     });
-    if (invalidAllocation) {
+    const allocationExceedsBatchDepletion = backupBatches.some((batch) =>
+      (unreturnedQuantityByBatch.get(batch.id) || 0) > batch.receivedQty - batch.remainingQty
+    );
+    if (invalidAllocation || allocationExceedsBatchDepletion) {
       res.status(400).json({ error: 'Backup validation failed: FIFO allocations contain duplicate IDs, invalid quantities/costs, or mismatched source-batch references.' });
       return;
     }
