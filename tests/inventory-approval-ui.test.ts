@@ -20,11 +20,13 @@ test('all six catalog and inventory actions submit Maker approval requests', () 
   }
 });
 
-test('CSV import warns about duplicate hard-reject policy and does not offer silent SKU upsert', () => {
-  assert.match(catalog, /Duplicate SKU or barcode values are rejected/u);
-  assert.match(catalog, /explicit edit for Checker approval/u);
-  assert.doesNotMatch(catalog, /Update price, stock, and expiry date if SKU already exists/u);
-  assert.match(catalog, /const upsertBySku = false/u);
+test('CSV import offers explicit create and additive restock modes without silent upsert', () => {
+  assert.match(catalog, /New products only/u);
+  assert.match(catalog, /Restock existing only/u);
+  assert.match(catalog, /Restock matches \+ create new unmatched/u);
+  assert.match(catalog, /importMode/u);
+  assert.match(catalog, /upsertBySku: false/u);
+  assert.match(catalog, /Restock never overwrites the existing selling price or stock balance/u);
 });
 
 test('catalog mutation UI is enabled by Maker permission, not legacy manageCatalog', () => {
