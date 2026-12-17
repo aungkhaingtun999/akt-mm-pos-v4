@@ -2709,7 +2709,22 @@ export async function startServer() {
       const matchedVariantIds = new Set<string>();
       for (const [index, row] of payload.rows.entries()) {
         if (importMode === 'create_new') {
-          unmatchedRows.push({ sku: String(row.sku || ''), barcode: String(row.barcode || '') });
+          // SKU upsert is an intentional update to the selected existing variant,
+          // not a new identity claim. Keep duplicate-identity checks for genuinely
+          // new rows and for callers that explicitly disable upsert.
+          const existingSku = payload.upsertBySku !== false && String(row.sku || '').trim()
+            ? db.products.flatMap((item) => item.variants.map((variant) => ({ product: item, variant })))
+                .find(({ product: item, variant }) =>
+                  item.tenantId === tenant.id &&
+                  variant.sku.toLowerCase() === String(row.sku).trim().toLowerCase())
+            : undefined;
+          if (!existingSku) {
+            unmatchedRows.push({ sku: String(row.sku || ''), barcode: String(row.barcode || '') });
+          } else if (row.barcode && existingSku.variant.barcode &&
+            String(row.barcode).trim() !== existingSku.variant.barcode) {
+            res.status(409).json({ error: `CSV row ${index + 1}: Barcode does not match the existing SKU target.` });
+            return;
+          }
           continue;
         }
         const hasSelectedCatalogIds = Boolean(row.productId || row.variantId);
