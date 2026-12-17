@@ -69,6 +69,7 @@ interface CatalogInventoryViewProps {
   onBulkImportProducts: (payload: {
     tenantId: string;
     upsertBySku: boolean;
+    importMode: 'create_new' | 'restock_existing' | 'restock_or_create';
     rows: Array<{
       title: string;
       category: string;
@@ -186,7 +187,7 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [csvRawText, setCsvRawText] = useState('');
   const [csvFileName, setCsvFileName] = useState('');
-  const upsertBySku = false;
+  const [importMode, setImportMode] = useState<'create_new' | 'restock_existing' | 'restock_or_create'>('create_new');
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [importResult, setImportResult] = useState<BulkImportResult | null>(null);
@@ -387,7 +388,8 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
     try {
       const res = await onBulkImportProducts({
         tenantId: tenant.id,
-        upsertBySku,
+        upsertBySku: false,
+        importMode,
         rows: validCsvRows.map((r) => ({
           title: r.title,
           category: r.category,
@@ -1274,8 +1276,21 @@ export const CatalogInventoryView: React.FC<CatalogInventoryViewProps> = ({
                 />
               </div>
 
-              <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-900">
-                Duplicate SKU or barcode values are rejected. To change an existing item, open that product and submit an explicit edit for Checker approval.
+              <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-3 text-[11px] text-blue-950 space-y-2">
+                <div className="font-semibold">Import behavior</div>
+                <label className="flex items-start gap-2">
+                  <input type="radio" name="csv-import-mode" checked={importMode === 'create_new'} onChange={() => setImportMode('create_new')} className="mt-0.5" />
+                  <span><strong>New products only</strong> — duplicate SKU/barcode is blocked. Existing stock is never changed.</span>
+                </label>
+                <label className="flex items-start gap-2">
+                  <input type="radio" name="csv-import-mode" checked={importMode === 'restock_existing'} onChange={() => setImportMode('restock_existing')} className="mt-0.5" />
+                  <span><strong>Restock existing only</strong> — match by SKU or barcode and add the CSV quantity to current stock. Unknown items are rejected.</span>
+                </label>
+                <label className="flex items-start gap-2">
+                  <input type="radio" name="csv-import-mode" checked={importMode === 'restock_or_create'} onChange={() => setImportMode('restock_or_create')} className="mt-0.5" />
+                  <span><strong>Restock matches + create new unmatched</strong> — matched items receive additive stock; unmatched rows create new products after identity checks.</span>
+                </label>
+                <p className="text-[10px] text-blue-800">If SKU and barcode point to different items, or product/variant/unit details differ, the row is blocked for manual review. Restock never overwrites the existing selling price or stock balance.</p>
               </div>
 
               {parsedCsvRows.length > 0 && (
