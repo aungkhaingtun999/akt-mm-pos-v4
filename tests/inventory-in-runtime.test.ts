@@ -381,6 +381,23 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
       allocation.id === 'runtime-tenant-backup-allocation'
     ));
 
+    // A valid checksum does not make malformed or cross-variant FIFO references restorable.
+    const invalidBatchBackup = structuredClone(tenantBackup);
+    invalidBatchBackup.tenantData.inventoryBatches[0].productId = 'cross-tenant-or-missing-product';
+    invalidBatchBackup.sha256 = createHash('sha256')
+      .update(JSON.stringify(invalidBatchBackup.tenantData, null, 2), 'utf-8')
+      .digest('hex');
+    const invalidBatchRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', invalidBatchBackup);
+    assert.equal(invalidBatchRestore.status, 400);
+
+    const invalidAllocationBackup = structuredClone(tenantBackup);
+    invalidAllocationBackup.tenantData.inventoryBatchAllocations[0].batchId = 'missing-source-batch';
+    invalidAllocationBackup.sha256 = createHash('sha256')
+      .update(JSON.stringify(invalidAllocationBackup.tenantData, null, 2), 'utf-8')
+      .digest('hex');
+    const invalidAllocationRestore = await request('/api/tenant-backup/restore', checkerToken, 'POST', invalidAllocationBackup);
+    assert.equal(invalidAllocationRestore.status, 400);
+
     // Backward compatibility: a pre-FIFO version-1 tenant backup has no batch collections.
     // Restore must reconstruct a clearly marked aggregate opening lot, not silently lose stock.
     const legacyTenantBackup = structuredClone(tenantBackup);
