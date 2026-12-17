@@ -680,6 +680,41 @@ function recordAudit(
   }
 }
 
+function recordInventoryBatchReceipt(
+  db: PosDatabase,
+  product: Product,
+  variant: ProductVariant,
+  quantity: number,
+  referenceId: string,
+  source: 'legacy_opening' | 'purchase_in' | 'return_restock' | 'adjustment',
+  metadata: { supplier?: string; batchNo?: string; expiryDate?: string } = {},
+): void {
+  if (!Number.isSafeInteger(quantity) || quantity <= 0) return;
+  if (!Array.isArray(db.inventoryBatches)) db.inventoryBatches = [];
+  db.inventoryBatches.push(receiveInventoryBatch({
+    tenantId: product.tenantId, productId: product.id, variantId: variant.id,
+    receivedAt: new Date().toISOString(), receivedQty: quantity, unitCostMmk: variant.costMmk,
+    referenceId, source, ...metadata,
+  }));
+}
+
+function consumeInventoryBatchQuantity(
+  db: PosDatabase,
+  tenantId: string,
+  productId: string,
+  variantId: string,
+  quantity: number,
+  referenceId: string,
+  includeExpired = true,
+): void {
+  if (!Number.isSafeInteger(quantity) || quantity <= 0) throw new Error('Batch depletion quantity must be a positive whole number.');
+  const result = consumeFifoBatches(db.inventoryBatches || [], {
+    tenantId, productId, variantId, quantity, referenceId,
+    orderLineId: `adjustment_${crypto.randomUUID()}`, includeExpired,
+  });
+  db.inventoryBatches = result.batches;
+}
+
 function appendItemLedger(
   db: PosDatabase,
   entry: Omit<ItemLedgerEntry, 'id' | 'createdAt'> & { createdAt?: string }
@@ -767,7 +802,10 @@ function applyInventoryApproval(
         taxExempt: Boolean(body.taxExempt), expiryDate: body.expiryDate || undefined, modifiers: body.modifiers?.length ? body.modifiers : undefined,
         variants, createdAt: new Date().toISOString() };
       db.products.push(product);
-      for (const variant of variants) ledger(product, variant, 'opening_stock', variant.inventoryQty, 'MC-APPROVED-CREATE', 'Initial stock via approved product creation');
+      for (const variant of variants) {
+        recordInventoryBatchReceipt(db, product, variant, variant.inventoryQty, 'MC-APPROVED-CREATE', 'legacy_opening');
+        ledger(product, variant, 'opening_stock', variant.inventoryQty, 'MC-APPROVED-CREATE', 'Initial stock via approved product creation');
+      }
       break;
     }
     case 'product_update': {
@@ -2285,6 +2323,9 @@ export async function startServer() {
     db.locations.push({ id: newTenant.stockLocationId, tenantId: newTenant.id, name: 'Main Branch', code: 'MAIN', isActive: true, createdAt: newTenant.createdAt });
     const starterProducts = createStarterProductsForTenant(newTenant);
     db.products.push(...starterProducts);
+    for (const product of starterProducts) for (const variant of product.variants) {
+      recordInventoryBatchReceipt(db, product, variant, variant.inventoryQty, 'TENANT-STARTER-OPENING', 'legacy_opening');
+    }
 
     db.staff.push({
       id: `stf_${Date.now()}`,
@@ -3041,6 +3082,7 @@ export async function startServer() {
 
     db.products.push(newProduct);
     for (const v of newProduct.variants) {
+      recordInventoryBatchReceipt(db, newProduct, v, v.inventoryQty, 'PRODUCT-CREATE-OPENING', 'legacy_opening');
       appendItemLedger(db, {
         tenantId: tenant.id,
         productId: newProduct.id,
@@ -3357,6 +3399,7 @@ export async function startServer() {
       for (const v of product.variants) {
         const prev = oldVariantQty.get(v.id);
         if (prev === undefined && v.inventoryQty > 0) {
+          recordInventoryBatchReceipt(db, product, v, v.inventoryQty, 'VARIANT-NEW', 'legacy_opening');
           appendItemLedger(db, {
             tenantId: product.tenantId,
             productId: product.id,
@@ -3374,6 +3417,9 @@ export async function startServer() {
             actorName: auth.name,
           });
         } else if (prev !== undefined && v.inventoryQty !== prev) {
+          const delta = v.inventoryQty - prev;
+          if (delta > 0) recordInventoryBatchReceipt(db, product, v, delta, 'EDIT-PROD', 'adjustment');
+          else consumeInventoryBatchQuantity(db, product.tenantId, product.id, v.id, Math.abs(delta), 'EDIT-PROD', true);
           appendItemLedger(db, {
             tenantId: product.tenantId,
             productId: product.id,
