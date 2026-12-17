@@ -64,6 +64,20 @@ test('fresh seeded database has FIFO opening batches matching every positive sto
   }
 });
 
+test('refund restore cannot increase a source batch above its received quantity', () => {
+  const consumed = consumeFifoBatches(base, {
+    tenantId: 't1', productId: 'p1', variantId: 'v1', quantity: 2,
+    referenceId: 'POS-OVER-RESTORE', orderLineId: 'line-over-restore',
+    asOf: new Date('2026-02-10T00:00:00.000Z'),
+  });
+  const tamperedBatches = consumed.batches.map((batch) =>
+    batch.id === 'b-old' ? { ...batch, remainingQty: batch.receivedQty } : batch
+  );
+  assert.throws(() => restoreBatchAllocations(tamperedBatches, consumed.allocations, {
+    tenantId: 't1', productId: 'p1', variantId: 'v1', orderLineId: 'line-over-restore', quantity: 1,
+  }), /exceed the original batch received quantity/u);
+});
+
 test('refund restore fails closed when an original source batch is missing', () => {
   const consumed = consumeFifoBatches(base, {
     tenantId: 't1', productId: 'p1', variantId: 'v1', quantity: 7,
