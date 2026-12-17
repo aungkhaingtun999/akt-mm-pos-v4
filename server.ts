@@ -2063,7 +2063,79 @@ export async function startServer() {
     const allocationExceedsBatchDepletion = backupBatches.some((batch) =>
       (unreturnedQuantityByBatch.get(batch.id) || 0) > batch.receivedQty - batch.remainingQty
     );
-    if (invalidAllocation || allocationExceedsBatchDepletion) {
+
+    // The order-line snapshot and allocation ledger are two copies of the same
+    // sale provenance. Validate both directions so a re-checksummed backup cannot
+    // silently detach a refund from its original FIFO lots.
+    const backupOrders = (rawTenantData.orders ?? []) as Order[];
+    const orderByDisplayId = new Map<string, Order>();
+    let invalidOrderAllocationSnapshot = false;
+    for (const order of backupOrders) {
+      if (!order || order.tenantId !== auth.tenantId || typeof order.displayId !== 'string' ||
+          orderByDisplayId.has(order.displayId) || !Array.isArray(order.items)) {
+        invalidOrderAllocationSnapshot = true;
+        continue;
+      }
+      orderByDisplayId.set(order.displayId, order);
+    }
+    const ledgerByOrderLine = new Map<string, Map<string, { quantity: number; unitCostMmk: number }>>();
+    for (const allocation of backupAllocations) {
+      const order = orderByDisplayId.get(allocation.referenceId);
+      const line = order?.items.find((item) => item.id === allocation.orderLineId);
+      if (!order || !line || line.productId !== allocation.productId ||
+          line.variantId !== allocation.variantId || line.quantity < allocation.quantity) {
+        invalidOrderAllocationSnapshot = true;
+        continue;
+      }
+      const lineKey = `${allocation.referenceId}::${allocation.orderLineId}`;
+      const byBatch = ledgerByOrderLine.get(lineKey) || new Map<string, { quantity: number; unitCostMmk: number }>();
+      const existing = byBatch.get(allocation.batchId);
+      if (existing && existing.unitCostMmk !== allocation.unitCostMmk) {
+        invalidOrderAllocationSnapshot = true;
+      }
+      byBatch.set(allocation.batchId, {
+        quantity: (existing?.quantity || 0) + allocation.quantity,
+        unitCostMmk: allocation.unitCostMmk,
+      });
+      ledgerByOrderLine.set(lineKey, byBatch);
+    }
+    for (const order of backupOrders) {
+      for (const line of order.items) {
+        const lineKey = `${order.displayId}::${line.id}`;
+        const ledgerAllocations = ledgerByOrderLine.get(lineKey) || new Map<string, { quantity: number; unitCostMmk: number }>();
+        const snapshot = Array.isArray(line.batchAllocations) ? line.batchAllocations : [];
+        const snapshotByBatch = new Map<string, { quantity: number; unitCostMmk: number }>();
+        for (const allocation of snapshot) {
+          if (!allocation || typeof allocation.batchId !== 'string' ||
+              !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0 ||
+              !Number.isSafeInteger(allocation.unitCostMmk) || allocation.unitCostMmk < 0) {
+            invalidOrderAllocationSnapshot = true;
+            continue;
+          }
+          const existing = snapshotByBatch.get(allocation.batchId);
+          snapshotByBatch.set(allocation.batchId, {
+            quantity: (existing?.quantity || 0) + allocation.quantity,
+            unitCostMmk: allocation.unitCostMmk,
+          });
+        }
+        if (ledgerAllocations.size !== snapshotByBatch.size) {
+          if (ledgerAllocations.size > 0 || snapshotByBatch.size > 0) invalidOrderAllocationSnapshot = true;
+          continue;
+        }
+        for (const [batchId, ledgerAllocation] of ledgerAllocations) {
+          const orderSnapshot = snapshotByBatch.get(batchId);
+          if (!orderSnapshot || orderSnapshot.quantity !== ledgerAllocation.quantity ||
+              orderSnapshot.unitCostMmk !== ledgerAllocation.unitCostMmk) {
+            invalidOrderAllocationSnapshot = true;
+          }
+        }
+        if (snapshotByBatch.size > 0 &&
+            snapshotByBatch.values().reduce((total, item) => total + item.quantity, 0) !== line.quantity) {
+          invalidOrderAllocationSnapshot = true;
+        }
+      }
+    }
+    if (invalidAllocation || allocationExceedsBatchDepletion || invalidOrderAllocationSnapshot) {
       res.status(400).json({ error: 'Backup validation failed: FIFO allocations contain duplicate IDs, invalid quantities/costs, or mismatched source-batch references.' });
       return;
     }
