@@ -15,11 +15,11 @@ export type ExistingVariantMatch = {
 };
 
 export function normalizeSkuIdentity(value: unknown): string {
-  return String(value ?? '').trim().replace(/\\s+/g, '').toUpperCase();
+  return String(value ?? '').trim().replace(/\s+/g, '').toUpperCase();
 }
 
 export function normalizeBarcodeIdentity(value: unknown): string {
-  return String(value ?? '').trim().replace(/\\s+/g, '');
+  return String(value ?? '').trim().replace(/\s+/g, '');
 }
 
 /**
