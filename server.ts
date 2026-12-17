@@ -2816,6 +2816,11 @@ export async function startServer() {
       if (!rows.length || rows.length > 2000) { res.status(400).json({ error: 'CSV import must contain 1 to 2,000 rows.' }); return; }
       const beforeBySku: Record<string, ProductVariant> = {};
       for (const row of rows) {
+        // Inventory In rows already carry tenant-scoped product/variant IDs and
+        // are revalidated against their selected catalog snapshot at approval.
+        // Do not apply the legacy SKU-only snapshot guard to these rows: duplicate
+        // SKUs can legitimately belong to a different explicitly selected variant.
+        if (row.productId || row.variantId) continue;
         const sku = String(row.sku || '').trim().toLowerCase();
         if (!sku) continue;
         const match = db.products.flatMap((p) => p.variants.map((v) => ({ p, v }))).find(({ p, v }) => p.tenantId === tenant.id && v.sku.toLowerCase() === sku);
