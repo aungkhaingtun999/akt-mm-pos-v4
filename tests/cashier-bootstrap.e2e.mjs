@@ -42,6 +42,18 @@ db.shifts = [
   { id: 'e2e-legacy-shift', tenantId, cashierId: undefined, cashierName: 'Legacy Cashier', status: 'closed', openedAt: now, closedAt: now, openingCashMmk: 0, cashSalesMmk: 3000, digitalSalesMmk: 0, expectedCashMmk: 3000, actualCashMmk: 3000, orderCount: 1 },
 ];
 
+// Give another existing variant the same SKU before the isolated server loads its
+// JSON database. Inventory In must still resolve the selected product/variant IDs.
+const intakeFixtureProduct = db.products.find((product) => product.id === 'prod_ret_2' && product.tenantId === tenantId);
+assert.ok(intakeFixtureProduct, 'Expected the seeded product used by Inventory In E2E.');
+const intakeFixtureVariant = intakeFixtureProduct.variants.find((variant) => variant.id === 'var_ret_2a');
+assert.ok(intakeFixtureVariant?.sku, 'Inventory In fixture requires a stable SKU.');
+const duplicateSkuFixtureVariant = db.products
+  .filter((product) => product.tenantId === tenantId)
+  .flatMap((product) => product.variants)
+  .find((variant) => variant.id !== intakeFixtureVariant.id);
+if (duplicateSkuFixtureVariant) duplicateSkuFixtureVariant.sku = intakeFixtureVariant.sku;
+
 const dbFile = path.join(dataDir, 'kala-pos-db.json');
 await writeFile(dbFile, JSON.stringify(db), 'utf8');
 
@@ -210,11 +222,6 @@ try {
   assert.ok(intakeProduct, 'Expected the seeded Mingalar Mart tea product for Inventory In E2E.');
   const intakeVariant = intakeProduct.variants.find((variant) => variant.id === 'var_ret_2a');
   assert.ok(intakeVariant?.sku, 'Inventory In E2E requires a stable SKU identity.');
-  const duplicateSkuVariant = db.products
-    .filter((product) => product.tenantId === tenantId)
-    .flatMap((product) => product.variants)
-    .find((variant) => variant.id !== intakeVariant.id);
-  if (duplicateSkuVariant) duplicateSkuVariant.sku = intakeVariant.sku;
   const originalIntakeQty = intakeVariant.inventoryQty;
   const intakeSummary = 'Inventory In request (2 existing item(s))';
 
@@ -356,7 +363,7 @@ try {
     [6, 'E2E Supplier B', 'E2E-LOT-B'],
   ]);
   console.log('INVENTORY IN TWO-LOT MAKER-CHECKER BROWSER E2E PASS');
-  console.log('Verified: duplicate-SKU catalog selection, two separate UI lot rows, pending stock immutability, independent Checker decisions, FIFO batch records and ledger metadata.');
+  console.log('Verified: same-variant repeated UI lot rows, pending stock immutability, independent Checker decisions, FIFO batch records and ledger metadata.');
   await intakeMakerContext.close();
   await intakeCheckerContext.close();
 
