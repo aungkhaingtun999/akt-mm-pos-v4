@@ -456,6 +456,28 @@ test('Inventory In Maker-to-Checker HTTP flow creates separate lots and adds sto
       legacyRestoredDb.products.find((item: any) => item.id === product.id).variants.find((item: any) => item.id === variant.id).inventoryQty);
     assert.ok(legacyRestoredBatches.every((batch: any) => batch.source === 'legacy_opening'));
     assert.equal(legacyRestoredDb.inventoryBatchAllocations.filter((allocation: any) => allocation.tenantId === tenantId).length, 0);
+
+    // Product deletion must not orphan historical FIFO batch references, even
+    // when the remaining quantity is zero or the batch is a legacy opening layer.
+    const deleteWithBatchHistory = await request('/api/inventory-approvals', makerToken, 'POST', {
+      action: 'product_delete',
+      tenantId,
+      productId: product.id,
+      payload: { productId: product.id },
+      summary: 'Attempt to delete a product with retained FIFO history',
+    });
+    assert.equal(deleteWithBatchHistory.status, 201, JSON.stringify(deleteWithBatchHistory.body));
+    const blockedDelete = await request(
+      `/api/inventory-approvals/${deleteWithBatchHistory.body.request.id}/review`,
+      checkerToken,
+      'POST',
+      { decision: 'approve', note: 'Historical FIFO references must remain restorable.' },
+    );
+    assert.equal(blockedDelete.status, 409);
+    assert.match(String(blockedDelete.body.error), /inventory batch or sale allocation history exists/i);
+    const afterBlockedDelete = await readDb();
+    assert.ok(afterBlockedDelete.products.some((item: any) => item.id === product.id),
+      'Checker approval must retain the product while FIFO history references it');
   } finally {
     if (server && server.exitCode === null) {
       server.kill('SIGTERM');
