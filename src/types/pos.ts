@@ -266,6 +266,7 @@ export interface InventoryBatchAllocation {
   referenceId: string;
   orderLineId: string;
   quantity: number;
+  restoredQty?: number;
   unitCostMmk: number;
   createdAt: string;
 }
