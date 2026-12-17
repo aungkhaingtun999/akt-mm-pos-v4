@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Search, Trash2, X, PackagePlus } from 'lucide-react';
-import type { Product, ProductVariant, Tenant } from '../types/pos';
+import type { InventoryBatch, Product, ProductVariant, Tenant } from '../types/pos';
 
 type IntakeRow = {
   productId: string;
@@ -37,13 +37,14 @@ type BulkImportPayload = {
 interface InventoryInModalProps {
   tenant: Tenant;
   products: Product[];
+  inventoryBatches: InventoryBatch[];
   onClose: () => void;
   onSubmit: (payload: BulkImportPayload) => Promise<unknown>;
   onSubmitted: (message: string) => void;
 }
 
 export const InventoryInModal: React.FC<InventoryInModalProps> = ({
-  tenant, products, onClose, onSubmit, onSubmitted,
+  tenant, products, inventoryBatches, onClose, onSubmit, onSubmitted,
 }) => {
   const [query, setQuery] = useState('');
   const [selection, setSelection] = useState('');
@@ -183,6 +184,21 @@ export const InventoryInModal: React.FC<InventoryInModalProps> = ({
                   <div className="truncate text-xs font-semibold text-slate-900">{product.title} · {variant.title}</div>
                   <div className="truncate text-[11px] text-slate-500">SKU {variant.sku || '—'} · Barcode {variant.barcode || '—'} · Current stock {variant.inventoryQty} {product.unit || 'pcs'}</div>
                   <div className="text-[10px] text-slate-400">Product identity and selling price are locked.</div>
+                  <div className="mt-2 space-y-1">
+                    {inventoryBatches.filter((batch) => batch.tenantId === tenant.id && batch.productId === product.id && batch.variantId === variant.id && batch.remainingQty > 0)
+                      .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt))
+                      .map((batch) => (
+                        <div key={batch.id} className="flex flex-wrap gap-x-2 text-[10px] text-slate-500">
+                          <span>Lot: {batch.batchNo || 'Legacy / unlabelled'}</span>
+                          <span>Remaining: {batch.remainingQty}</span>
+                          <span>Cost: {batch.unitCostMmk.toLocaleString()} MMK</span>
+                          <span>Expiry: {batch.expiryDate || 'Not recorded'}</span>
+                          {batch.expiryDate && batch.expiryDate < new Date().toISOString().slice(0, 10) && <span className="font-semibold text-red-600">Expired</span>}
+                        </div>
+                      ))}
+                    {inventoryBatches.filter((batch) => batch.tenantId === tenant.id && batch.productId === product.id && batch.variantId === variant.id && batch.remainingQty > 0).length === 0 &&
+                      <div className="text-[10px] text-amber-700">No recorded batch balance. Review stock migration before selling.</div>}
+                  </div>
                 </div>
                 <label className="text-[10px] text-slate-500">Add quantity
                   <input type="number" min="1" step="1" inputMode="numeric" value={row.quantity} onChange={(event) => updateRow(index, { quantity: event.target.value })} className="mt-1 w-full rounded border border-slate-200 px-2 py-2 text-xs text-slate-900" />
