@@ -236,3 +236,24 @@ test('each per-variant review records an identifiable audit action and actor', (
   assert.match(review, /checkerName: auth\.name/u);
   assert.match(review, /reviewedAt/u);
 });
+
+
+test('CSV bulk-import approval requests render a readable row review instead of raw JSON', () => {
+  assert.ok(queue.includes("request.action === 'bulk_import'"));
+  assert.match(queue, /CSV Import Review/u);
+  for (const label of ['Product', 'Category', 'Variant', 'SKU', 'Barcode', 'Unit', 'Supplier', 'Batch', 'Description', 'Price (MMK)', 'Cost (MMK)', 'Opening stock']) {
+    assert.ok(queue.includes(label), `Missing CSV review column: ${label}`);
+  }
+  assert.match(queue, /No import rows were found in this request/u);
+  assert.match(queue, /Review the imported values above before approving/u);
+  const bulkImportBranch = queue.indexOf("request.action === 'bulk_import'");
+  const rawFallback = queue.indexOf('JSON.stringify(request.payload, null, 2)');
+  assert.ok(bulkImportBranch >= 0 && rawFallback > bulkImportBranch, 'bulk_import must have a dedicated renderer before the generic fallback');
+});
+
+test('bulk-import review displays the fields actually submitted by the CSV importer', () => {
+  for (const field of ['title', 'category', 'variantTitle', 'sku', 'barcode', 'unit', 'supplier', 'batchNo', 'description', 'priceMmk', 'costMmk', 'inventoryQty']) {
+    assert.ok(catalog.includes(field), `CSV importer is missing ${field}`);
+    assert.ok(queue.includes(field), `Approval review is missing ${field}`);
+  }
+});

@@ -322,7 +322,66 @@ export const InventoryApprovalQueue: React.FC<InventoryApprovalQueueProps> = ({
                       )}
                     </div>
                   </div>
-                ) : request.action === 'pricing_rule_upsert' ? (() => {
+                 ) : request.action === 'bulk_import' ? (() => {
+                  const rows = Array.isArray(request.payload.rows)
+                    ? request.payload.rows as Array<Record<string, unknown>> : [];
+                  const columns: Array<{ key: string; label: string }> = [
+                    { key: 'title', label: 'Product' },
+                    { key: 'category', label: 'Category' },
+                    { key: 'variantTitle', label: 'Variant' },
+                    { key: 'sku', label: 'SKU' },
+                    { key: 'barcode', label: 'Barcode' },
+                    { key: 'unit', label: 'Unit' },
+                    { key: 'supplier', label: 'Supplier' },
+                    { key: 'batchNo', label: 'Batch' },
+                    { key: 'description', label: 'Description' },
+                    { key: 'priceMmk', label: 'Price (MMK)' },
+                    { key: 'costMmk', label: 'Cost (MMK)' },
+                    { key: 'inventoryQty', label: 'Opening stock' },
+                  ];
+                  const display = (value: unknown) => value === undefined || value === null || value === ''
+                    ? '—'
+                    : typeof value === 'number'
+                      ? value.toLocaleString('en-US')
+                      : String(value);
+                  return (
+                    <div className="mt-4 space-y-3 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">CSV Import Review</span>
+                        <span className="rounded-full bg-white px-2.5 py-1 text-[10px] font-semibold text-slate-600">
+                          {rows.length} row(s) · {request.payload.upsertBySku === true ? 'Update matching SKU' : 'Create new products'}
+                        </span>
+                      </div>
+                      {rows.length === 0 ? (
+                        <p className="rounded-lg bg-white p-3 text-xs text-amber-700">No import rows were found in this request. Do not approve until the request is checked.</p>
+                      ) : (
+                        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                          <table className="w-full min-w-[1050px] text-left text-xs">
+                            <thead className="bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                              <tr>
+                                <th className="px-3 py-2">#</th>
+                                {columns.map((column) => <th key={column.key} className="px-3 py-2 whitespace-nowrap">{column.label}</th>)}
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {rows.map((row, index) => (
+                                <tr key={index} className="align-top hover:bg-slate-50/70">
+                                  <td className="px-3 py-2 font-mono text-slate-400">{index + 1}</td>
+                                  {columns.map((column) => (
+                                    <td key={column.key} className="max-w-[220px] break-words px-3 py-2 text-slate-700">
+                                      {display(row[column.key])}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                      <p className="text-[10px] text-slate-500">Review the imported values above before approving. This preview does not modify product or stock records.</p>
+                    </div>
+                  );
+                })() : request.action === 'pricing_rule_upsert' ? (() => {
                   const payload = request.payload;
                   const before = request.beforeSnapshot || {};
                   const kindLabels: Record<string, string> = {
