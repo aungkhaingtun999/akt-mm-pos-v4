@@ -520,6 +520,7 @@ export default function App() {
   const handleBulkImportProducts = async (payload: {
     tenantId: string;
     upsertBySku: boolean;
+    importMode: 'create_new' | 'restock_existing' | 'restock_or_create';
     rows: Array<{
       title: string;
       category: string;
