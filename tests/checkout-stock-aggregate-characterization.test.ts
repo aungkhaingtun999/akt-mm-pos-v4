@@ -16,7 +16,7 @@ let dataDir = '';
 let port = 0;
 let server: ChildProcess | undefined;
 let makerToken = '';
-let createInitialDatabase: (() => any) | undefined;
+let serverOutput = '';
 
 async function unusedPort(): Promise<number> {
   const listener = net.createServer();
@@ -30,31 +30,32 @@ async function unusedPort(): Promise<number> {
 
 const dbPath = () => path.join(dataDir, 'kala-pos-db.json');
 const readDb = async () => JSON.parse(await readFile(dbPath(), 'utf8'));
-const writeDb = async (db: any) => writeFile(dbPath(), JSON.stringify(db, null, 2), 'utf8');
+const writeDb = async (db: unknown) => writeFile(dbPath(), JSON.stringify(db, null, 2), 'utf8');
 
 async function waitForServer(child: ChildProcess): Promise<void> {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`Isolated test server exited with code ${child.exitCode}.`);
+    if (child.exitCode !== null) {
+      throw new Error(`Isolated test server exited with code ${child.exitCode}. Output: ${serverOutput}`);
+    }
     try {
       const response = await fetch(`http://127.0.0.1:${port}/api/auth/status`);
       if (response.ok) return;
     } catch { /* wait for startup */ }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error('Isolated test server did not become ready.');
+  throw new Error(`Isolated test server did not become ready. Output: ${serverOutput}`);
 }
 
 before(async () => {
   dataDir = await mkdtemp(path.join(os.tmpdir(), 'akt-mm-checkout-stock-aggregate-'));
   port = await unusedPort();
 
-  const [{ createInitialDatabase: createDb }, { signSessionToken }] = await Promise.all([
+  const [{ createInitialDatabase }, { signSessionToken }] = await Promise.all([
     import('../server/seed.ts'),
     import('../server/auth.ts'),
   ]);
-  createInitialDatabase = createDb;
-  const db = createDb();
+  const db = createInitialDatabase();
   const maker = db.staff.find((member: any) => member.id === makerId);
   const product = db.products.find((item: any) => item.id === productId && item.tenantId === tenantId);
   const variant = product?.variants.find((item: any) => item.id === variantId);
@@ -79,8 +80,10 @@ before(async () => {
       SUPABASE_SECRET_KEY: '',
       SUPABASE_SERVICE_ROLE_KEY: '',
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  server.stdout?.on('data', (chunk: Buffer) => { serverOutput = (serverOutput + chunk.toString()).slice(-8000); });
+  server.stderr?.on('data', (chunk: Buffer) => { serverOutput = (serverOutput + chunk.toString()).slice(-8000); });
   await waitForServer(server);
 });
 
@@ -95,11 +98,10 @@ after(async () => {
   if (dataDir) await rm(dataDir, { recursive: true, force: true });
 });
 
-test('characterization: duplicate cart lines can sell more than aggregate available stock', async () => {
-  assert.ok(createInitialDatabase);
+test('checkout rejects duplicate cart lines whose aggregate quantity exceeds available stock without changing data', async () => {
   const before = await readDb();
-  const beforeProduct = before.products.find((item: any) => item.id === productId);
-  const beforeVariant = beforeProduct.variants.find((item: any) => item.id === variantId);
+  const beforeVariant = before.products.find((item: any) => item.id === productId)
+    .variants.find((item: any) => item.id === variantId);
   assert.equal(beforeVariant.inventoryQty, 5);
 
   const response = await fetch(`http://127.0.0.1:${port}/api/orders`, {
@@ -108,7 +110,7 @@ test('characterization: duplicate cart lines can sell more than aggregate availa
     body: JSON.stringify({
       checkoutRequestId: 'a7000000-0000-4000-8000-000000000001',
       tenantId,
-      customerName: 'Synthetic Aggregate Stock Reproduction',
+      customerName: 'Synthetic Aggregate Stock Regression',
       paymentMethod: 'cash',
       discountMmk: 0,
       items: [
@@ -119,18 +121,9 @@ test('characterization: duplicate cart lines can sell more than aggregate availa
   });
   const result = await response.json() as any;
 
-  // This test intentionally characterizes the currently observed defect.
-  // After the production fix, replace these assertions with the safe contract:
-  // HTTP 400, unchanged stock=5, no order, and no sale ledger entries.
-  assert.equal(response.status, 201, JSON.stringify(result));
-  assert.equal(result.order.items.reduce((sum: number, item: any) => sum + item.quantity, 0), 8);
+  assert.equal(response.status, 400, JSON.stringify(result));
+  assert.match(String(result.error || ''), /aggregate stock/i);
 
   const after = await readDb();
-  const afterVariant = after.products.find((item: any) => item.id === productId)
-    .variants.find((item: any) => item.id === variantId);
-  assert.equal(afterVariant.inventoryQty, 0);
-  const saleEntries = after.itemLedger.filter((entry: any) =>
-    entry.referenceId === result.order.displayId && entry.type === 'sale'
-  );
-  assert.equal(saleEntries.reduce((sum: number, entry: any) => sum + Math.abs(entry.qtyDelta), 0), 8);
+  assert.deepEqual(after, before, 'rejected checkout must not mutate orders, stock, ledgers, shifts, customers, or any other persisted data');
 });
