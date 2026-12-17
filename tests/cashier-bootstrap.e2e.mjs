@@ -310,6 +310,11 @@ try {
   intakeCheckerPage.on('crash', () => console.error('E2E: Inventory In Checker page crashed'));
   intakeCheckerPage.on('pageerror', (error) => console.error('E2E INVENTORY CHECKER PAGE ERROR:', error.message));
   intakeCheckerPage.on('console', (message) => { if (message.type() === 'error') console.error('E2E INVENTORY CHECKER CONSOLE ERROR:', message.text()); });
+  intakeCheckerPage.on('framenavigated', (frame) => { if (frame === intakeCheckerPage.mainFrame()) console.log('E2E: Inventory In Checker main-frame navigation:', frame.url()); });
+  await intakeCheckerPage.addInitScript(() => {
+    window.addEventListener('beforeunload', () => console.error('E2E INVENTORY CHECKER beforeunload fired'));
+    window.addEventListener('pagehide', () => console.error('E2E INVENTORY CHECKER pagehide fired'));
+  });
   browser.on('disconnected', () => console.error('E2E: Chromium browser disconnected during Inventory In Checker flow'));
   intakeCheckerPage.setDefaultTimeout(12000);
   console.log('E2E: Inventory In Checker navigating to login');
