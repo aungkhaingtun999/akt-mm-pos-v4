@@ -240,6 +240,36 @@ export type ItemLedgerEntryType =
   | 'adjustment'
   | 'csv_import';
 
+export interface InventoryBatch {
+  id: string;
+  tenantId: string;
+  productId: string;
+  variantId: string;
+  batchNo?: string;
+  supplier?: string;
+  expiryDate?: string;
+  receivedAt: string;
+  receivedQty: number;
+  remainingQty: number;
+  unitCostMmk: number;
+  referenceId: string;
+  source: 'legacy_opening' | 'purchase_in' | 'return_restock' | 'adjustment';
+  locationId?: string;
+}
+
+export interface InventoryBatchAllocation {
+  id: string;
+  batchId: string;
+  tenantId: string;
+  productId: string;
+  variantId: string;
+  referenceId: string;
+  orderLineId: string;
+  quantity: number;
+  unitCostMmk: number;
+  createdAt: string;
+}
+
 export interface ItemLedgerEntry {
   id: string;
   tenantId: string;
@@ -511,7 +541,7 @@ export interface PosDatabase {
   staff: StaffMember[];
   customers: Customer[];
   creditTransactions: CreditTransaction[];
-  itemLedger: ItemLedgerEntry[];
+  itemLedger: ItemLedgerEntry[];\n  /** Explicit lot-level balances; legacy balances are migrated as one legacy opening batch. */\n  inventoryBatches?: InventoryBatch[];\n  /** Immutable batch-to-sale allocation records used for COGS and exact return provenance. */\n  inventoryBatchAllocations?: InventoryBatchAllocation[];
   inventoryApprovalRequests: InventoryApprovalRequest[];
   /** Optional for legacy JSON databases; initialized to [] during load. */
   pricingRules?: PricingRule[];
