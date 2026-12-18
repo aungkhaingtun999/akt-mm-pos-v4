@@ -39,6 +39,9 @@ begin
   if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-one-0001') then
     raise exception 'previous device must be invalid after takeover';
   end if;
+  if public.akt_mm_get_active_staff_session_jti('it_tenant_a', 'it_staff_a') is distinct from 'it-session-device-two-0002' then
+    raise exception 'active session lookup must return the current opaque JTI';
+  end if;
   if not public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-two-0002') then
     raise exception 'new device must validate after takeover';
   end if;
@@ -55,9 +58,9 @@ begin
   if v_ok is distinct from true then raise exception 'another tenant must have an independent session'; end if;
 
   -- Logout revokes only the exact session; a fresh device can then acquire.
-  select public.akt_mm_revoke_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-three-0004') into v_ok;
+  select public.akt_mm_revoke_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-two-0002') into v_ok;
   if v_ok is distinct from true then raise exception 'logout should revoke the current session'; end if;
-  if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-three-0004') then
+  if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-two-0002') then
     raise exception 'revoked session must not validate';
   end if;
   select public.akt_mm_acquire_staff_session(
