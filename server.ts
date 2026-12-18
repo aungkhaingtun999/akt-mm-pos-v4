@@ -5474,7 +5474,7 @@ export async function startServer() {
       res.status(403).json({ error: 'Only Store Owner or Super Admin can modify staff permissions.' });
       return;
     }
-    const member = db.staff.find((s) => s.id === req.params.id);
+    const member = db.staff.find((s) => s.id === req.params.id && (auth.role === 'super_admin' || s.tenantId === auth.tenantId));
     if (!member) {
       res.status(404).json({ error: 'Staff member not found.' });
       return;
@@ -5578,7 +5578,7 @@ export async function startServer() {
       res.status(403).json({ error: 'Only Store Owner or Super Admin can remove staff.' });
       return;
     }
-    const member = db.staff.find((s) => s.id === req.params.id);
+    const member = db.staff.find((s) => s.id === req.params.id && (auth.role === 'super_admin' || s.tenantId === auth.tenantId));
     if (!member) {
       res.status(404).json({ error: 'Staff member not found.' });
       return;
