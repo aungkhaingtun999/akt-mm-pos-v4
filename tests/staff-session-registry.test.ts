@@ -24,6 +24,7 @@ test('staff session registry acquires, validates, and revokes a tenant-scoped se
     const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
     calls.push({ url, body });
     if (url.endsWith('/akt_mm_acquire_staff_session_result')) return response('acquired');
+    if (url.endsWith('/akt_mm_takeover_staff_session')) return response(true);
     if (url.endsWith('/akt_mm_validate_staff_session')) return response(true);
     if (url.endsWith('/akt_mm_revoke_staff_session')) return response(true);
     if (url.endsWith('/akt_mm_revoke_staff_sessions_for_user')) return response(true);
@@ -36,17 +37,20 @@ test('staff session registry acquires, validates, and revokes a tenant-scoped se
   });
 
   assert.equal(await registry.acquire(identity), 'acquired');
+  assert.equal(await registry.takeover(identity), true);
   assert.equal(await registry.validate({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
   assert.equal(await registry.revoke({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
   assert.equal(await registry.revokeUser('tenant_a', 'staff_a'), true);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
   assert.equal(calls[0].body.p_tenant_id, 'tenant_a');
   assert.equal(calls[0].body.p_user_id, 'staff_a');
   assert.equal(calls[0].body.p_session_jti, identity.sessionJti);
-  assert.equal(calls[1].body.p_tenant_id, 'tenant_a');
-  assert.equal(calls[3].url.endsWith('/akt_mm_revoke_staff_sessions_for_user'), true);
-  assert.equal(calls[3].body.p_tenant_id, 'tenant_a');
-  assert.equal(calls[3].body.p_user_id, 'staff_a');
+  assert.equal(calls[1].url.endsWith('/akt_mm_takeover_staff_session'), true);
+  assert.equal(calls[1].body.p_session_jti, identity.sessionJti);
+  assert.equal(calls[2].body.p_tenant_id, 'tenant_a');
+  assert.equal(calls[4].url.endsWith('/akt_mm_revoke_staff_sessions_for_user'), true);
+  assert.equal(calls[4].body.p_tenant_id, 'tenant_a');
+  assert.equal(calls[4].body.p_user_id, 'staff_a');
 });
 
 test('staff session registry fails closed on Supabase errors', async () => {
