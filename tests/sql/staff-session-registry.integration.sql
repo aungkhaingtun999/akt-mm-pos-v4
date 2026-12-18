@@ -32,7 +32,7 @@ begin
 
   -- Explicit takeover replaces the active session under the same per-user advisory lock.
   select public.akt_mm_takeover_staff_session(
-    'it_tenant_a', 'it_staff_a', 'it-session-device-two-0002',
+    'it_tenant_a', 'it_staff_a', 'it-session-device-one-0001', 'it-session-device-two-0002',
     v_now + interval '1 second', v_now + interval '12 hours'
   ) into v_ok;
   if v_ok is distinct from true then raise exception 'confirmed takeover should replace the active session'; end if;
@@ -43,9 +43,9 @@ begin
     raise exception 'new device must validate after takeover';
   end if;
   if public.akt_mm_takeover_staff_session(
-    'it_tenant_a', 'it_staff_a', 'it-session-device-three-0004',
+    'it_tenant_a', 'it_staff_a', 'it-session-device-one-0001', 'it-session-device-three-0004',
     v_now + interval '2 seconds', v_now + interval '12 hours'
-  ) is distinct from true then raise exception 'a second explicit takeover should atomically replace the current session'; end if;
+  ) is distinct from false then raise exception 'stale concurrent takeover must not replace the winning session'; end if;
 
   -- The same staff identifier in another tenant has an independent slot.
   select public.akt_mm_acquire_staff_session(
@@ -107,11 +107,15 @@ begin
      or has_table_privilege('authenticated', 'public.akt_mm_active_staff_sessions', 'select') then
     raise exception 'browser roles must not have table read access';
   end if;
-  if has_function_privilege('anon', 'public.akt_mm_takeover_staff_session(text,text,text,timestamptz,timestamptz)', 'execute')
-     or has_function_privilege('authenticated', 'public.akt_mm_takeover_staff_session(text,text,text,timestamptz,timestamptz)', 'execute') then
+  if has_function_privilege('anon', 'public.akt_mm_get_active_staff_session_jti(text,text)', 'execute')
+     or has_function_privilege('authenticated', 'public.akt_mm_get_active_staff_session_jti(text,text)', 'execute') then
+    raise exception 'browser roles must not execute active-session lookup';
+  end if;
+  if has_function_privilege('anon', 'public.akt_mm_takeover_staff_session(text,text,text,text,timestamptz,timestamptz)', 'execute')
+     or has_function_privilege('authenticated', 'public.akt_mm_takeover_staff_session(text,text,text,text,timestamptz,timestamptz)', 'execute') then
     raise exception 'browser roles must not execute the takeover RPC';
   end if;
-  if not has_function_privilege('service_role', 'public.akt_mm_takeover_staff_session(text,text,text,timestamptz,timestamptz)', 'execute') then
+  if not has_function_privilege('service_role', 'public.akt_mm_takeover_staff_session(text,text,text,text,timestamptz,timestamptz)', 'execute') then
     raise exception 'service_role must execute the takeover RPC';
   end if;
   if has_function_privilege('anon', 'public.akt_mm_acquire_staff_session(text,text,text,timestamptz,timestamptz)', 'execute')
