@@ -1,6 +1,6 @@
 -- Neon-only hardening step for the staff-session registry.
--- Prerequisite: apply ../migrations/202612180001_single_active_staff_session.sql
--- in the intended NON-PRODUCTION Neon database first.
+-- Prerequisites: apply migrations 202612180001_single_active_staff_session.sql and
+-- 202612180002_staff_session_acquire_result.sql in the intended NON-PRODUCTION Neon database first.
 --
 -- Run this script as the Neon project/database administrator. It does not
 -- create or modify any application/business-data tables. It changes only
