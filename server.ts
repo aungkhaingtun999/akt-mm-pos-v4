@@ -163,7 +163,7 @@ if (TEST_STAFF_SESSION_REGISTRY_ENABLED) {
   } catch {
     throw new Error('Test staff session registry requires a valid local SUPABASE_URL.');
   }
-  if (!['localhost', '127.0.0.1', '::1'].includes(registryHost) || !SUPABASE_SERVER_KEY) {
+  if (!['localhost', '127.0.0.1'].includes(registryHost) || !SUPABASE_SERVER_KEY) {
     throw new Error('Test staff session registry is restricted to localhost and requires a test-only key.');
   }
 }
