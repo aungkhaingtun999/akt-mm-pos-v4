@@ -1511,6 +1511,7 @@ export async function startServer() {
       password?: string;
       storeId?: string;
       takeoverConfirmed?: boolean;
+      takeoverExpectedSessionJti?: string;
     };
     const mode = body.mode === 'super_admin' ? 'super_admin' : 'staff';
     const password = typeof body.password === 'string' ? body.password : '';
@@ -1625,7 +1626,7 @@ export async function startServer() {
           const replaced = await staffSessionRegistry.takeover({
             tenantId: session.tenantId, userId: session.sub, sessionJti: session.jti,
             issuedAt: session.iat, expiresAt: session.exp,
-          });
+          }, typeof body.takeoverExpectedSessionJti === 'string' ? body.takeoverExpectedSessionJti : '');
           if (!replaced) {
             res.status(409).json({ error: 'The other device session changed before takeover. Please sign in again.', code: 'STAFF_SESSION_TAKEOVER_STALE' });
             return;
@@ -1638,9 +1639,15 @@ export async function startServer() {
           issuedAt: session.iat, expiresAt: session.exp,
         });
         if (acquired === 'already_active') {
+          const activeSessionJti = await staffSessionRegistry.getActiveSessionJti(session.tenantId, session.sub);
+          if (!activeSessionJti) {
+            res.status(503).json({ error: 'Unable to identify the active session safely. Login was blocked.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+            return;
+          }
           res.status(409).json({
             error: 'This staff account is already signed in on another device. Please sign out from that device before signing in here.',
             code: 'STAFF_ALREADY_SIGNED_IN',
+            activeSessionJti,
           });
           return;
         }
