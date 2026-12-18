@@ -55,6 +55,8 @@ alter function public.akt_mm_revoke_staff_session(text, text, text) owner to akt
 alter function public.akt_mm_revoke_staff_sessions_for_user(text, text) owner to akt_mm_staging_owner;
 
 -- No direct table access for the runtime role. Access is only through the RPCs.
+grant usage on schema public to akt_mm_session_runtime;
+revoke create on schema public from akt_mm_session_runtime;
 revoke all on table public.akt_mm_active_staff_sessions from public, akt_mm_session_runtime;
 revoke all on table public.akt_mm_staff_session_revocations from public, akt_mm_session_runtime;
 
