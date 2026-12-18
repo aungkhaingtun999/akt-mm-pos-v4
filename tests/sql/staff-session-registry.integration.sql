@@ -8,7 +8,6 @@ declare
   v_ok boolean;
   v_revoked_at timestamptz;
   v_status text;
-  v_status text;
 begin
   -- First device acquires the staff slot.
   select public.akt_mm_acquire_staff_session(
@@ -17,12 +16,7 @@ begin
   ) into v_ok;
   if v_ok is distinct from true then raise exception 'first device must acquire the session'; end if;
 
-  -- A second device for the same tenant/user must be rejected.
-  select public.akt_mm_acquire_staff_session_result(
-    'it_tenant_a', 'it_staff_a', 'it-session-device-two-0002',
-    v_now, v_now + interval '12 hours'
-  ) into v_status;
-  if v_status is distinct from 'already_active' then raise exception 'second device must be classified as already_active'; end if;
+  -- A second device for the same tenant/user must be rejected with a distinct result.
   select public.akt_mm_acquire_staff_session_result(
     'it_tenant_a', 'it_staff_a', 'it-session-device-two-0002',
     v_now, v_now + interval '12 hours'
@@ -64,19 +58,19 @@ begin
   -- A login token minted before/during revocation cannot acquire after the admin operation.
   select revoked_at into v_revoked_at from public.akt_mm_staff_session_revocations
    where tenant_id = 'it_tenant_a' and user_id = 'it_staff_a';
-  select public.akt_mm_acquire_staff_session(
+  select public.akt_mm_acquire_staff_session_result(
     'it_tenant_a', 'it_staff_a', 'it-session-raced-before-reset-0006',
     v_revoked_at, v_revoked_at + interval '12 hours'
-  ) into v_ok;
-  if v_ok is distinct from 'recently_revoked' then raise exception 'login minted before administrative revocation must be classified as recently_revoked'; end if;
+  ) into v_status;
+  if v_status is distinct from 'recently_revoked' then raise exception 'login minted before administrative revocation must be classified as recently_revoked'; end if;
 
   -- A fresh login after the short clock-skew guard is allowed.
   v_now := v_revoked_at + interval '6 seconds';
   select public.akt_mm_acquire_staff_session_result(
     'it_tenant_a', 'it_staff_a', 'it-session-after-admin-revoke-0007',
     v_now, v_now + interval '12 hours'
-  ) into v_ok;
-  if v_ok is distinct from 'acquired' then raise exception 'staff must be able to sign in after administrative revocation'; end if;
+  ) into v_status;
+  if v_status is distinct from 'acquired' then raise exception 'staff must be able to sign in after administrative revocation'; end if;
 
   -- Expired registry rows can be atomically replaced by a new session.
   -- Move issued_at back as well, preserving the table's expiry invariant.
