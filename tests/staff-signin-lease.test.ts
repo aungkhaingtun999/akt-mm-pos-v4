@@ -8,6 +8,9 @@ import {
   verifyStaffSignInLease,
   signStaffDeviceProof,
   verifyStaffDeviceProof,
+  verifyAndConsumeStaffDeviceProof,
+  type StaffDeviceChallengeConsumption,
+  type StaffDeviceChallengeStore,
   type StaffSignInLeasePayload,
   type StaffDeviceProofPayload,
 } from '../server/staff-signin-lease.ts';
@@ -230,4 +233,68 @@ test('rejects expired device proof and challenge windows longer than five minute
     makeDeviceProofPayload(deviceKeys.publicKey, { expiresAtMs: payload.issuedAtMs + 300_001 }),
     deviceKeys.privateKey,
   ), /validity interval/u);
+});
+
+
+class OneTimeChallengeStore implements StaffDeviceChallengeStore {
+  private consumed = false;
+  constructor(private readonly expected: Omit<StaffDeviceChallengeConsumption, 'consumedAtMs'>) {}
+
+  async consumeOnce(challenge: StaffDeviceChallengeConsumption): Promise<boolean> {
+    const matches = Object.entries(this.expected).every(([key, value]) =>
+      challenge[key as keyof StaffDeviceChallengeConsumption] === value);
+    if (!matches || this.consumed) return false;
+    this.consumed = true;
+    return true;
+  }
+}
+
+test('atomically consumes a valid device challenge only once under concurrent replay', async () => {
+  const deviceKeys = makeKeys();
+  const payload = makeDeviceProofPayload(deviceKeys.publicKey);
+  const proof = signStaffDeviceProof(payload, deviceKeys.privateKey);
+  const expected = {
+    challengeId: payload.challengeId,
+    nonce: payload.nonce,
+    leaseId: payload.leaseId,
+    tenantId: payload.tenantId,
+    deviceId: payload.deviceId,
+    requestId: payload.requestId,
+  };
+  const store = new OneTimeChallengeStore(expected);
+
+  const results = await Promise.all([
+    verifyAndConsumeStaffDeviceProof(proof, deviceKeys.publicKey, store, expected, payload.issuedAtMs + 1),
+    verifyAndConsumeStaffDeviceProof(proof, deviceKeys.publicKey, store, expected, payload.issuedAtMs + 1),
+  ]);
+
+  assert.deepEqual(results.sort(), [false, true]);
+});
+
+test('does not consume a challenge when device proof verification fails', async () => {
+  const deviceKeys = makeKeys();
+  const otherDeviceKeys = makeKeys();
+  const payload = makeDeviceProofPayload(deviceKeys.publicKey);
+  const proof = signStaffDeviceProof(payload, deviceKeys.privateKey);
+  const expected = {
+    challengeId: payload.challengeId,
+    nonce: payload.nonce,
+    leaseId: payload.leaseId,
+    tenantId: payload.tenantId,
+    deviceId: payload.deviceId,
+    requestId: payload.requestId,
+  };
+  let consumeCalls = 0;
+  const store: StaffDeviceChallengeStore = {
+    async consumeOnce() {
+      consumeCalls += 1;
+      return true;
+    },
+  };
+
+  const result = await verifyAndConsumeStaffDeviceProof(
+    proof, otherDeviceKeys.publicKey, store, expected, payload.issuedAtMs + 1,
+  );
+  assert.equal(result, false);
+  assert.equal(consumeCalls, 0);
 });
