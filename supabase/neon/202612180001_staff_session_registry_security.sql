@@ -1,10 +1,10 @@
 -- Neon-only hardening step for the staff-session registry.
 -- Prerequisites: apply migrations 202612180001_single_active_staff_session.sql and
--- 202612180002_staff_session_acquire_result.sql in the intended NON-PRODUCTION Neon database first.
+-- 202612180002_staff_session_acquire_result.sql in the intended NON-PRODUCTION Neon database first, followed by migration 202612180003_confirmed_staff_session_takeover.sql.
 --
 -- Run this script as the Neon project/database administrator. It does not
 -- create or modify any application/business-data tables. It changes only
--- ownership and grants for the five staff-session RPCs and their two tables.
+-- ownership and grants for the seven staff-session RPCs and their two tables.
 --
 -- Expected roles:
 --   akt_mm_staging_owner      owns the registry tables and SECURITY DEFINER RPCs
@@ -57,7 +57,8 @@ alter function public.akt_mm_revoke_staff_sessions_for_user(text, text) security
 
 alter function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) owner to akt_mm_staging_owner;
 alter function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) owner to akt_mm_staging_owner;
-alter function public.akt_mm_takeover_staff_session(text, text, text, timestamptz, timestamptz) owner to akt_mm_staging_owner;
+alter function public.akt_mm_takeover_staff_session(text, text, text, text, timestamptz, timestamptz) owner to akt_mm_staging_owner;
+alter function public.akt_mm_get_active_staff_session_jti(text, text) owner to akt_mm_staging_owner;
 alter function public.akt_mm_validate_staff_session(text, text, text) owner to akt_mm_staging_owner;
 alter function public.akt_mm_revoke_staff_session(text, text, text) owner to akt_mm_staging_owner;
 alter function public.akt_mm_revoke_staff_sessions_for_user(text, text) owner to akt_mm_staging_owner;
@@ -70,14 +71,16 @@ revoke all on table public.akt_mm_staff_session_revocations from public, akt_mm_
 
 revoke all on function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) from public;
 revoke all on function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) from public;
-revoke all on function public.akt_mm_takeover_staff_session(text, text, text, timestamptz, timestamptz) from public;
+revoke all on function public.akt_mm_takeover_staff_session(text, text, text, text, timestamptz, timestamptz) from public;
+revoke all on function public.akt_mm_get_active_staff_session_jti(text, text) from public;
 revoke all on function public.akt_mm_validate_staff_session(text, text, text) from public;
 revoke all on function public.akt_mm_revoke_staff_session(text, text, text) from public;
 revoke all on function public.akt_mm_revoke_staff_sessions_for_user(text, text) from public;
 
 grant execute on function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) to akt_mm_session_runtime;
 grant execute on function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) to akt_mm_session_runtime;
-grant execute on function public.akt_mm_takeover_staff_session(text, text, text, timestamptz, timestamptz) to akt_mm_session_runtime;
+grant execute on function public.akt_mm_takeover_staff_session(text, text, text, text, timestamptz, timestamptz) to akt_mm_session_runtime;
+grant execute on function public.akt_mm_get_active_staff_session_jti(text, text) to akt_mm_session_runtime;
 grant execute on function public.akt_mm_validate_staff_session(text, text, text) to akt_mm_session_runtime;
 grant execute on function public.akt_mm_revoke_staff_session(text, text, text) to akt_mm_session_runtime;
 grant execute on function public.akt_mm_revoke_staff_sessions_for_user(text, text) to akt_mm_session_runtime;
