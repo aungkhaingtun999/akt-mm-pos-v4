@@ -7,6 +7,7 @@ import crypto from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SupabaseStateStore } from './server/supabase-store.ts';
 import { StaffSessionRegistry } from './server/staff-session-registry.ts';
+import { NeonStaffSessionRegistry } from './server/neon-staff-session-registry.ts';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
@@ -150,13 +151,20 @@ const SUPABASE_SERVER_KEY =
   '';
 const SUPABASE_REQUIRED = !TEST_MODE && (process.env.AKT_MM_POS_SUPABASE_REQUIRED === '1' || (process.env.NODE_ENV === 'production' && process.env.AKT_MM_POS_SUPABASE_REQUIRED !== '0'));
 const SUPABASE_BOOTSTRAP = process.env.AKT_MM_POS_SUPABASE_BOOTSTRAP?.trim().toLowerCase() || '';
+const STAFF_SESSION_REGISTRY_PROVIDER =
+  process.env.AKT_MM_POS_STAFF_SESSION_REGISTRY_PROVIDER?.trim().toLowerCase() || 'supabase';
+const NEON_DATABASE_URL = process.env.NEON_DATABASE_URL?.trim() || '';
+
+if (!['supabase', 'neon'].includes(STAFF_SESSION_REGISTRY_PROVIDER)) {
+  throw new Error('AKT_MM_POS_STAFF_SESSION_REGISTRY_PROVIDER must be either supabase or neon.');
+}
 
 const TEST_STAFF_SESSION_REGISTRY_ENABLED =
   TEST_MODE &&
   process.env.NODE_ENV === 'test' &&
   process.env.AKT_MM_POS_TEST_STAFF_SESSION_REGISTRY === '1';
 
-if (TEST_STAFF_SESSION_REGISTRY_ENABLED) {
+if (TEST_STAFF_SESSION_REGISTRY_ENABLED && STAFF_SESSION_REGISTRY_PROVIDER === 'supabase') {
   let registryHost = '';
   try {
     registryHost = new URL(SUPABASE_URL).hostname.toLowerCase();
@@ -452,7 +460,9 @@ function persistRestoredDatabase(db: PosDatabase): void {
 async function initializeSupabaseDatabase(): Promise<void> {
   if (TEST_MODE) {
     if (TEST_STAFF_SESSION_REGISTRY_ENABLED) {
-      staffSessionRegistry = new StaffSessionRegistry({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
+      staffSessionRegistry = STAFF_SESSION_REGISTRY_PROVIDER === 'neon'
+        ? new NeonStaffSessionRegistry({ connectionString: NEON_DATABASE_URL })
+        : new StaffSessionRegistry({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
     }
     return;
   }
@@ -470,7 +480,9 @@ async function initializeSupabaseDatabase(): Promise<void> {
   }
 
   supabaseStore = new SupabaseStateStore({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
-  staffSessionRegistry = new StaffSessionRegistry({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
+  staffSessionRegistry = STAFF_SESSION_REGISTRY_PROVIDER === 'neon'
+    ? new NeonStaffSessionRegistry({ connectionString: NEON_DATABASE_URL })
+    : new StaffSessionRegistry({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
   const loaded = await supabaseStore.load();
 
   if (loaded.state) {
