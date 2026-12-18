@@ -1900,7 +1900,7 @@ export async function startServer() {
     res.json({ ok: true, token, user });
   });
 
-  app.post('/api/auth/change-password', (req: AuthenticatedRequest, res) => {
+  app.post('/api/auth/change-password', async (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
@@ -1940,14 +1940,41 @@ export async function startServer() {
       return;
     }
 
-    const member = db.staff.find((s) => s.id === auth.id);
+    const member = db.staff.find((s) => s.id === auth.id && s.tenantId === auth.tenantId);
     if (!member || !verifyPassword(body.currentPassword || '', member.passwordHash)) {
       res.status(401).json({ error: 'Current password is incorrect.' });
       return;
     }
-    member.passwordHash = hashPassword(body.newPassword!);
-    invalidateSubjectSessions(member.id);
+    const oldSession = verifySessionToken(extractBearerToken(req));
+    if (!oldSession || oldSession.role === 'super_admin' || !oldSession.tenantId || !staffSessionRegistry) {
+      res.status(503).json({ error: 'Secure staff session rotation is unavailable. Password was not changed.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+      return;
+    }
     const token = signSessionToken(auth);
+    const newSession = verifySessionToken(token);
+    if (!newSession?.tenantId) {
+      res.status(500).json({ error: 'Unable to create the replacement staff session.' });
+      return;
+    }
+    try {
+      const rotated = await staffSessionRegistry.rotate(oldSession, {
+        tenantId: newSession.tenantId,
+        userId: newSession.sub,
+        sessionJti: newSession.jti,
+        issuedAt: newSession.iat,
+        expiresAt: newSession.exp,
+      });
+      if (!rotated) {
+        res.status(409).json({ error: 'The active staff session changed. Sign in again before changing the password.', code: 'STAFF_SESSION_CHANGED' });
+        return;
+      }
+    } catch (error) {
+      console.error('Staff session rotation failed:', error instanceof Error ? error.message : 'Unknown error');
+      res.status(503).json({ error: 'Unable to securely rotate the active session. Password was not changed.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+      return;
+    }
+
+    member.passwordHash = hashPassword(body.newPassword!);
     const tenant = db.tenants.find((t) => t.id === member.tenantId);
     recordAudit(db, req, {
       tenantId: member.tenantId,
