@@ -37,6 +37,11 @@ test('staff session API enforces one device and revokes sessions after password 
   assert.ok(owner && cashier);
   owner.passwordHash = hashPassword(OWNER_PASSWORD);
   cashier.passwordHash = hashPassword(CASHIER_PASSWORD);
+  const otherTenant = db.tenants.find((tenant) => tenant.id !== cashier.tenantId);
+  assert.ok(otherTenant, 'runtime fixture needs a second tenant');
+  // Deliberately simulate a duplicate staff ID in another tenant. Auth resolution
+  // must bind the signed token to both user ID and tenant ID.
+  db.staff.unshift({ ...cashier, tenantId: otherTenant.id, name: 'Cross-Tenant Shadow', email: 'cross-tenant-shadow@runtime.invalid' });
   db.staff.push({ ...cashier, id: 'stf_mm_delete_test', name: 'Runtime Delete Test', email: 'runtime-delete-test@mingalarmart.mm', passwordHash: hashPassword(DELETE_TEST_PASSWORD), active: true });
   await writeFile(path.join(dataDir, 'kala-pos-db.json'), JSON.stringify(db), 'utf8');
 
@@ -129,6 +134,10 @@ test('staff session API enforces one device and revokes sessions after password 
   const cashierLogin = await login('ayechan@mingalarmart.mm', CASHIER_PASSWORD);
   assert.equal(cashierLogin.status, 200, JSON.stringify(cashierLogin.body));
   const oldCashierToken = String(cashierLogin.body.token);
+  const cashierBootstrap = await request('/api/bootstrap', { headers: { authorization: 'Bearer ' + oldCashierToken } });
+  assert.equal(cashierBootstrap.status, 200, JSON.stringify(cashierBootstrap.body));
+  assert.equal((cashierBootstrap.body.currentUser as Record<string, unknown>).tenantId, cashier.tenantId);
+  assert.notEqual((cashierBootstrap.body.currentUser as Record<string, unknown>).name, 'Cross-Tenant Shadow');
 
   const secondDevice = await login('ayechan@mingalarmart.mm', CASHIER_PASSWORD);
   assert.equal(secondDevice.status, 409);
