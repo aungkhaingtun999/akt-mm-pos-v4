@@ -16,7 +16,7 @@ Status: PREPARED FOR REVIEW ONLY. This document does not authorize a production 
 2. Confirm a recent recoverable Supabase backup exists. Verify the backup/restore procedure and identify the recovery point; do not assume a backup exists merely because a backup feature is documented.
 3. Record current Render deployment ID, currently deployed commit, environment-variable names (not values), and a known-good rollback deployment.
 4. Confirm Production is configured to use the Supabase session registry. Do not add a Neon connection string or change the provider to Neon for this release.
-5. Review the two Supabase migrations and confirm the target project/environment before applying. Never run the Neon hardening SQL against Supabase.
+5. Review the three Supabase migrations and confirm the target project/environment before applying. Never run the Neon hardening SQL against Supabase.
 6. Schedule a low-traffic maintenance window and ensure the operator can verify login/logout and tenant-scoped behavior immediately afterward.
 7. Confirm there is an explicit, tested operator path to redeploy the previous Render release. If unavailable, stop.
 
@@ -27,7 +27,7 @@ Status: PREPARED FOR REVIEW ONLY. This document does not authorize a production 
    - `202612180001_single_active_staff_session.sql`
    - `202612180002_staff_session_acquire_result.sql`
    - `202612180003_confirmed_staff_session_takeover.sql`
-3. Verify the two registry tables and required RPCs exist; verify RLS and grants match the migration expectations. Do not expose direct table access to client roles.
+3. Verify the two registry tables and all seven required RPCs exist; verify RLS and grants match the migration expectations. Do not expose direct table access to client roles.
 4. Deploy the reviewed application commit to Render with the provider set to `supabase` (or leave it unset to use the default). Do not alter unrelated environment variables.
 5. Verify:
    - tenant staff login succeeds;
@@ -45,7 +45,7 @@ Trigger rollback for widespread login failures, incorrect tenant isolation, unex
 
 1. Stop further rollout and record the incident time and affected tenant/staff identifiers without collecting passwords or tokens.
 2. Redeploy the last known-good Render application release. Do not merge or deploy additional feature changes during incident response.
-3. Keep the two additive registry tables and RPCs in place initially. The pre-PR application does not depend on them; retaining them avoids destructive schema changes during an incident.
+3. Keep the additive registry tables and RPCs in place initially. The pre-PR application does not depend on them; retaining them avoids destructive schema changes during an incident.
 4. Verify the previous application can start, staff can authenticate, and POS business-data reads/writes work.
 5. Understand the security trade-off: rolling back the application removes the new single-active-device enforcement. Existing registry rows may remain unused; do not treat that as proof that old app sessions are revoked.
 6. If the previous app still has authentication problems, use the established account recovery process and database recovery plan. Restore a database backup only for confirmed data corruption and only after assessing the impact on POS transactions written since that backup.
