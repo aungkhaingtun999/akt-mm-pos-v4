@@ -26,6 +26,7 @@ test('staff session registry acquires, validates, and revokes a tenant-scoped se
     if (url.endsWith('/akt_mm_acquire_staff_session')) return response(true);
     if (url.endsWith('/akt_mm_validate_staff_session')) return response(true);
     if (url.endsWith('/akt_mm_revoke_staff_session')) return response(true);
+    if (url.endsWith('/akt_mm_revoke_staff_sessions_for_user')) return response(true);
     return response({ message: 'unexpected rpc' }, 404);
   };
   const registry = new StaffSessionRegistry({
@@ -37,11 +38,15 @@ test('staff session registry acquires, validates, and revokes a tenant-scoped se
   assert.equal(await registry.acquire(identity), true);
   assert.equal(await registry.validate({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
   assert.equal(await registry.revoke({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
-  assert.equal(calls.length, 3);
+  assert.equal(await registry.revokeUser('tenant_a', 'staff_a'), true);
+  assert.equal(calls.length, 4);
   assert.equal(calls[0].body.p_tenant_id, 'tenant_a');
   assert.equal(calls[0].body.p_user_id, 'staff_a');
   assert.equal(calls[0].body.p_session_jti, identity.sessionJti);
   assert.equal(calls[1].body.p_tenant_id, 'tenant_a');
+  assert.equal(calls[3].url.endsWith('/akt_mm_revoke_staff_sessions_for_user'), true);
+  assert.equal(calls[3].body.p_tenant_id, 'tenant_a');
+  assert.equal(calls[3].body.p_user_id, 'staff_a');
 });
 
 test('staff session registry fails closed on Supabase errors', async () => {
@@ -65,3 +70,15 @@ test('staff session registry refuses to validate or revoke incomplete identities
   assert.equal(calls, 0);
 });
 
+
+test('staff session registry refuses to revoke all sessions for an incomplete identity', async () => {
+  let calls = 0;
+  const registry = new StaffSessionRegistry({
+    url: 'https://example.supabase.co',
+    apiKey: 'sb_secret_test_only',
+    fetcher: async () => { calls += 1; return response(true); },
+  });
+  assert.equal(await registry.revokeUser('', 'staff_a'), false);
+  assert.equal(await registry.revokeUser('tenant_a', '  '), false);
+  assert.equal(calls, 0);
+});
