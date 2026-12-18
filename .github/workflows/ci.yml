@@ -87,5 +87,8 @@ jobs:
       - name: Production build
         run: npm run build
 
+      - name: Run staff session API runtime test
+        run: node --experimental-strip-types --test tests/staff-session-api.runtime.ts
+
       - name: Run unit and regression test suite
         run: node --experimental-strip-types --test tests/*.test.ts
