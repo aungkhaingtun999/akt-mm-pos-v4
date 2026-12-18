@@ -1627,11 +1627,22 @@ export async function startServer() {
           issuedAt: session.iat,
           expiresAt: session.exp,
         });
-        if (!acquired) {
+        if (acquired === 'already_active') {
           res.status(409).json({
             error: 'This staff account is already signed in on another device. Please sign out from that device before signing in here.',
             code: 'STAFF_ALREADY_SIGNED_IN',
           });
+          return;
+        }
+        if (acquired === 'recently_revoked') {
+          res.status(409).json({
+            error: 'This staff account was just secured by an Admin. Please wait a few seconds, then try signing in again.',
+            code: 'STAFF_SESSION_RECENTLY_REVOKED',
+          });
+          return;
+        }
+        if (acquired !== 'acquired') {
+          res.status(500).json({ error: 'Staff session could not be created because its identity was invalid.', code: 'STAFF_SESSION_INVALID' });
           return;
         }
       } catch (error) {
