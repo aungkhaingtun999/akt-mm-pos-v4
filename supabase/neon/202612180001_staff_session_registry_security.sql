@@ -23,7 +23,8 @@ begin
 
   if to_regprocedure('public.akt_mm_acquire_staff_session(text,text,text,timestamp with time zone,timestamp with time zone)') is null
      or to_regprocedure('public.akt_mm_acquire_staff_session_result(text,text,text,timestamp with time zone,timestamp with time zone)') is null
-     or to_regprocedure('public.akt_mm_takeover_staff_session(text,text,text,timestamp with time zone,timestamp with time zone)') is null
+     or to_regprocedure('public.akt_mm_takeover_staff_session(text,text,text,text,timestamp with time zone,timestamp with time zone)') is null
+     or to_regprocedure('public.akt_mm_get_active_staff_session_jti(text,text)') is null
      or to_regprocedure('public.akt_mm_validate_staff_session(text,text,text)') is null
      or to_regprocedure('public.akt_mm_revoke_staff_session(text,text,text)') is null
      or to_regprocedure('public.akt_mm_revoke_staff_sessions_for_user(text,text)') is null then
@@ -48,7 +49,8 @@ alter table public.akt_mm_staff_session_revocations owner to akt_mm_staging_owne
 -- schema-qualified and every function has an empty search_path.
 alter function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) security definer;
 alter function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) security definer;
-alter function public.akt_mm_takeover_staff_session(text, text, text, timestamptz, timestamptz) security definer;
+alter function public.akt_mm_takeover_staff_session(text, text, text, text, timestamptz, timestamptz) security definer;
+alter function public.akt_mm_get_active_staff_session_jti(text, text) security definer;
 alter function public.akt_mm_validate_staff_session(text, text, text) security definer;
 alter function public.akt_mm_revoke_staff_session(text, text, text) security definer;
 alter function public.akt_mm_revoke_staff_sessions_for_user(text, text) security definer;
@@ -90,6 +92,7 @@ commit;
 --    'akt_mm_acquire_staff_session',
 --    'akt_mm_acquire_staff_session_result',
 --     'akt_mm_takeover_staff_session',
+    'akt_mm_get_active_staff_session_jti',
     'akt_mm_validate_staff_session',
 --     'akt_mm_revoke_staff_session',
 --     'akt_mm_revoke_staff_sessions_for_user'
