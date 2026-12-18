@@ -72,7 +72,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y postgresql-client-17 gnupg
+          sudo apt-get install -y gnupg
+          docker pull postgres:17-alpine
 
       - name: Download the selected backup artifact
         uses: actions/download-artifact@v4
@@ -102,7 +103,7 @@ jobs:
             --passphrase-file "$RUNNER_TEMP/backup-passphrase" \
             --decrypt --output restore.dump "${encrypted[0]}"
           test -s restore.dump
-          pg_restore --list restore.dump > restore.toc
+          docker run --rm -v "$PWD:/work" -w /work postgres:17-alpine pg_restore --list backup/restore.dump > backup/restore.toc
           grep -q 'TABLE public akt_mm_tenants' restore.toc
           grep -q 'TABLE DATA public akt_mm_tenants' restore.toc
           echo "Encrypted artifact checksum and V2 decryption passed."
@@ -112,13 +113,15 @@ jobs:
         run: |
           set -euo pipefail
           export PGSSLMODE=require
-          tables="$(psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+          tables="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
             "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname='public' AND tablename LIKE 'akt_mm_%';")"
           test "$tables" = "0" || {
             echo "::error::Refusing to restore: target already contains akt_mm tables."
             exit 1
           }
-          schemas="$(psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+          schemas="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
             "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public','pg_toast','neon','_neon');")"
           test "$schemas" = "0" || {
             echo "::error::Refusing to restore: target contains unexpected user schemas."
@@ -131,7 +134,9 @@ jobs:
         run: |
           set -euo pipefail
           export PGSSLMODE=require
-          psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          docker run --rm -i -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            docker run --rm -i -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           CREATE SCHEMA IF NOT EXISTS extensions;
           CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
           CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
@@ -142,15 +147,17 @@ jobs:
         run: |
           set -euo pipefail
           export PGSSLMODE=require
-          pg_restore \
-            --dbname="$RESTORE_DATABASE_URL" \
-            --schema=public \
-            --no-owner \
-            --no-acl \
-            --exit-on-error \
-            --single-transaction \
-            --verbose \
-            backup/restore.dump
+          docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require \
+            -v "$PWD/backup:/backup" postgres:17-alpine \
+            pg_restore \
+              --dbname="$RESTORE_DATABASE_URL" \
+              --schema=public \
+              --no-owner \
+              --no-acl \
+              --exit-on-error \
+              --single-transaction \
+              --verbose \
+              /backup/restore.dump
 
       - name: Verify restored POS objects and integrity
         shell: bash
@@ -177,13 +184,15 @@ jobs:
           WHERE contype='f' AND NOT convalidated
             AND connamespace='public'::regnamespace;
           SQL
-          count="$(psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+          count="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
             "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name LIKE 'akt_mm_%';")"
           test "$count" -eq 17 || {
             echo "::error::Expected 17 public akt_mm tables, found $count."
             exit 1
           }
-          bad_fk="$(psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+          bad_fk="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
             "SELECT count(*) FROM pg_constraint WHERE contype='f' AND NOT convalidated AND connamespace='public'::regnamespace;")"
           test "$bad_fk" = "0" || {
             echo "::error::Unvalidated foreign keys detected."
