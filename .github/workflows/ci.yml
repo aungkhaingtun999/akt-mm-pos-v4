@@ -98,10 +98,10 @@ jobs:
 
       - name: Run real app runtime against Neon staging (when secret is configured)
         env:
-          NEON_DATABASE_URL: ${{ secrets.AKT_MM_POS_NEON_STAGING_DATABASE_URL }}
+          NEON_DATABASE_URL: ${{ secrets.AKT_MM_POS_NEON_SESSION_RESULT_STAGING_DATABASE_URL }}
         run: |
           if [ -z "$NEON_DATABASE_URL" ]; then
-            echo "::notice::Neon staging app runtime test skipped; configure AKT_MM_POS_NEON_STAGING_DATABASE_URL to enable it."
+            echo "::notice::Neon staging app runtime test skipped; configure AKT_MM_POS_NEON_SESSION_RESULT_STAGING_DATABASE_URL after applying both session migrations and Neon hardening to the isolated test branch."
           else
             node --experimental-strip-types --test tests/neon-staff-session-api.runtime.ts
           fi
