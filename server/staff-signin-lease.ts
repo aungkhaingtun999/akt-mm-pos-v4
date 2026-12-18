@@ -244,3 +244,46 @@ export function verifyStaffDeviceProof(
     return false;
   }
 }
+
+
+export interface StaffDeviceChallengeConsumption {
+  challengeId: string;
+  nonce: string;
+  leaseId: string;
+  tenantId: string;
+  deviceId: string;
+  requestId: string;
+  consumedAtMs: number;
+}
+
+/**
+ * Storage adapter contract. consumeOnce MUST be one atomic database operation:
+ * compare every supplied binding, require expiresAtMs > consumedAtMs,
+ * require consumed_at IS NULL, then set consumed_at and return true.
+ * A process-local Map is not a production implementation.
+ */
+export interface StaffDeviceChallengeStore {
+  consumeOnce(challenge: StaffDeviceChallengeConsumption): Promise<boolean>;
+}
+
+/**
+ * Verifies the device signature first, then atomically consumes the matching
+ * persisted challenge. Concurrent replays must be rejected by the store's
+ * single-use conditional update / transaction.
+ */
+export async function verifyAndConsumeStaffDeviceProof(
+  envelope: SignedStaffDeviceProof,
+  devicePublicKeyInput: StaffLeaseKeyInput,
+  store: StaffDeviceChallengeStore,
+  expected: Omit<StaffDeviceChallengeConsumption, 'consumedAtMs'>,
+  nowMs = Date.now(),
+): Promise<boolean> {
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) return false;
+  const valid = verifyStaffDeviceProof(envelope, devicePublicKeyInput, expected, nowMs);
+  if (!valid) return false;
+  try {
+    return await store.consumeOnce({ ...expected, consumedAtMs: nowMs });
+  } catch {
+    return false;
+  }
+}
