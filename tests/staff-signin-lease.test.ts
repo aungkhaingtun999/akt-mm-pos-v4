@@ -6,7 +6,10 @@ import {
   getStaffLeasePublicKeyFingerprint,
   signStaffSignInLease,
   verifyStaffSignInLease,
+  signStaffDeviceProof,
+  verifyStaffDeviceProof,
   type StaffSignInLeasePayload,
+  type StaffDeviceProofPayload,
 } from '../server/staff-signin-lease.ts';
 
 function makeLeasePayload(
@@ -149,4 +152,82 @@ test('rejects non-Ed25519 signing and verification keys', () => {
   assert.equal(verifyStaffSignInLease(
     valid, rsaPublic, expectedFor(payload), payload.issuedAtMs + 1,
   ), false);
+});
+
+
+function makeDeviceProofPayload(publicKey: string, overrides: Partial<StaffDeviceProofPayload> = {}): StaffDeviceProofPayload {
+  return {
+    version: 1,
+    challengeId: '123e4567-e89b-42d3-a456-426614174001',
+    nonce: 'A'.repeat(43),
+    leaseId: '123e4567-e89b-42d3-a456-426614174000',
+    tenantId: 'tenant-test-a',
+    deviceId: 'device-installation-a',
+    requestId: 'staff-create-request-001',
+    issuedAtMs: 1_800_000_000_000,
+    expiresAtMs: 1_800_000_120_000,
+    devicePublicKeyFingerprint: getStaffLeasePublicKeyFingerprint(publicKey),
+    ...overrides,
+  };
+}
+
+function expectedDeviceProof(payload: StaffDeviceProofPayload) {
+  return {
+    challengeId: payload.challengeId,
+    nonce: payload.nonce,
+    leaseId: payload.leaseId,
+    tenantId: payload.tenantId,
+    deviceId: payload.deviceId,
+    requestId: payload.requestId,
+  };
+}
+
+test('signs and verifies device proof-of-possession for a fresh challenge', () => {
+  const deviceKeys = makeKeys();
+  const payload = makeDeviceProofPayload(deviceKeys.publicKey);
+  const proof = signStaffDeviceProof(payload, deviceKeys.privateKey);
+  assert.equal(verifyStaffDeviceProof(
+    proof, deviceKeys.publicKey, expectedDeviceProof(payload), payload.issuedAtMs + 1,
+  ), true);
+});
+
+test('rejects device proof replay with a different challenge nonce or request ID', () => {
+  const deviceKeys = makeKeys();
+  const payload = makeDeviceProofPayload(deviceKeys.publicKey);
+  const proof = signStaffDeviceProof(payload, deviceKeys.privateKey);
+
+  assert.equal(verifyStaffDeviceProof(proof, deviceKeys.publicKey, {
+    ...expectedDeviceProof(payload), nonce: 'B'.repeat(43),
+  }, payload.issuedAtMs + 1), false);
+  assert.equal(verifyStaffDeviceProof(proof, deviceKeys.publicKey, {
+    ...expectedDeviceProof(payload), requestId: 'another-request',
+  }, payload.issuedAtMs + 1), false);
+});
+
+test('rejects device proof signed by an unregistered device key or altered payload', () => {
+  const deviceKeys = makeKeys();
+  const otherDeviceKeys = makeKeys();
+  const payload = makeDeviceProofPayload(deviceKeys.publicKey);
+  const proof = signStaffDeviceProof(payload, deviceKeys.privateKey);
+
+  assert.equal(verifyStaffDeviceProof(
+    proof, otherDeviceKeys.publicKey, expectedDeviceProof(payload), payload.issuedAtMs + 1,
+  ), false);
+  assert.equal(verifyStaffDeviceProof({
+    ...proof,
+    payload: { ...proof.payload, tenantId: 'another-tenant' },
+  }, deviceKeys.publicKey, expectedDeviceProof(payload), payload.issuedAtMs + 1), false);
+});
+
+test('rejects expired device proof and challenge windows longer than five minutes', () => {
+  const deviceKeys = makeKeys();
+  const payload = makeDeviceProofPayload(deviceKeys.publicKey);
+  const proof = signStaffDeviceProof(payload, deviceKeys.privateKey);
+  assert.equal(verifyStaffDeviceProof(
+    proof, deviceKeys.publicKey, expectedDeviceProof(payload), payload.expiresAtMs,
+  ), false);
+  assert.throws(() => signStaffDeviceProof(
+    makeDeviceProofPayload(deviceKeys.publicKey, { expiresAtMs: payload.issuedAtMs + 300_001 }),
+    deviceKeys.privateKey,
+  ), /validity interval/u);
 });
