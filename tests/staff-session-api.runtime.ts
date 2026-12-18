@@ -12,6 +12,7 @@ import { hashPassword } from '../server/auth.ts';
 const OWNER_PASSWORD = 'RuntimeOwnerPassword#2026';
 const CASHIER_PASSWORD = 'RuntimeCashierPassword#2026';
 const RESET_PASSWORD = 'RuntimeResetPassword#2026';
+const DELETE_TEST_PASSWORD = 'RuntimeDeleteTestPassword#2026';
 
 async function listen(server: Server): Promise<number> {
   server.listen(0, '127.0.0.1');
@@ -36,6 +37,7 @@ test('staff session API enforces one device and revokes sessions after password 
   assert.ok(owner && cashier);
   owner.passwordHash = hashPassword(OWNER_PASSWORD);
   cashier.passwordHash = hashPassword(CASHIER_PASSWORD);
+  db.staff.push({ ...cashier, id: 'stf_mm_delete_test', name: 'Runtime Delete Test', email: 'runtime-delete-test@mingalarmart.mm', passwordHash: hashPassword(DELETE_TEST_PASSWORD), active: true });
   await writeFile(path.join(dataDir, 'kala-pos-db.json'), JSON.stringify(db), 'utf8');
 
   const active = new Map<string, { jti: string; expiresAt: number }>();
@@ -151,4 +153,53 @@ test('staff session API enforces one device and revokes sessions after password 
   assert.equal(stillAuthorized.status, 200);
   const unchangedPassword = await login('ayechan@mingalarmart.mm', RESET_PASSWORD);
   assert.equal(unchangedPassword.status, 409);
+
+  // Deactivation must fail closed when registry revocation fails, then revoke the
+  // active session before the staff account is marked inactive.
+  const beforeDeactivate = await request('/api/staff/stf_mm_cashier', {
+    method: 'PATCH',
+    headers: { authorization: 'Bearer ' + ownerToken },
+    body: JSON.stringify({ active: false }),
+  });
+  assert.equal(beforeDeactivate.status, 503);
+  const cashierStillActive = await request('/api/bootstrap', { headers: { authorization: 'Bearer ' + newToken } });
+  assert.equal(cashierStillActive.status, 200);
+  failRevokeUser = false;
+  const deactivate = await request('/api/staff/stf_mm_cashier', {
+    method: 'PATCH',
+    headers: { authorization: 'Bearer ' + ownerToken },
+    body: JSON.stringify({ active: false }),
+  });
+  assert.equal(deactivate.status, 200, JSON.stringify(deactivate.body));
+  const deactivatedTokenAccess = await request('/api/bootstrap', { headers: { authorization: 'Bearer ' + newToken } });
+  assert.equal(deactivatedTokenAccess.status, 401);
+  const deactivatedLogin = await login('ayechan@mingalarmart.mm', RESET_PASSWORD);
+  assert.equal(deactivatedLogin.status, 401);
+
+  // DELETE is a soft-deactivation endpoint. Verify it also fails closed and
+  // revokes the active device session before changing the staff record.
+  const deleteTestLogin = await login('runtime-delete-test@mingalarmart.mm', DELETE_TEST_PASSWORD);
+  assert.equal(deleteTestLogin.status, 200, JSON.stringify(deleteTestLogin.body));
+  const deleteTestToken = String(deleteTestLogin.body.token);
+  failRevokeUser = true;
+  const failedDelete = await request('/api/staff/stf_mm_delete_test', {
+    method: 'DELETE',
+    headers: { authorization: 'Bearer ' + ownerToken },
+    body: '{}',
+  });
+  assert.equal(failedDelete.status, 503);
+  const deleteTargetStillActive = await request('/api/bootstrap', { headers: { authorization: 'Bearer ' + deleteTestToken } });
+  assert.equal(deleteTargetStillActive.status, 200);
+  failRevokeUser = false;
+  const removeStaff = await request('/api/staff/stf_mm_delete_test', {
+    method: 'DELETE',
+    headers: { authorization: 'Bearer ' + ownerToken },
+    body: '{}',
+  });
+  assert.equal(removeStaff.status, 200, JSON.stringify(removeStaff.body));
+  assert.equal(removeStaff.body.deactivated, true);
+  const removedTokenAccess = await request('/api/bootstrap', { headers: { authorization: 'Bearer ' + deleteTestToken } });
+  assert.equal(removedTokenAccess.status, 401);
+  const removedStaffLogin = await login('runtime-delete-test@mingalarmart.mm', DELETE_TEST_PASSWORD);
+  assert.equal(removedStaffLogin.status, 401);
 });
