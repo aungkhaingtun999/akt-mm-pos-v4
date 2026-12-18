@@ -72,7 +72,12 @@ jobs:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d akt_mm_test -v ON_ERROR_STOP=1 -f supabase/migrations/202612180001_single_active_staff_session.sql
 
-      - name: Apply staff session result migration to disposable PostgreSQL\n        env:\n          PGPASSWORD: postgres\n        run: psql -h localhost -U postgres -d akt_mm_test -v ON_ERROR_STOP=1 -f supabase/migrations/202612180002_staff_session_acquire_result.sql\n\n      - name: Verify staff session migration behavior and grants
+      - name: Apply staff session result migration to disposable PostgreSQL
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d akt_mm_test -v ON_ERROR_STOP=1 -f supabase/migrations/202612180002_staff_session_acquire_result.sql
+
+      - name: Verify staff session migration behavior and grants
         env:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d akt_mm_test -v ON_ERROR_STOP=1 -f tests/sql/staff-session-registry.integration.sql
