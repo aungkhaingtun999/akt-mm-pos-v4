@@ -1368,7 +1368,7 @@ export async function startServer() {
   // Every authenticated tenant staff API request must still own the one active
   // PostgreSQL session. Super Admin authentication remains on its separate MFA path.
   app.use('/api', async (req, res, next) => {
-    if (TEST_MODE) { next(); return; }
+    if (TEST_MODE || req.path === '/auth/login' || req.path === '/auth/status') { next(); return; }
     const token = extractBearerToken(req);
     if (!token) { next(); return; }
     const session = verifySessionToken(token);
