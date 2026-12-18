@@ -176,11 +176,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tables="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+          public_objects="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
             psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
-            "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname='public' AND tablename LIKE 'akt_mm_%';")"
-          test "$tables" = "0" || {
-            echo "::error::Target already contains akt_mm tables; refusing."
+            "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S','f');")"
+          test "$public_objects" = "0" || {
+            echo "::error::Target public schema already contains tables, views, materialized views, sequences, or foreign tables; refusing."
             exit 1
           }
           schemas="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
