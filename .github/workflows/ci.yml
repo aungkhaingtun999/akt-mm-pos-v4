@@ -21,9 +21,23 @@ concurrency:
 
 jobs:
   verify:
-    name: Typecheck, build and tests
+    name: Typecheck, build, unit and PostgreSQL integration tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: akt_mm_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d akt_mm_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
 
     steps:
       - name: Check out source
@@ -38,11 +52,35 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Prepare Supabase-compatible test roles
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h localhost -U postgres -d akt_mm_test -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;
+          END
+          $$;
+          SQL
+
+      - name: Apply staff session migration to disposable PostgreSQL
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d akt_mm_test -v ON_ERROR_STOP=1 -f supabase/migrations/202612180001_single_active_staff_session.sql
+
+      - name: Verify staff session migration behavior and grants
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d akt_mm_test -v ON_ERROR_STOP=1 -f tests/sql/staff-session-registry.integration.sql
+
       - name: TypeScript typecheck
         run: npm run typecheck
 
       - name: Production build
         run: npm run build
 
-      - name: Run test suite
+      - name: Run unit and regression test suite
         run: node --experimental-strip-types --test tests/*.test.ts
