@@ -105,12 +105,38 @@ begin
 end;
 $function$;
 
+
+create or replace function public.akt_mm_revoke_staff_sessions_for_user(
+  p_tenant_id text,
+  p_user_id text
+)
+returns boolean
+language plpgsql
+volatile
+security invoker
+set search_path = ''
+as $function$
+begin
+  if coalesce(length(trim(p_tenant_id)), 0) = 0
+     or coalesce(length(trim(p_user_id)), 0) = 0 then
+    raise exception 'Invalid staff identity' using errcode = '22023';
+  end if;
+
+  delete from public.akt_mm_active_staff_sessions
+   where tenant_id = trim(p_tenant_id)
+     and user_id = trim(p_user_id);
+  return true;
+end;
+$function$;
+
 revoke all on function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) from public, anon, authenticated;
 revoke all on function public.akt_mm_validate_staff_session(text, text, text) from public, anon, authenticated;
 revoke all on function public.akt_mm_revoke_staff_session(text, text, text) from public, anon, authenticated;
 grant execute on function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) to service_role;
 grant execute on function public.akt_mm_validate_staff_session(text, text, text) to service_role;
 grant execute on function public.akt_mm_revoke_staff_session(text, text, text) to service_role;
+revoke all on function public.akt_mm_revoke_staff_sessions_for_user(text, text) from public, anon, authenticated;
+grant execute on function public.akt_mm_revoke_staff_sessions_for_user(text, text) to service_role;
 
 
 commit;
