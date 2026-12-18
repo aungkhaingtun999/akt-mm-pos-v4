@@ -5,7 +5,8 @@ begin;
 do $test$
 declare
   v_now timestamptz := now();
-  v_ok boolean;\n  v_revoked_at timestamptz;
+  v_ok boolean;
+  v_revoked_at timestamptz;
 begin
   -- First device acquires the staff slot.
   select public.akt_mm_acquire_staff_session(
