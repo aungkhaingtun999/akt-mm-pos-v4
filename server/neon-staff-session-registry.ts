@@ -25,6 +25,9 @@ export class NeonStaffSessionRegistry {
     if (!['postgres:', 'postgresql:'].includes(parsed.protocol) || !parsed.hostname.toLowerCase().endsWith('.neon.tech')) {
       throw new Error('Neon staff session registry requires a PostgreSQL connection URL hosted by Neon.');
     }
+    if (decodeURIComponent(parsed.username) !== 'akt_mm_session_runtime') {
+      throw new Error('Neon staff session registry must use the least-privileged akt_mm_session_runtime role.');
+    }
 
     if (options.rpcRunner) {
       this.rpcRunner = options.rpcRunner;
