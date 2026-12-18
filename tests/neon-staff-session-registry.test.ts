@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { NeonStaffSessionRegistry } from '../server/neon-staff-session-registry.ts';
+
+const identity = {
+  tenantId: 'tenant_neon_test',
+  userId: 'staff_neon_test',
+  sessionJti: 'neon-session-jti-00000001',
+  issuedAt: Date.parse('2026-12-18T05:00:00.000Z'),
+  expiresAt: Date.parse('2026-12-18T17:00:00.000Z'),
+};
+
+test('Neon registry delegates acquire, validate, revoke, and revoke-user to parameterized SQL operations', async () => {
+  const calls: Array<{ operation: string; args: readonly unknown[] }> = [];
+  const registry = new NeonStaffSessionRegistry({
+    connectionString: 'postgresql://test:test@ep-test.ap-southeast-1.aws.neon.tech/akt_mm_staging?sslmode=require',
+    rpcRunner: async (operation, args) => {
+      calls.push({ operation, args });
+      return true;
+    },
+  });
+
+  assert.equal(await registry.acquire(identity), true);
+  assert.equal(await registry.validate({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
+  assert.equal(await registry.revoke({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
+  assert.equal(await registry.revokeUser(identity.tenantId, identity.userId), true);
+
+  assert.deepEqual(calls.map((call) => call.operation), ['acquire', 'validate', 'revoke', 'revokeUser']);
+  assert.deepEqual(calls[0].args, [
+    identity.tenantId,
+    identity.userId,
+    identity.sessionJti,
+    '2026-12-18T05:00:00.000Z',
+    '2026-12-18T17:00:00.000Z',
+  ]);
+  assert.deepEqual(calls[3].args, [identity.tenantId, identity.userId]);
+});
+
+test('Neon registry fails closed for incomplete identities and false RPC results', async () => {
+  let calls = 0;
+  const registry = new NeonStaffSessionRegistry({
+    connectionString: 'postgresql://test:test@ep-test.ap-southeast-1.aws.neon.tech/akt_mm_staging?sslmode=require',
+    rpcRunner: async () => {
+      calls += 1;
+      return false;
+    },
+  });
+
+  assert.equal(await registry.validate({ tenantId: undefined, sub: identity.userId, jti: identity.sessionJti }), false);
+  assert.equal(await registry.revoke({ tenantId: identity.tenantId, sub: '', jti: identity.sessionJti }), false);
+  assert.equal(await registry.revokeUser('', identity.userId), false);
+  assert.equal(await registry.acquire({ ...identity, sessionJti: 'short' }), false);
+  assert.equal(calls, 0);
+
+  assert.equal(await registry.acquire(identity), false);
+  assert.equal(calls, 1);
+});
+
+test('Neon registry rejects non-Neon and non-PostgreSQL connection URLs', () => {
+  assert.throws(
+    () => new NeonStaffSessionRegistry({
+      connectionString: 'https://example.com/database',
+      rpcRunner: async () => true,
+    }),
+    /PostgreSQL connection URL hosted by Neon/,
+  );
+  assert.throws(
+    () => new NeonStaffSessionRegistry({
+      connectionString: 'postgresql://user:pass@db.example.com/database',
+      rpcRunner: async () => true,
+    }),
+    /PostgreSQL connection URL hosted by Neon/,
+  );
+});
