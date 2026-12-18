@@ -1854,9 +1854,25 @@ export async function startServer() {
     res.json({ token, user, remainingRecoveryCodes: (db.platformConfig.superAdminRecoveryCodeHashes || []).length });
   });
 
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
     const token = extractBearerToken(req);
-    if (token) revokeSessionToken(token);
+    if (token) {
+      const session = verifySessionToken(token);
+      if (session && session.role !== 'super_admin' && !TEST_MODE) {
+        if (!staffSessionRegistry) {
+          res.status(503).json({ error: 'Secure staff session storage is unavailable. Logout could not be completed.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+          return;
+        }
+        try {
+          await staffSessionRegistry.revoke(session);
+        } catch (error) {
+          console.error('Staff session revocation failed:', error instanceof Error ? error.message : 'Unknown error');
+          res.status(503).json({ error: 'Unable to revoke the active staff session. Please retry logout.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+          return;
+        }
+      }
+      revokeSessionToken(token);
+    }
     res.json({ ok: true });
   });
 
