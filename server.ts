@@ -634,7 +634,7 @@ function resolveAuthUser(req: express.Request, db: PosDatabase): AuthUser | null
     };
   }
 
-  const member = db.staff.find((s) => s.id === session.sub && s.active);
+  const member = db.staff.find((s) => s.id === session.sub && s.tenantId === session.tenantId && s.active);
   if (!member) return null;
 
   return {
