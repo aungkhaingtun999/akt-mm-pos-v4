@@ -20,7 +20,8 @@ jobs:
     timeout-minutes: 30
     env:
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+      # Prefer the rotated key; retain the legacy key only as a fallback for existing installations.
+      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE_V2 || secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
 
     steps:
       - name: Validate required secrets
