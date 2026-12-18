@@ -135,3 +135,112 @@ export function verifyStaffSignInLease(
     return false;
   }
 }
+
+
+export interface StaffDeviceProofPayload {
+  version: 1;
+  challengeId: string;
+  nonce: string;
+  leaseId: string;
+  tenantId: string;
+  deviceId: string;
+  requestId: string;
+  issuedAtMs: number;
+  expiresAtMs: number;
+  devicePublicKeyFingerprint: string;
+}
+
+export interface SignedStaffDeviceProof {
+  payload: StaffDeviceProofPayload;
+  signature: string;
+}
+
+const MAX_DEVICE_PROOF_TTL_MS = 5 * 60 * 1000;
+const NONCE_PATTERN = /^[A-Za-z0-9_-]{32,128}$/u;
+
+function validateDeviceProofPayload(payload: StaffDeviceProofPayload): void {
+  if (!payload || payload.version !== 1) throw new TypeError('Unsupported device proof version.');
+  if (!UUID_PATTERN.test(payload.challengeId) || !UUID_PATTERN.test(payload.leaseId)) {
+    throw new TypeError('Invalid device proof challenge or lease ID.');
+  }
+  if (!NONCE_PATTERN.test(payload.nonce)) throw new TypeError('Invalid device proof nonce.');
+  requiredText(payload.tenantId, 'tenantId');
+  requiredText(payload.deviceId, 'deviceId');
+  requiredText(payload.requestId, 'requestId');
+  if (!FINGERPRINT_PATTERN.test(payload.devicePublicKeyFingerprint)) {
+    throw new TypeError('Invalid device proof public-key fingerprint.');
+  }
+  if (!Number.isSafeInteger(payload.issuedAtMs) || !Number.isSafeInteger(payload.expiresAtMs)
+    || payload.issuedAtMs < 0 || payload.expiresAtMs <= payload.issuedAtMs
+    || payload.expiresAtMs - payload.issuedAtMs > MAX_DEVICE_PROOF_TTL_MS) {
+    throw new RangeError('Invalid device proof validity interval.');
+  }
+}
+
+function canonicalDeviceProofPayload(payload: StaffDeviceProofPayload): Buffer {
+  return Buffer.from(JSON.stringify([
+    payload.version,
+    payload.challengeId,
+    payload.nonce,
+    payload.leaseId,
+    payload.tenantId,
+    payload.deviceId,
+    payload.requestId,
+    payload.issuedAtMs,
+    payload.expiresAtMs,
+    payload.devicePublicKeyFingerprint,
+  ]), 'utf8');
+}
+
+/** Device-side operation: sign a fresh server challenge using the protected device private key. */
+export function signStaffDeviceProof(
+  payload: StaffDeviceProofPayload,
+  devicePrivateKeyInput: StaffLeaseKeyInput,
+): SignedStaffDeviceProof {
+  validateDeviceProofPayload(payload);
+  const privateKey = createPrivateKey(devicePrivateKeyInput);
+  if (privateKey.asymmetricKeyType !== 'ed25519') {
+    throw new TypeError('Staff device proof key must use Ed25519.');
+  }
+  const signature = cryptoSign(null, canonicalDeviceProofPayload(payload), privateKey).toString('base64url');
+  return { payload: { ...payload }, signature };
+}
+
+/** Server-side proof-of-possession verification against the registered device public key. */
+export function verifyStaffDeviceProof(
+  envelope: SignedStaffDeviceProof,
+  devicePublicKeyInput: StaffLeaseKeyInput,
+  expected: {
+    challengeId: string;
+    nonce: string;
+    leaseId: string;
+    tenantId: string;
+    deviceId: string;
+    requestId: string;
+  },
+  nowMs = Date.now(),
+): boolean {
+  try {
+    if (!envelope || typeof envelope.signature !== 'string'
+      || !/^[A-Za-z0-9_-]{80,100}$/u.test(envelope.signature)) return false;
+    const payload = envelope.payload;
+    validateDeviceProofPayload(payload);
+    if (payload.challengeId !== expected.challengeId
+      || payload.nonce !== expected.nonce
+      || payload.leaseId !== expected.leaseId
+      || payload.tenantId !== expected.tenantId
+      || payload.deviceId !== expected.deviceId
+      || payload.requestId !== expected.requestId) return false;
+    if (!Number.isSafeInteger(nowMs) || nowMs < payload.issuedAtMs || nowMs >= payload.expiresAtMs) return false;
+
+    const publicKey = createPublicKey(devicePublicKeyInput);
+    if (publicKey.asymmetricKeyType !== 'ed25519') return false;
+    if (getStaffLeasePublicKeyFingerprint(publicKey) !== payload.devicePublicKeyFingerprint) return false;
+
+    const signature = Buffer.from(envelope.signature, 'base64url');
+    if (signature.toString('base64url') !== envelope.signature) return false;
+    return cryptoVerify(null, canonicalDeviceProofPayload(payload), publicKey, signature);
+  } catch {
+    return false;
+  }
+}
