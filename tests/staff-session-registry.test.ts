@@ -23,7 +23,7 @@ test('staff session registry acquires, validates, and revokes a tenant-scoped se
     const url = String(input);
     const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
     calls.push({ url, body });
-    if (url.endsWith('/akt_mm_acquire_staff_session')) return response(true);
+    if (url.endsWith('/akt_mm_acquire_staff_session_result')) return response('acquired');
     if (url.endsWith('/akt_mm_validate_staff_session')) return response(true);
     if (url.endsWith('/akt_mm_revoke_staff_session')) return response(true);
     if (url.endsWith('/akt_mm_revoke_staff_sessions_for_user')) return response(true);
@@ -35,7 +35,7 @@ test('staff session registry acquires, validates, and revokes a tenant-scoped se
     fetcher,
   });
 
-  assert.equal(await registry.acquire(identity), true);
+  assert.equal(await registry.acquire(identity), 'acquired');
   assert.equal(await registry.validate({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
   assert.equal(await registry.revoke({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
   assert.equal(await registry.revokeUser('tenant_a', 'staff_a'), true);
