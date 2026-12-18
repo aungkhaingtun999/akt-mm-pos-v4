@@ -179,7 +179,7 @@ if (TEST_STAFF_SESSION_REGISTRY_ENABLED && STAFF_SESSION_REGISTRY_PROVIDER === '
 const STAFF_SESSION_REGISTRY_ENFORCED = !TEST_MODE || TEST_STAFF_SESSION_REGISTRY_ENABLED;
 const requestPersistenceContext = new AsyncLocalStorage<{ pending: Promise<number> | null }>();
 let supabaseStore: SupabaseStateStore | null = null;
-type StaffSessionRegistryAdapter = Pick<StaffSessionRegistry, 'acquire' | 'validate' | 'revoke' | 'revokeUser'>;
+type StaffSessionRegistryAdapter = Pick<StaffSessionRegistry, 'acquire' | 'getActiveSessionJti' | 'takeover' | 'validate' | 'revoke' | 'revokeUser'>;
 let staffSessionRegistry: StaffSessionRegistryAdapter | null = null;
 let supabasePersistenceFailure: string | null = null;
 
