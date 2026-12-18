@@ -20,8 +20,8 @@ jobs:
     timeout-minutes: 30
     env:
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-      # Prefer the rotated key; retain the legacy key only as a fallback for existing installations.
-      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE_V2 || secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+      # This branch explicitly tests the rotated key; never silently fall back to the legacy key.
+      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE_V2 }}
 
     steps:
       - name: Validate required secrets
@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$SUPABASE_DB_URL" || { echo "::error::Missing SUPABASE_DB_URL repository secret"; exit 1; }
-          test -n "$BACKUP_ENCRYPTION_PASSPHRASE" || { echo "::error::Missing BACKUP_ENCRYPTION_PASSPHRASE repository secret"; exit 1; }
+          test -n "$BACKUP_ENCRYPTION_PASSPHRASE" || { echo "::error::Missing BACKUP_ENCRYPTION_PASSPHRASE_V2 repository secret"; exit 1; }
 
       - name: Install GnuPG
         run: |
