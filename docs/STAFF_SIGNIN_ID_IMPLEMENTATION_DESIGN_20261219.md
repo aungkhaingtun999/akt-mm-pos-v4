@@ -1,0 +1,79 @@
+# Staff Sign-In ID — Implementation Design (2026-12-19)
+
+Status: design-only; no application code, live data, credentials, or deployment changed.
+
+## Scope and invariants
+
+Introduce a human-readable 10-character staff Sign-In ID as an additional login identifier. It must resolve to the existing immutable pair `(tenantId, StaffMember.id)`.
+
+The following are immutable and must not be rewritten by this feature:
+- `StaffMember.id` and `tenantId`
+- Existing `Order.cashierId` / `cashierName` values and transaction history
+- Existing audit rows and their actor display fields
+- Existing `passwordHash` values and password verification behavior
+- Existing session subject identity (`AuthUser.id` / token `sub`)
+
+No name-based matching, bulk identity replacement, password reset, or historical backfill is permitted.
+
+## Confirmed current-main behavior
+
+1. `StaffMember` currently has `id`, `tenantId`, `name`, `email`, `role`, optional `passwordHash`, `active`, permissions, and `createdAt`; it has no Sign-In ID field.
+2. `POST /api/auth/login` currently accepts staff email and password, filters staff by normalized email and optional `storeId`, verifies the existing password hash, then creates `AuthUser.id = matched.id` and signs the session with that same ID.
+3. Session tokens use the staff ID as `sub`. That is the correct stable identity and must remain unchanged when Sign-In ID login is added.
+4. Staff creation currently submits `tenantId`, name, email, role, and password. Staff update targets the existing staff ID.
+5. `Order.cashierId` is optional and stores the existing staff ID. It must never be replaced by the new human-readable Sign-In ID.
+6. The current CI workflow push allow-list does not include this feature branch. Its `pull_request` trigger targets PRs into `main`; therefore do not claim branch-push CI will run unless workflow triggers are deliberately updated or a PR is opened.
+
+## Proposed identifier shape
+
+Total length: 10 uppercase alphanumeric characters:
+- Positions 1–3: reviewed phonetic initials derived from the staff name.
+- Position 4: alphabetic discriminator to distinguish colliding phonetic prefixes.
+- Positions 5–9: five-digit serial, zero-padded.
+- Position 10: one numeric check digit.
+
+The first four letters are a readable label, not an identity key. Myanmar-name transliteration is ambiguous, so the three-letter phonetic prefix must be reviewed by an authorized human. Never derive a record match from the name or prefix.
+
+## Decisions still required before generator implementation
+
+### Check digit
+A MOD-10 weighted checksum is a candidate for detecting common typing errors, but it is not yet approved. It is not an authentication factor or security control. Do not hard-code a formula until the owner confirms it.
+
+### Serial allocation
+Recommended safe policy: a globally unique serial namespace (00001–99999) with an authoritative allocator and durable device leases/ranges for offline staff creation. The allocator must be concurrency-safe across multiple Render instances and devices; an in-process counter or timestamp is insufficient.
+
+- Online issuance: reserve serial atomically at the authoritative allocator.
+- Offline issuance: use only an unused serial from a previously issued, device-bound lease.
+- No valid lease / exhausted lease: do not mint a final ID offline; leave the staff creation pending until a lease is available.
+- Never recycle an issued serial, including after staff deactivation or failed onboarding.
+- Enforce a database-level uniqueness constraint for the full Sign-In ID and a uniqueness constraint for the serial.
+- Tenant scoping is still applied after identifier lookup; a global unique identifier avoids cross-tenant ambiguity.
+
+### Discriminator allocation
+Assign the fourth letter through a deterministic, collision-aware allocation process within the three-letter prefix group. If all alphabetic discriminators are exhausted, stop and require a new reviewed prefix; never silently duplicate an ID.
+
+## Safe implementation sequence
+
+1. Add pure format/normalization/check-digit validation tests after the formula is approved.
+2. Add an optional `signInId?: string` field to the type and persistence model. Missing values remain valid for legacy records.
+3. Add a separate lookup path that accepts either email or Sign-In ID. Resolve exactly one active staff record; reject ambiguous matches. Keep the email path backward compatible.
+4. After lookup, verify the same existing `passwordHash`; construct `AuthUser.id` from the matched `StaffMember.id`, never from Sign-In ID.
+5. Add staff creation and administrative display/assignment in a separate workflow. Do not silently regenerate an assigned ID when name changes.
+6. Build a dry-run mapping report keyed only by `(tenantId, StaffMember.id)`; do not infer mappings by duplicate names or email.
+7. Add preservation regression tests for staff IDs, password hashes, order cashier links, historical audit rows, and session token subject IDs.
+8. Test offline lease exhaustion, duplicate serial races, retry/idempotency, device isolation, and sync conflicts before enabling offline issuance.
+9. Run CI, regression, and offline-sync tests on this isolated branch. Only after review and explicit approval may a migration or deployment be considered.
+
+## Explicitly out of scope
+
+- Updating Supabase, Neon, Render, production, environment variables, or live staff records
+- Changing the existing login email flow or resetting passwords before the new path is verified
+- Rewriting transaction history, audit history, cashier IDs, or session subjects
+- Merging divergent SQLite/offline prototype branches into main
+- Treating a passing pure utility test as proof of full offline application readiness
+
+## Audit exceptions requiring separate review
+
+- Four active staff records were observed without a non-empty password hash. Do not auto-provision or reset them.
+- Four historical orders have no cashier ID. Do not infer or backfill the actor.
+- Twenty audit records have actor names matching multiple staff records within a tenant. Do not map these by name.
