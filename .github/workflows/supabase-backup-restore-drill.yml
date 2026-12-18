@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       backup_run_id:
-        description: "Successful V2 backup workflow run ID"
+        description: "Verified V2 backup run ID (fixed for this drill)"
         required: true
         type: string
         default: "50304972980"
@@ -23,68 +23,56 @@ concurrency:
 
 jobs:
   restore:
-    name: Decrypt and restore public POS schema to disposable Neon database
+    name: Restore public POS schema to disposable Neon database
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE_V2 }}
-      RESTORE_DATABASE_URL: ${{ secrets.BACKUP_RESTORE_NEON_DATABASE_URL }}
+      BACKUP_ENCRYPTION_PASSPHRASE: \${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE_V2 }}
+      RESTORE_DATABASE_URL: \${{ secrets.BACKUP_RESTORE_NEON_DATABASE_URL }}
 
     steps:
-      - name: Validate explicit confirmation and target
+      - name: Validate confirmation and disposable target
         shell: bash
         run: |
           set -euo pipefail
-          test "${{ inputs.confirmation }}" = "RESTORE_TO_DISPOSABLE_NEON_ONLY" || {
-            echo "::error::Explicit disposable-target confirmation is required."
-            exit 1
-          }
-          test "${{ inputs.backup_run_id }}" = "50304972980" || {
-            echo "::error::This drill is pinned to the verified V2 backup run #7."
-            exit 1
-          }
-          test -n "$BACKUP_ENCRYPTION_PASSPHRASE" || {
-            echo "::error::Missing BACKUP_ENCRYPTION_PASSPHRASE_V2."
-            exit 1
-          }
-          test -n "$RESTORE_DATABASE_URL" || {
-            echo "::error::Missing BACKUP_RESTORE_NEON_DATABASE_URL."
-            exit 1
-          }
+          test "\${{ inputs.confirmation }}" = "RESTORE_TO_DISPOSABLE_NEON_ONLY"
+          test "\${{ inputs.backup_run_id }}" = "50304972980"
+          test -n "$BACKUP_ENCRYPTION_PASSPHRASE"
+          test -n "$RESTORE_DATABASE_URL"
           python - <<'PY'
           import os
           from urllib.parse import urlparse, unquote
           u = urlparse(os.environ["RESTORE_DATABASE_URL"])
           if u.scheme not in ("postgres", "postgresql"):
-              raise SystemExit("Restore target must use PostgreSQL.")
+              raise SystemExit("Refusing: target is not PostgreSQL.")
           if not (u.hostname or "").endswith(".neon.tech"):
-              raise SystemExit("Restore target must be a Neon endpoint.")
+              raise SystemExit("Refusing: target is not Neon.")
           if unquote((u.path or "").lstrip("/")) != "backup_restore_drill":
-              raise SystemExit("Refusing: database name is not backup_restore_drill.")
+              raise SystemExit("Refusing: database is not backup_restore_drill.")
           if unquote(u.username or "") != "akt_mm_staging_owner":
-              raise SystemExit("Refusing: database role is not akt_mm_staging_owner.")
-          if (u.hostname or "").startswith("ep-") is False:
-              raise SystemExit("Refusing: unexpected Neon endpoint hostname.")
-          print("Disposable Neon target identity validated (credentials hidden).")
+              raise SystemExit("Refusing: role is not akt_mm_staging_owner.")
+          if not (u.hostname or "").startswith("ep-"):
+              raise SystemExit("Refusing: unexpected Neon endpoint.")
+          print("Disposable Neon target validated; credentials hidden.")
           PY
 
-      - name: Install PostgreSQL client and GnuPG
+      - name: Install GnuPG and PostgreSQL 17 client container
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y gnupg
           docker pull postgres:17-alpine
 
-      - name: Download the selected backup artifact
+      - name: Download verified V2 backup artifact
         uses: actions/download-artifact@v4
         with:
           name: akt-mm-supabase-backup-20261218T132755Z
-          repository: ${{ github.repository }}
-          run-id: ${{ inputs.backup_run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: \${{ github.repository }}
+          run-id: \${{ inputs.backup_run_id }}
+          github-token: \${{ secrets.GITHUB_TOKEN }}
           path: backup
 
-      - name: Verify checksum and decrypt V2 backup
+      - name: Verify artifact checksum and decrypt
         shell: bash
         run: |
           set -euo pipefail
@@ -93,49 +81,47 @@ jobs:
           encrypted=( *.dump.gpg )
           checksums=( *.dump.gpg.sha256 )
           tocs=( *.dump.toc.txt )
-          test "${#encrypted[@]}" -eq 1
-          test "${#checksums[@]}" -eq 1
-          test "${#tocs[@]}" -eq 1
-          sha256sum -c "${checksums[0]}"
+          test "\${#encrypted[@]}" -eq 1
+          test "\${#checksums[@]}" -eq 1
+          test "\${#tocs[@]}" -eq 1
+          sha256sum -c "\${checksums[0]}"
           printf '%s' "$BACKUP_ENCRYPTION_PASSPHRASE" > "$RUNNER_TEMP/backup-passphrase"
           chmod 600 "$RUNNER_TEMP/backup-passphrase"
           gpg --batch --yes --pinentry-mode loopback \
             --passphrase-file "$RUNNER_TEMP/backup-passphrase" \
-            --decrypt --output restore.dump "${encrypted[0]}"
+            --decrypt --output restore.dump "\${encrypted[0]}"
           test -s restore.dump
-          docker run --rm -v "$PWD:/work" -w /work postgres:17-alpine pg_restore --list /work/restore.dump > restore.toc
+          docker run --rm -v "$PWD:/work" postgres:17-alpine \
+            pg_restore --list /work/restore.dump > restore.toc
           grep -q 'TABLE public akt_mm_tenants' restore.toc
           grep -q 'TABLE DATA public akt_mm_tenants' restore.toc
-          echo "Encrypted artifact checksum and V2 decryption passed."
+          echo "Checksum and V2 decryption passed."
 
-      - name: Verify disposable target is empty
+      - name: Refuse non-empty or unexpected target
         shell: bash
         run: |
           set -euo pipefail
-          export PGSSLMODE=require
           tables="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
             psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
             "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname='public' AND tablename LIKE 'akt_mm_%';")"
           test "$tables" = "0" || {
-            echo "::error::Refusing to restore: target already contains akt_mm tables."
+            echo "::error::Target already contains akt_mm tables; refusing."
             exit 1
           }
           schemas="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
             psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
             "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public','pg_toast','neon','_neon');")"
           test "$schemas" = "0" || {
-            echo "::error::Refusing to restore: target contains unexpected user schemas."
+            echo "::error::Target has unexpected user schemas; refusing."
             exit 1
           }
-          echo "Target is empty for the isolated POS restore."
+          echo "Target is empty for the isolated restore."
 
-      - name: Prepare supported extensions
+      - name: Prepare supported PostgreSQL extensions
         shell: bash
         run: |
           set -euo pipefail
-          export PGSSLMODE=require
           docker run --rm -i -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
-            docker run --rm -i -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
             psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           CREATE SCHEMA IF NOT EXISTS extensions;
           CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
@@ -146,7 +132,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PGSSLMODE=require
           docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require \
             -v "$PWD/backup:/backup" postgres:17-alpine \
             pg_restore \
@@ -159,12 +144,12 @@ jobs:
               --verbose \
               /backup/restore.dump
 
-      - name: Verify restored POS objects and integrity
+      - name: Verify restored POS tables and foreign keys
         shell: bash
         run: |
           set -euo pipefail
-          export PGSSLMODE=require
-          psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          docker run --rm -i -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
           SELECT current_database() AS database_name,
                  current_user AS restore_role,
                  current_setting('server_version') AS postgres_version;
@@ -198,7 +183,7 @@ jobs:
             echo "::error::Unvalidated foreign keys detected."
             exit 1
           }
-          echo "Restore object and foreign-key checks passed."
+          echo "Restore table-count and foreign-key checks passed."
 
       - name: Cleanup local plaintext
         if: always()
