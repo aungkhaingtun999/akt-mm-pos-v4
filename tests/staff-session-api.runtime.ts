@@ -53,19 +53,19 @@ test('staff session API enforces one device and revokes sessions after password 
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown>;
     const key = String(body.p_tenant_id) + '::' + String(body.p_user_id);
-    const send = (value: boolean, status = 200) => {
+    const send = (value: unknown, status = 200) => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(value));
     };
-    if (req.url?.endsWith('/akt_mm_acquire_staff_session')) {
+    if (req.url?.endsWith('/akt_mm_acquire_staff_session_result')) {
       const expiresAt = Date.parse(String(body.p_expires_at));
       const issuedAt = Date.parse(String(body.p_issued_at));
       const revoked = revokedAt.get(key);
-      if (revoked !== undefined && issuedAt <= revoked) return send(false);
+      if (revoked !== undefined && issuedAt <= revoked + 5000) return send('recently_revoked');
       const existing = active.get(key);
-      if (existing && existing.expiresAt > Date.now()) return send(false);
+      if (existing && existing.expiresAt > Date.now()) return send('already_active');
       active.set(key, { jti: String(body.p_session_jti), expiresAt });
-      return send(true);
+      return send('acquired');
     }
     if (req.url?.endsWith('/akt_mm_validate_staff_session')) {
       const existing = active.get(key);
@@ -155,6 +155,10 @@ test('staff session API enforces one device and revokes sessions after password 
   assert.equal(oldTokenAccess.status, 401);
   const oldPassword = await login('ayechan@mingalarmart.mm', CASHIER_PASSWORD);
   assert.equal(oldPassword.status, 401);
+  const immediateNewPassword = await login('ayechan@mingalarmart.mm', RESET_PASSWORD);
+  assert.equal(immediateNewPassword.status, 409, JSON.stringify(immediateNewPassword.body));
+  assert.equal(immediateNewPassword.body.code, 'STAFF_SESSION_RECENTLY_REVOKED');
+  await new Promise((resolve) => setTimeout(resolve, 5100));
   const newPassword = await login('ayechan@mingalarmart.mm', RESET_PASSWORD);
   assert.equal(newPassword.status, 200, JSON.stringify(newPassword.body));
 
