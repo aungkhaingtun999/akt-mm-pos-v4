@@ -164,7 +164,8 @@ begin
 end;
 $function$;
 
-revoke all on table public.akt_mm_staff_session_revocations from public, anon, authenticated;\nrevoke all on function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) from public, anon, authenticated;
+revoke all on table public.akt_mm_staff_session_revocations from public, anon, authenticated;
+revoke all on function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) from public, anon, authenticated;
 revoke all on function public.akt_mm_validate_staff_session(text, text, text) from public, anon, authenticated;
 revoke all on function public.akt_mm_revoke_staff_session(text, text, text) from public, anon, authenticated;
 grant execute on function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) to service_role;
