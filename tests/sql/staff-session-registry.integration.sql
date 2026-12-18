@@ -6,7 +6,7 @@ do $test$
 declare
   v_now timestamptz := now();
   v_ok boolean;
-  v_revoked_at timestamptz;
+  v_revoked_at timestamptz;\n  v_status text;
 begin
   -- First device acquires the staff slot.
   select public.akt_mm_acquire_staff_session(
@@ -20,7 +20,7 @@ begin
     'it_tenant_a', 'it_staff_a', 'it-session-device-two-0002',
     v_now, v_now + interval '12 hours'
   ) into v_ok;
-  if v_ok is distinct from false then raise exception 'second device unexpectedly acquired an active session'; end if;
+  if v_ok is distinct from false then raise exception 'second device unexpectedly acquired an active session'; end if;\n  select public.akt_mm_acquire_staff_session_result(\n    'it_tenant_a', 'it_staff_a', 'it-session-device-two-0002',\n    v_now, v_now + interval '12 hours'\n  ) into v_status;\n  if v_status is distinct from 'already_active' then raise exception 'active device conflict must be classified as already_active'; end if;
 
   if not public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-one-0001') then
     raise exception 'current session should validate';
@@ -61,7 +61,7 @@ begin
     'it_tenant_a', 'it_staff_a', 'it-session-raced-before-reset-0006',
     v_revoked_at, v_revoked_at + interval '12 hours'
   ) into v_ok;
-  if v_ok is distinct from false then raise exception 'login minted before administrative revocation must be rejected'; end if;
+  if v_ok is distinct from 'recently_revoked' then raise exception 'login minted before administrative revocation must be classified as recently_revoked'; end if;
 
   -- A fresh login after the short clock-skew guard is allowed.
   v_now := v_revoked_at + interval '6 seconds';
@@ -69,7 +69,7 @@ begin
     'it_tenant_a', 'it_staff_a', 'it-session-after-admin-revoke-0007',
     v_now, v_now + interval '12 hours'
   ) into v_ok;
-  if v_ok is distinct from true then raise exception 'staff must be able to sign in after administrative revocation'; end if;
+  if v_ok is distinct from 'acquired' then raise exception 'staff must be able to sign in after administrative revocation'; end if;
 
   -- Expired registry rows can be atomically replaced by a new session.
   -- Move issued_at back as well, preserving the table's expiry invariant.
