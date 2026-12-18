@@ -40,7 +40,7 @@ export class NeonStaffSessionRegistry {
       switch (operation) {
         case 'acquire': {
           const [tenantId, userId, sessionJti, issuedAt, expiresAt] = args as [string, string, string, string, string];
-          rows = await sql`select public.akt_mm_acquire_staff_session(
+          rows = await sql`select public.akt_mm_acquire_staff_session_result(
             ${tenantId}::text, ${userId}::text, ${sessionJti}::text,
             ${issuedAt}::timestamptz, ${expiresAt}::timestamptz
           ) as result`;
