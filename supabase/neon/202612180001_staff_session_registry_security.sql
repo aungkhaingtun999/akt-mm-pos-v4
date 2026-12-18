@@ -4,7 +4,7 @@
 --
 -- Run this script as the Neon project/database administrator. It does not
 -- create or modify any application/business-data tables. It changes only
--- ownership and grants for the four staff-session RPCs and their two tables.
+-- ownership and grants for the five staff-session RPCs and their two tables.
 --
 -- Expected roles:
 --   akt_mm_staging_owner      owns the registry tables and SECURITY DEFINER RPCs
