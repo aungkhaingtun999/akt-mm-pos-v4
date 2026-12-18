@@ -90,5 +90,11 @@ jobs:
       - name: Run staff session API runtime test
         run: node --experimental-strip-types --test tests/staff-session-api.runtime.ts
 
+      - name: Run real app runtime against Neon staging (when secret is configured)
+        if: ${{ secrets.AKT_MM_POS_NEON_STAGING_DATABASE_URL != '' }}
+        env:
+          NEON_DATABASE_URL: ${{ secrets.AKT_MM_POS_NEON_STAGING_DATABASE_URL }}
+        run: node --experimental-strip-types --test tests/neon-staff-session-api.runtime.ts
+
       - name: Run unit and regression test suite
         run: node --experimental-strip-types --test tests/*.test.ts
