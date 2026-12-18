@@ -68,12 +68,14 @@ test('real app runtime enforces one active staff device through Neon staging', {
   let acquiredTokens: string[] = [];
   t.after(async () => {
     for (const token of acquiredTokens) {
-      try { await registry.revoke(decodeSession(token)); } catch { /* best-effort cleanup; test result remains visible */ }
+      try { await registry.revoke(decodeSession(token)); } catch { /* user-level cleanup below is the final safety net */ }
     }
     if (child && child.exitCode === null) {
       child.kill('SIGTERM');
       await Promise.race([once(child, 'exit'), new Promise((resolve) => setTimeout(resolve, 5000))]);
     }
+    // Revoke by tenant/user even if a test assertion failed before a token was captured.
+    try { await registry.revokeUser(tenantId, userId); } catch { /* preserve the original test failure */ }
     await rm(root, { recursive: true, force: true });
   });
 
@@ -140,8 +142,18 @@ test('real app runtime enforces one active staff device through Neon staging', {
 
   const firstToken = acquiredTokens[0];
   assert.ok(firstToken);
+  const firstIdentity = decodeSession(firstToken);
+  const activeApiResponse = await fetch(base + '/api/bootstrap', {
+    headers: { authorization: 'Bearer ' + firstToken },
+  });
+  assert.equal(activeApiResponse.status, 200, 'the active Neon-backed session must access tenant APIs');
   assert.equal(await logout(firstToken), 200);
   acquiredTokens = [];
+  assert.equal(await registry.validate(firstIdentity), false, 'logout must revoke the active registry session');
+  const revokedApiResponse = await fetch(base + '/api/bootstrap', {
+    headers: { authorization: 'Bearer ' + firstToken },
+  });
+  assert.equal(revokedApiResponse.status, 401, 'a logged-out token must no longer access tenant APIs');
 
   // After logout, another device can sign in; it is then revoked in cleanup.
   const afterLogout = await login();
@@ -150,7 +162,15 @@ test('real app runtime enforces one active staff device through Neon staging', {
   acquiredTokens.push(secondToken);
   const identity = decodeSession(secondToken);
   assert.equal(await registry.validate(identity), true, 'newly acquired Neon session must validate');
+  const secondApiResponse = await fetch(base + '/api/bootstrap', {
+    headers: { authorization: 'Bearer ' + secondToken },
+  });
+  assert.equal(secondApiResponse.status, 200, 'the next device must access tenant APIs after the previous logout');
   assert.equal(await logout(secondToken), 200);
   acquiredTokens = [];
   assert.equal(await registry.validate(identity), false, 'logout must invalidate the Neon-backed token');
+  const secondRevokedApiResponse = await fetch(base + '/api/bootstrap', {
+    headers: { authorization: 'Bearer ' + secondToken },
+  });
+  assert.equal(secondRevokedApiResponse.status, 401, 'the second logged-out token must no longer access tenant APIs');
 });
