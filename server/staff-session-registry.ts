@@ -54,6 +54,23 @@ export class StaffSessionRegistry {
     return result === true;
   }
 
+  async rotate(
+    previous: Pick<SessionPayload, 'tenantId' | 'sub' | 'jti'>,
+    next: StaffSessionIdentity,
+  ): Promise<boolean> {
+    if (!previous.tenantId || !previous.sub || !previous.jti ||
+        previous.tenantId !== next.tenantId || previous.sub !== next.userId) return false;
+    const result = await this.rpc('akt_mm_rotate_staff_session', {
+      p_tenant_id: next.tenantId,
+      p_user_id: next.userId,
+      p_old_session_jti: previous.jti,
+      p_new_session_jti: next.sessionJti,
+      p_issued_at: new Date(next.issuedAt).toISOString(),
+      p_expires_at: new Date(next.expiresAt).toISOString(),
+    });
+    return result === true;
+  }
+
   async revoke(session: Pick<SessionPayload, 'tenantId' | 'sub' | 'jti'>): Promise<boolean> {
     if (!session.tenantId || !session.sub || !session.jti) return false;
     const result = await this.rpc('akt_mm_revoke_staff_session', {
