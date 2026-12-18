@@ -16,11 +16,11 @@ test('Neon registry delegates acquire, validate, revoke, and revoke-user to para
     connectionString: 'postgresql://akt_mm_session_runtime:test@ep-test.ap-southeast-1.aws.neon.tech/akt_mm_staging?sslmode=require',
     rpcRunner: async (operation, args) => {
       calls.push({ operation, args });
-      return true;
+      return operation === 'acquire' ? 'acquired' : true;
     },
   });
 
-  assert.equal(await registry.acquire(identity), true);
+  assert.equal(await registry.acquire(identity), 'acquired');
   assert.equal(await registry.validate({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
   assert.equal(await registry.revoke({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
   assert.equal(await registry.revokeUser(identity.tenantId, identity.userId), true);
@@ -42,17 +42,17 @@ test('Neon registry fails closed for incomplete identities and false RPC results
     connectionString: 'postgresql://akt_mm_session_runtime:test@ep-test.ap-southeast-1.aws.neon.tech/akt_mm_staging?sslmode=require',
     rpcRunner: async () => {
       calls += 1;
-      return false;
+      return operation === 'acquire' ? 'already_active' : false;
     },
   });
 
   assert.equal(await registry.validate({ tenantId: undefined, sub: identity.userId, jti: identity.sessionJti }), false);
   assert.equal(await registry.revoke({ tenantId: identity.tenantId, sub: '', jti: identity.sessionJti }), false);
   assert.equal(await registry.revokeUser('', identity.userId), false);
-  assert.equal(await registry.acquire({ ...identity, sessionJti: 'short' }), false);
+  assert.equal(await registry.acquire({ ...identity, sessionJti: 'short' }), 'invalid');
   assert.equal(calls, 0);
 
-  assert.equal(await registry.acquire(identity), false);
+  assert.equal(await registry.acquire(identity), 'already_active');
   assert.equal(calls, 1);
 });
 
