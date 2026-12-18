@@ -46,11 +46,17 @@ export class StaffSessionRegistry {
     throw new Error('Supabase staff session acquisition returned an unknown result.');
   }
 
-  async takeover(identity: StaffSessionIdentity): Promise<boolean> {
-    if (!identity.tenantId.trim() || !identity.userId.trim() || identity.sessionJti.trim().length < 16 ||
+  async getActiveSessionJti(tenantId: string, userId: string): Promise<string | null> {
+    if (!tenantId.trim() || !userId.trim()) return null;
+    const result = await this.rpc('akt_mm_get_active_staff_session_jti', { p_tenant_id: tenantId, p_user_id: userId });
+    return typeof result === 'string' && result.length >= 16 ? result : null;
+  }
+
+  async takeover(identity: StaffSessionIdentity, expectedSessionJti: string): Promise<boolean> {
+    if (!identity.tenantId.trim() || !identity.userId.trim() || identity.sessionJti.trim().length < 16 || expectedSessionJti.trim().length < 16 ||
         !Number.isFinite(identity.issuedAt) || !Number.isFinite(identity.expiresAt) || identity.expiresAt <= identity.issuedAt) return false;
     const result = await this.rpc('akt_mm_takeover_staff_session', {
-      p_tenant_id: identity.tenantId, p_user_id: identity.userId, p_session_jti: identity.sessionJti,
+      p_tenant_id: identity.tenantId, p_user_id: identity.userId, p_expected_session_jti: expectedSessionJti, p_session_jti: identity.sessionJti,
       p_issued_at: new Date(identity.issuedAt).toISOString(), p_expires_at: new Date(identity.expiresAt).toISOString(),
     });
     return result === true;
