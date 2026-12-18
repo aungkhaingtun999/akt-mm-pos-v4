@@ -41,7 +41,7 @@ test('staff session API enforces one device and revokes sessions after password 
   await writeFile(path.join(dataDir, 'kala-pos-db.json'), JSON.stringify(db), 'utf8');
 
   const active = new Map<string, { jti: string; expiresAt: number }>();
-  let failRevokeUser = false;
+  let failRevokeUser = false;\n  const revokedAt = new Map<string, number>();
   const registry = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -53,6 +53,9 @@ test('staff session API enforces one device and revokes sessions after password 
     };
     if (req.url?.endsWith('/akt_mm_acquire_staff_session')) {
       const expiresAt = Date.parse(String(body.p_expires_at));
+      const issuedAt = Date.parse(String(body.p_issued_at));
+      const revoked = revokedAt.get(key);
+      if (revoked !== undefined && issuedAt <= revoked + 5000) return send(false);
       const existing = active.get(key);
       if (existing && existing.expiresAt > Date.now()) return send(false);
       active.set(key, { jti: String(body.p_session_jti), expiresAt });
@@ -68,8 +71,7 @@ test('staff session API enforces one device and revokes sessions after password 
       return send(true);
     }
     if (req.url?.endsWith('/akt_mm_revoke_staff_sessions_for_user')) {
-      if (failRevokeUser) return send(false, 503);
-      active.delete(key);
+      if (failRevokeUser) return send(false, 503);\n      active.delete(key);\n      revokedAt.set(key, Date.now());
       return send(true);
     }
     return send(false, 404);
