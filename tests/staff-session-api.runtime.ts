@@ -35,6 +35,8 @@ test('staff session API enforces one device and revokes sessions after password 
   const owner = db.staff.find((member) => member.id === 'stf_mm_owner');
   const cashier = db.staff.find((member) => member.id === 'stf_mm_cashier');
   assert.ok(owner && cashier);
+  const cashierTenantId = cashier.tenantId;
+  const cashierUserId = cashier.id;
   owner.passwordHash = hashPassword(OWNER_PASSWORD);
   cashier.passwordHash = hashPassword(CASHIER_PASSWORD);
   const otherTenant = db.tenants.find((tenant) => tenant.id !== cashier.tenantId);
@@ -133,7 +135,7 @@ test('staff session API enforces one device and revokes sessions after password 
     return { status: response.status, body };
   }
   async function login(email: string, password: string, takeoverConfirmed = false) {
-    return request('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'staff', email, password, ...(takeoverConfirmed ? { takeoverConfirmed: true, takeoverExpectedSessionJti: active.get('' + cashier.tenantId + '::' + cashier.id)?.jti } : {}) }) });
+    return request('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'staff', email, password, ...(takeoverConfirmed ? { takeoverConfirmed: true, takeoverExpectedSessionJti: active.get(cashierTenantId + '::' + cashierUserId)?.jti } : {}) }) });
   }
 
   const ownerLogin = await login('kyawzin@mingalarmart.mm', OWNER_PASSWORD);
