@@ -150,6 +150,25 @@ const SUPABASE_SERVER_KEY =
   '';
 const SUPABASE_REQUIRED = !TEST_MODE && (process.env.AKT_MM_POS_SUPABASE_REQUIRED === '1' || (process.env.NODE_ENV === 'production' && process.env.AKT_MM_POS_SUPABASE_REQUIRED !== '0'));
 const SUPABASE_BOOTSTRAP = process.env.AKT_MM_POS_SUPABASE_BOOTSTRAP?.trim().toLowerCase() || '';
+
+const TEST_STAFF_SESSION_REGISTRY_ENABLED =
+  TEST_MODE &&
+  process.env.NODE_ENV === 'test' &&
+  process.env.AKT_MM_POS_TEST_STAFF_SESSION_REGISTRY === '1';
+
+if (TEST_STAFF_SESSION_REGISTRY_ENABLED) {
+  let registryHost = '';
+  try {
+    registryHost = new URL(SUPABASE_URL).hostname.toLowerCase();
+  } catch {
+    throw new Error('Test staff session registry requires a valid local SUPABASE_URL.');
+  }
+  if (!['localhost', '127.0.0.1', '::1'].includes(registryHost) || !SUPABASE_SERVER_KEY) {
+    throw new Error('Test staff session registry is restricted to localhost and requires a test-only key.');
+  }
+}
+
+const STAFF_SESSION_REGISTRY_ENFORCED = !TEST_MODE || TEST_STAFF_SESSION_REGISTRY_ENABLED;
 const requestPersistenceContext = new AsyncLocalStorage<{ pending: Promise<number> | null }>();
 let supabaseStore: SupabaseStateStore | null = null;
 let staffSessionRegistry: StaffSessionRegistry | null = null;
@@ -431,7 +450,12 @@ function persistRestoredDatabase(db: PosDatabase): void {
 }
 
 async function initializeSupabaseDatabase(): Promise<void> {
-  if (TEST_MODE) return;
+  if (TEST_MODE) {
+    if (TEST_STAFF_SESSION_REGISTRY_ENABLED) {
+      staffSessionRegistry = new StaffSessionRegistry({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
+    }
+    return;
+  }
 
   const hasUrl = Boolean(SUPABASE_URL);
   const hasKey = Boolean(SUPABASE_SERVER_KEY);
@@ -1368,7 +1392,7 @@ export async function startServer() {
   // Every authenticated tenant staff API request must still own the one active
   // PostgreSQL session. Super Admin authentication remains on its separate MFA path.
   app.use('/api', async (req, res, next) => {
-    if (TEST_MODE || req.path === '/auth/login' || req.path === '/auth/status') { next(); return; }
+    if ((TEST_MODE && !STAFF_SESSION_REGISTRY_ENFORCED) || req.path === '/auth/login' || req.path === '/auth/status') { next(); return; }
     const token = extractBearerToken(req);
     if (!token) { next(); return; }
     const session = verifySessionToken(token);
@@ -1572,7 +1596,7 @@ export async function startServer() {
       permissions: matched.permissions,
     };
     const token = signSessionToken(user);
-    if (!TEST_MODE) {
+    if (STAFF_SESSION_REGISTRY_ENFORCED) {
       if (!staffSessionRegistry) {
         res.status(503).json({ error: 'Secure staff session storage is unavailable. Please try again later.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
         return;
@@ -1858,7 +1882,7 @@ export async function startServer() {
     const token = extractBearerToken(req);
     if (token) {
       const session = verifySessionToken(token);
-      if (session && session.role !== 'super_admin' && !TEST_MODE) {
+      if (session && session.role !== 'super_admin' && STAFF_SESSION_REGISTRY_ENFORCED) {
         if (!staffSessionRegistry) {
           res.status(503).json({ error: 'Secure staff session storage is unavailable. Logout could not be completed.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
           return;
@@ -5500,7 +5524,7 @@ export async function startServer() {
     const mustRevokeExistingSessions =
       (typeof body.active === 'boolean' && !body.active && member.active) ||
       (typeof body.password === 'string' && body.password.length > 0);
-    if (mustRevokeExistingSessions && !TEST_MODE) {
+    if (mustRevokeExistingSessions && STAFF_SESSION_REGISTRY_ENFORCED) {
       if (!staffSessionRegistry) {
         res.status(503).json({ error: 'Secure staff session storage is unavailable. Staff changes were not saved.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
         return;
@@ -5579,7 +5603,7 @@ export async function startServer() {
       }
     }
     if (member.active) {
-      if (!TEST_MODE) {
+      if (STAFF_SESSION_REGISTRY_ENFORCED) {
         if (!staffSessionRegistry) {
           res.status(503).json({ error: 'Secure staff session storage is unavailable. Staff removal was not saved.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
           return;
