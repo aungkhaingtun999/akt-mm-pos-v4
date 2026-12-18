@@ -22,8 +22,8 @@ async function reservePort(): Promise<number> {
 }
 
 function decodeSession(token: string): { tenantId: string; sub: string; jti: string } {
-  const segment = token.split('.')[1];
-  assert.ok(segment, 'login response must contain a JWT');
+  const segment = token.split('.')[0];
+  assert.ok(segment, 'login response must contain a signed session payload');
   const payload = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8')) as Record<string, unknown>;
   assert.equal(typeof payload.tenantId, 'string');
   assert.equal(typeof payload.sub, 'string');
