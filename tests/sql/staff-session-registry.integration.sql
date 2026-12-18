@@ -5,7 +5,7 @@ begin;
 do $test$
 declare
   v_now timestamptz := now();
-  v_ok boolean;
+  v_ok boolean;\n  v_revoked_at timestamptz;
 begin
   -- First device acquires the staff slot.
   select public.akt_mm_acquire_staff_session(
@@ -53,8 +53,19 @@ begin
   if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-three-0004') then
     raise exception 'administratively revoked staff session must not validate';
   end if;
+  -- A login token minted before/during revocation cannot acquire after the admin operation.
+  select revoked_at into v_revoked_at from public.akt_mm_staff_session_revocations
+   where tenant_id = 'it_tenant_a' and user_id = 'it_staff_a';
   select public.akt_mm_acquire_staff_session(
-    'it_tenant_a', 'it_staff_a', 'it-session-after-admin-revoke-0006',
+    'it_tenant_a', 'it_staff_a', 'it-session-raced-before-reset-0006',
+    v_revoked_at, v_revoked_at + interval '12 hours'
+  ) into v_ok;
+  if v_ok is distinct from false then raise exception 'login minted before administrative revocation must be rejected'; end if;
+
+  -- A fresh login after the short clock-skew guard is allowed.
+  v_now := v_revoked_at + interval '6 seconds';
+  select public.akt_mm_acquire_staff_session(
+    'it_tenant_a', 'it_staff_a', 'it-session-after-admin-revoke-0007',
     v_now, v_now + interval '12 hours'
   ) into v_ok;
   if v_ok is distinct from true then raise exception 'staff must be able to sign in after administrative revocation'; end if;
