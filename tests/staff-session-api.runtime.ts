@@ -67,6 +67,13 @@ test('staff session API enforces one device and revokes sessions after password 
       active.set(key, { jti: String(body.p_session_jti), expiresAt });
       return send('acquired');
     }
+    if (req.url?.endsWith('/akt_mm_takeover_staff_session')) {
+      const existing = active.get(key);
+      const expiresAt = Date.parse(String(body.p_expires_at));
+      if (!existing || existing.expiresAt <= Date.now() || expiresAt <= Date.now()) return send(false);
+      active.set(key, { jti: String(body.p_session_jti), expiresAt });
+      return send(true);
+    }
     if (req.url?.endsWith('/akt_mm_validate_staff_session')) {
       const existing = active.get(key);
       return send(Boolean(existing && existing.jti === body.p_session_jti && existing.expiresAt > Date.now()));
@@ -124,8 +131,8 @@ test('staff session API enforces one device and revokes sessions after password 
     try { body = JSON.parse(raw) as Record<string, unknown>; } catch { /* empty */ }
     return { status: response.status, body };
   }
-  async function login(email: string, password: string) {
-    return request('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'staff', email, password }) });
+  async function login(email: string, password: string, takeoverConfirmed = false) {
+    return request('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'staff', email, password, ...(takeoverConfirmed ? { takeoverConfirmed: true } : {}) }) });
   }
 
   const ownerLogin = await login('kyawzin@mingalarmart.mm', OWNER_PASSWORD);
@@ -143,7 +150,16 @@ test('staff session API enforces one device and revokes sessions after password 
   assert.equal(secondDevice.status, 409);
   assert.equal(secondDevice.body.code, 'STAFF_ALREADY_SIGNED_IN');
 
-  const logout = await request('/api/auth/logout', { method: 'POST', headers: { authorization: 'Bearer ' + oldCashierToken }, body: '{}' });
+  const takeover = await login('ayechan@mingalarmart.mm', CASHIER_PASSWORD, true);
+  assert.equal(takeover.status, 200, JSON.stringify(takeover.body));
+  const takeoverToken = String(takeover.body.token);
+  assert.notEqual(takeoverToken, oldCashierToken);
+  const oldDeviceAfterTakeover = await request('/api/bootstrap', { headers: { authorization: 'Bearer ' + oldCashierToken } });
+  assert.equal(oldDeviceAfterTakeover.status, 401);
+  const newDeviceAfterTakeover = await request('/api/bootstrap', { headers: { authorization: 'Bearer ' + takeoverToken } });
+  assert.equal(newDeviceAfterTakeover.status, 200);
+
+  const logout = await request('/api/auth/logout', { method: 'POST', headers: { authorization: 'Bearer ' + takeoverToken }, body: '{}' });
   assert.equal(logout.status, 200);
   const afterLogout = await login('ayechan@mingalarmart.mm', CASHIER_PASSWORD);
   assert.equal(afterLogout.status, 200, JSON.stringify(afterLogout.body));
