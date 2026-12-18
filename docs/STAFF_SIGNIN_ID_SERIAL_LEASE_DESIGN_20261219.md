@@ -1,6 +1,6 @@
 # Staff Sign-In ID — Global Serial Allocator & Offline Lease Design (2026-12-19)
 
-Status: design-only. No database schema, SQL, RPC, Neon/Supabase/Render resource, live record, application runtime, or deployment was changed.
+Status: architecture design record. A disposable Neon child-branch allocator test schema and an isolated Ed25519 signed-lease utility prototype were added after this design was written. See `docs/STAFF_SIGNIN_ID_SIGNED_LEASE_IMPLEMENTATION_20261219.md` for exact implementation status and limitations. No Production, Supabase, Render, Neon parent `main`, or application login/staff runtime integration was changed.
 
 ## 1. Decision summary
 
