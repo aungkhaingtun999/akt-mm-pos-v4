@@ -50,7 +50,7 @@ begin
   -- Administrative password reset/deactivation revokes every active device for this tenant/user.
   select public.akt_mm_revoke_staff_sessions_for_user('it_tenant_a', 'it_staff_a') into v_ok;
   if v_ok is distinct from true then raise exception 'administrative user revocation must be confirmed'; end if;
-  if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-after-expiry-0005') then
+  if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-three-0004') then
     raise exception 'administratively revoked staff session must not validate';
   end if;
   select public.akt_mm_acquire_staff_session(
