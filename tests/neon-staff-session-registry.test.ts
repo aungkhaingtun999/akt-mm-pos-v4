@@ -13,7 +13,7 @@ const identity = {
 test('Neon registry delegates acquire, validate, revoke, and revoke-user to parameterized SQL operations', async () => {
   const calls: Array<{ operation: string; args: readonly unknown[] }> = [];
   const registry = new NeonStaffSessionRegistry({
-    connectionString: 'postgresql://test:test@ep-test.ap-southeast-1.aws.neon.tech/akt_mm_staging?sslmode=require',
+    connectionString: 'postgresql://akt_mm_session_runtime:test@ep-test.ap-southeast-1.aws.neon.tech/akt_mm_staging?sslmode=require',
     rpcRunner: async (operation, args) => {
       calls.push({ operation, args });
       return true;
@@ -39,7 +39,7 @@ test('Neon registry delegates acquire, validate, revoke, and revoke-user to para
 test('Neon registry fails closed for incomplete identities and false RPC results', async () => {
   let calls = 0;
   const registry = new NeonStaffSessionRegistry({
-    connectionString: 'postgresql://test:test@ep-test.ap-southeast-1.aws.neon.tech/akt_mm_staging?sslmode=require',
+    connectionString: 'postgresql://akt_mm_session_runtime:test@ep-test.ap-southeast-1.aws.neon.tech/akt_mm_staging?sslmode=require',
     rpcRunner: async () => {
       calls += 1;
       return false;
@@ -70,5 +70,12 @@ test('Neon registry rejects non-Neon and non-PostgreSQL connection URLs', () => 
       rpcRunner: async () => true,
     }),
     /PostgreSQL connection URL hosted by Neon/,
+  );
+  assert.throws(
+    () => new NeonStaffSessionRegistry({
+      connectionString: 'postgresql://akt_mm_staging_owner:pass@ep-test.ap-southeast-1.aws.neon.tech/akt_mm_staging',
+      rpcRunner: async () => true,
+    }),
+    /least-privileged akt_mm_session_runtime role/,
   );
 });
