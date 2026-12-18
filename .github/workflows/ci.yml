@@ -8,6 +8,7 @@ on:
       - fix/plan-api-validation-20261214
       - feature/fifo-inventory-batches-expiry-20261217
       - feature/single-active-tenant-session-20261218
+      - feature/confirmed-session-takeover-20261218
   pull_request:
     branches:
       - main
@@ -77,6 +78,11 @@ jobs:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d akt_mm_test -v ON_ERROR_STOP=1 -f supabase/migrations/202612180002_staff_session_acquire_result.sql
 
+      - name: Apply confirmed staff session takeover migration to disposable PostgreSQL
+        env:
+          PGPASSWORD: postgres
+        run: psql -h localhost -U postgres -d akt_mm_test -v ON_ERROR_STOP=1 -f supabase/migrations/202612180003_confirmed_staff_session_takeover.sql
+
       - name: Verify staff session migration behavior and grants
         env:
           PGPASSWORD: postgres
@@ -101,7 +107,7 @@ jobs:
           NEON_DATABASE_URL: ${{ secrets.AKT_MM_POS_NEON_SESSION_RESULT_STAGING_DATABASE_URL }}
         run: |
           if [ -z "$NEON_DATABASE_URL" ]; then
-            echo "::notice::Neon staging app runtime test skipped; configure AKT_MM_POS_NEON_SESSION_RESULT_STAGING_DATABASE_URL after applying both session migrations and Neon hardening to the isolated test branch."
+            echo "::notice::Neon staging app runtime test skipped; configure AKT_MM_POS_NEON_SESSION_RESULT_STAGING_DATABASE_URL after applying all three session migrations and Neon hardening to the isolated test branch."
           else
             node --experimental-strip-types --test tests/neon-staff-session-api.runtime.ts
           fi
