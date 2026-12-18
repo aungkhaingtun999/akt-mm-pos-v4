@@ -156,6 +156,7 @@ test('staff session API enforces one device and revokes sessions after password 
 
   // Deactivation must fail closed when registry revocation fails, then revoke the
   // active session before the staff account is marked inactive.
+  failRevokeUser = true;
   const beforeDeactivate = await request('/api/staff/stf_mm_cashier', {
     method: 'PATCH',
     headers: { authorization: 'Bearer ' + ownerToken },
