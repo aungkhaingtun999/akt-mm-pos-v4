@@ -26,11 +26,12 @@ Status: PREPARED FOR REVIEW ONLY. This document does not authorize a production 
 2. Apply, in order, to the intended Production Supabase project:
    - `202612180001_single_active_staff_session.sql`
    - `202612180002_staff_session_acquire_result.sql`
+   - `202612180003_confirmed_staff_session_takeover.sql`
 3. Verify the two registry tables and required RPCs exist; verify RLS and grants match the migration expectations. Do not expose direct table access to client roles.
 4. Deploy the reviewed application commit to Render with the provider set to `supabase` (or leave it unset to use the default). Do not alter unrelated environment variables.
 5. Verify:
    - tenant staff login succeeds;
-   - a second device for the same tenant/staff is rejected with the expected conflict;
+   - a second device for the same tenant/staff receives the confirmation prompt; after explicit confirmation the old device is rejected and only the new device remains active;
    - a different tenant's same staff identifier remains isolated;
    - logout revokes the exact session and permits a subsequent login;
    - password reset/deactivation revokes existing sessions;
