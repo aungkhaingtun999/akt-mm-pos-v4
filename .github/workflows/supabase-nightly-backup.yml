@@ -154,9 +154,9 @@ jobs:
           encrypted=( *.dump.gpg )
           checksums=( *.dump.gpg.sha256 )
           tocs=( *.dump.toc.txt )
-          test "\${#encrypted[@]}" -eq 1
-          test "\${#checksums[@]}" -eq 1
-          test "\${#tocs[@]}" -eq 1
+          test "${#encrypted[@]}" -eq 1
+          test "${#checksums[@]}" -eq 1
+          test "${#tocs[@]}" -eq 1
           cd ..
           sha256sum -c backup/*.dump.gpg.sha256
           printf '%s' "$BACKUP_ENCRYPTION_PASSPHRASE" > "$RUNNER_TEMP/backup-passphrase"
