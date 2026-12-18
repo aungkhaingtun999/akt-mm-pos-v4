@@ -81,6 +81,17 @@ The production server can use Supabase PostgreSQL as the authoritative database 
 3. For the first start against an empty Supabase database only, set `AKT_MM_POS_SUPABASE_BOOTSTRAP=local` to import the existing local `.data/kala-pos-db.json`, or `AKT_MM_POS_SUPABASE_BOOTSTRAP=seed` to initialize demo data. `local` refuses to seed if the local database file is absent. Choose deliberately; do not set `seed` when you intend to preserve existing local records.
 4. After the first successful initialization, remove `AKT_MM_POS_SUPABASE_BOOTSTRAP`. Supabase is authoritative on later starts and the local JSON file is only a mirror.
 
+### Staff active-session registry adapter
+
+The tenant staff active-session registry is separate from the POS business-state persistence adapter.
+
+- The default `AKT_MM_POS_STAFF_SESSION_REGISTRY_PROVIDER=supabase` keeps the existing Supabase REST RPC adapter.
+- To use Neon for the staff session registry in a staging environment, set `AKT_MM_POS_STAFF_SESSION_REGISTRY_PROVIDER=neon` and provide a server-only `NEON_DATABASE_URL` using the dedicated `akt_mm_session_runtime` database role.
+- The Neon adapter calls the four staff-session PostgreSQL functions using parameterized SQL through `@neondatabase/serverless`. It refuses connection URLs for non-Neon hosts and refuses privileged roles other than `akt_mm_session_runtime`.
+- This setting changes only the active-session/revocation registry. POS business-state persistence continues to use the existing Supabase adapter and local storage behavior; it is not migrated to Neon by this setting.
+- Do not configure Neon as the production registry or apply production migrations as part of PR validation. Verify staging adapter/runtime behavior and keep the PR in Draft until all checks pass.
+
+
 Production startup fails closed when Supabase configuration is missing or invalid. Local development may continue using the JSON datastore when Supabase is not configured; tests always use isolated local storage. Each successful mutation is acknowledged only after the revision-checked Supabase transaction succeeds. A cloud write failure returns HTTP 503 and blocks further API access until the server restarts and reloads the committed cloud state.
 
 The secret key bypasses RLS and must remain server-side only. Never place it in browser variables, source control, or client bundles.
