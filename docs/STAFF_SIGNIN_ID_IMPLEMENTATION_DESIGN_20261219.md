@@ -1,6 +1,6 @@
 # Staff Sign-In ID — Implementation Design (2026-12-19)
 
-Status: Stage 1 implemented — pure ID composition/validation helpers and unit tests only. No live data, credentials, login integration, schema, or deployment changed.
+Status: Stage 1 implemented — pure ID composition/validation helpers and unit tests. Stage 2 allocator/lease architecture documented separately; no allocator runtime or database schema has been implemented. No live data, credentials, login integration, database, or deployment changed.
 
 ## Scope and invariants
 
@@ -52,17 +52,22 @@ Recommended safe policy: a globally unique serial namespace (00001–99999) with
 ### Discriminator allocation
 Assign the fourth letter through a deterministic, collision-aware allocation process within the three-letter prefix group. If all alphabetic discriminators are exhausted, stop and require a new reviewed prefix; never silently duplicate an ID.
 
+## Serial allocator and offline lease design
+
+See [STAFF_SIGNIN_ID_SERIAL_LEASE_DESIGN_20261219.md](./STAFF_SIGNIN_ID_SERIAL_LEASE_DESIGN_20261219.md) for the dedicated PostgreSQL allocator, device-bound lease protocol, security limitations, and real-PostgreSQL concurrency/offline acceptance tests. This is design-only; the current POS JSON snapshot RPC and inspected Neon staging database are not approved allocator targets.
+
 ## Safe implementation sequence
 
-1. Implement and test the approved pure format/normalization/check-digit helpers. This is the only application-code scope authorized in the current step.
-2. Add an optional `signInId?: string` field to the type and persistence model. Missing values remain valid for legacy records.
-3. Add a separate lookup path that accepts either email or Sign-In ID. Resolve exactly one active staff record; reject ambiguous matches. Keep the email path backward compatible.
-4. After lookup, verify the same existing `passwordHash`; construct `AuthUser.id` from the matched `StaffMember.id`, never from Sign-In ID.
-5. Add staff creation and administrative display/assignment in a separate workflow. Do not silently regenerate an assigned ID when name changes.
-6. Build a dry-run mapping report keyed only by `(tenantId, StaffMember.id)`; do not infer mappings by duplicate names or email.
-7. Add preservation regression tests for staff IDs, password hashes, order cashier links, historical audit rows, and session token subject IDs.
-8. Test offline lease exhaustion, duplicate serial races, retry/idempotency, device isolation, and sync conflicts before enabling offline issuance.
-9. Run CI, regression, and offline-sync tests on this isolated branch. Only after review and explicit approval may a migration or deployment be considered.
+1. Implement and test the approved pure format/normalization/check-digit helpers (completed on the isolated branch).
+2. Review and approve the allocator database/service and device-key security model before writing DDL or runtime allocation code.
+3. Add an optional `signInId?: string` field to the type and persistence model only after allocator design approval. Missing values remain valid for legacy records.
+4. Add a separate lookup path that accepts either email or Sign-In ID. Resolve exactly one active staff record; reject ambiguous matches. Keep the email path backward compatible.
+5. After lookup, verify the same existing `passwordHash`; construct `AuthUser.id` from the matched `StaffMember.id`, never from Sign-In ID.
+6. Add staff creation and administrative display/assignment in a separate workflow. Do not silently regenerate an assigned ID when name changes.
+7. Build a dry-run mapping report keyed only by `(tenantId, StaffMember.id)`; do not infer mappings by duplicate names or email.
+8. Add preservation regression tests for staff IDs, password hashes, order cashier links, historical audit rows, and session token subject IDs.
+9. Test offline lease exhaustion, duplicate serial races, retry/idempotency, device isolation, and sync conflicts before enabling offline issuance.
+10. Run CI, regression, and offline-sync tests on this isolated branch. Only after review and explicit approval may a migration or deployment be considered.
 
 ## Explicitly out of scope
 
