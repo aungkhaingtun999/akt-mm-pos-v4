@@ -40,7 +40,7 @@ test('Neon registry fails closed for incomplete identities and false RPC results
   let calls = 0;
   const registry = new NeonStaffSessionRegistry({
     connectionString: 'postgresql://akt_mm_session_runtime:test@ep-test.ap-southeast-1.aws.neon.tech/akt_mm_staging?sslmode=require',
-    rpcRunner: async () => {
+    rpcRunner: async (operation) => {
       calls += 1;
       return operation === 'acquire' ? 'already_active' : false;
     },
