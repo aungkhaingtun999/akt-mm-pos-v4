@@ -39,8 +39,8 @@ jobs:
             echo "::error::Explicit disposable-target confirmation is required."
             exit 1
           }
-          [[ "${{ inputs.backup_run_id }}" =~ ^[0-9]+$ ]] || {
-            echo "::error::Backup run ID must be numeric."
+          test "${{ inputs.backup_run_id }}" = "50304972980" || {
+            echo "::error::This drill is pinned to the verified V2 backup run #7."
             exit 1
           }
           test -n "$BACKUP_ENCRYPTION_PASSPHRASE" || {
@@ -103,7 +103,7 @@ jobs:
             --passphrase-file "$RUNNER_TEMP/backup-passphrase" \
             --decrypt --output restore.dump "${encrypted[0]}"
           test -s restore.dump
-          docker run --rm -v "$PWD:/work" -w /work postgres:17-alpine pg_restore --list backup/restore.dump > backup/restore.toc
+          docker run --rm -v "$PWD:/work" -w /work postgres:17-alpine pg_restore --list /work/restore.dump > restore.toc
           grep -q 'TABLE public akt_mm_tenants' restore.toc
           grep -q 'TABLE DATA public akt_mm_tenants' restore.toc
           echo "Encrypted artifact checksum and V2 decryption passed."
