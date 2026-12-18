@@ -6,7 +6,9 @@ do $test$
 declare
   v_now timestamptz := now();
   v_ok boolean;
-  v_revoked_at timestamptz;\n  v_status text;
+  v_revoked_at timestamptz;
+  v_status text;
+  v_status text;
 begin
   -- First device acquires the staff slot.
   select public.akt_mm_acquire_staff_session(
@@ -16,11 +18,16 @@ begin
   if v_ok is distinct from true then raise exception 'first device must acquire the session'; end if;
 
   -- A second device for the same tenant/user must be rejected.
-  select public.akt_mm_acquire_staff_session(
+  select public.akt_mm_acquire_staff_session_result(
     'it_tenant_a', 'it_staff_a', 'it-session-device-two-0002',
     v_now, v_now + interval '12 hours'
-  ) into v_ok;
-  if v_ok is distinct from false then raise exception 'second device unexpectedly acquired an active session'; end if;\n  select public.akt_mm_acquire_staff_session_result(\n    'it_tenant_a', 'it_staff_a', 'it-session-device-two-0002',\n    v_now, v_now + interval '12 hours'\n  ) into v_status;\n  if v_status is distinct from 'already_active' then raise exception 'active device conflict must be classified as already_active'; end if;
+  ) into v_status;
+  if v_status is distinct from 'already_active' then raise exception 'second device must be classified as already_active'; end if;
+  select public.akt_mm_acquire_staff_session_result(
+    'it_tenant_a', 'it_staff_a', 'it-session-device-two-0002',
+    v_now, v_now + interval '12 hours'
+  ) into v_status;
+  if v_status is distinct from 'already_active' then raise exception 'active device conflict must be classified as already_active'; end if;
 
   if not public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-one-0001') then
     raise exception 'current session should validate';
@@ -65,7 +72,7 @@ begin
 
   -- A fresh login after the short clock-skew guard is allowed.
   v_now := v_revoked_at + interval '6 seconds';
-  select public.akt_mm_acquire_staff_session(
+  select public.akt_mm_acquire_staff_session_result(
     'it_tenant_a', 'it_staff_a', 'it-session-after-admin-revoke-0007',
     v_now, v_now + interval '12 hours'
   ) into v_ok;
