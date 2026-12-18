@@ -1,6 +1,6 @@
 # Staff Sign-In ID — Implementation Design (2026-12-19)
 
-Status: design-only; no application code, live data, credentials, or deployment changed.
+Status: Stage 1 implemented — pure ID composition/validation helpers and unit tests only. No live data, credentials, login integration, schema, or deployment changed.
 
 ## Scope and invariants
 
