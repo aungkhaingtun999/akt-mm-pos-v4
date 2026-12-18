@@ -46,6 +46,14 @@ export class NeonStaffSessionRegistry {
           ) as result`;
           break;
         }
+        case 'takeover': {
+          const [tenantId, userId, sessionJti, issuedAt, expiresAt] = args as [string, string, string, string, string];
+          rows = await sql`select public.akt_mm_takeover_staff_session(
+            ${tenantId}::text, ${userId}::text, ${sessionJti}::text,
+            ${issuedAt}::timestamptz, ${expiresAt}::timestamptz
+          ) as result`;
+          break;
+        }
         case 'validate': {
           const [tenantId, userId, sessionJti] = args as [string, string, string];
           rows = await sql`select public.akt_mm_validate_staff_session(
@@ -92,6 +100,13 @@ export class NeonStaffSessionRegistry {
     ]);
     if (result === 'acquired' || result === 'already_active' || result === 'recently_revoked') return result;
     throw new Error('Neon staff session acquisition returned an unknown result.');
+  }
+
+  async takeover(identity: { tenantId: string; userId: string; sessionJti: string; issuedAt: number; expiresAt: number }): Promise<boolean> {
+    if (!identity.tenantId.trim() || !identity.userId.trim() || identity.sessionJti.trim().length < 16 ||
+        !Number.isFinite(identity.issuedAt) || !Number.isFinite(identity.expiresAt) || identity.expiresAt <= identity.issuedAt) return false;
+    return (await this.rpcRunner('takeover', [identity.tenantId, identity.userId, identity.sessionJti,
+      new Date(identity.issuedAt).toISOString(), new Date(identity.expiresAt).toISOString()])) === true;
   }
 
   async validate(session: RegistrySession): Promise<boolean> {
