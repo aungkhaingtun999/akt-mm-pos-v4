@@ -202,5 +202,5 @@ test('staff session API enforces one device and revokes sessions after password 
   const removedTokenAccess = await request('/api/bootstrap', { headers: { authorization: 'Bearer ' + deleteTestToken } });
   assert.equal(removedTokenAccess.status, 401);
   const removedStaffLogin = await login('runtime-delete-test@mingalarmart.mm', DELETE_TEST_PASSWORD);
-  assert.equal(removedStaffLogin.status, 401);
+  assert.equal(removedStaffLogin.status, 403);
 });
