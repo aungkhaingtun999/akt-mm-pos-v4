@@ -80,9 +80,9 @@ export class NeonStaffSessionRegistry {
     sessionJti: string;
     issuedAt: number;
     expiresAt: number;
-  }): Promise<boolean> {
-    if (!identity.tenantId.trim() || !identity.userId.trim() || identity.sessionJti.trim().length < 16) return false;
-    if (!Number.isFinite(identity.issuedAt) || !Number.isFinite(identity.expiresAt) || identity.expiresAt <= identity.issuedAt) return false;
+  }): Promise<'acquired' | 'already_active' | 'recently_revoked' | 'invalid'> {
+    if (!identity.tenantId.trim() || !identity.userId.trim() || identity.sessionJti.trim().length < 16) return 'invalid';
+    if (!Number.isFinite(identity.issuedAt) || !Number.isFinite(identity.expiresAt) || identity.expiresAt <= identity.issuedAt) return 'invalid';
     const result = await this.rpcRunner('acquire', [
       identity.tenantId,
       identity.userId,
@@ -90,7 +90,8 @@ export class NeonStaffSessionRegistry {
       new Date(identity.issuedAt).toISOString(),
       new Date(identity.expiresAt).toISOString(),
     ]);
-    return result === true;
+    if (result === 'acquired' || result === 'already_active' || result === 'recently_revoked') return result;
+    throw new Error('Neon staff session acquisition returned an unknown result.');
   }
 
   async validate(session: RegistrySession): Promise<boolean> {
