@@ -74,8 +74,6 @@ test('real app runtime enforces one active staff device through Neon staging', {
       child.kill('SIGTERM');
       await Promise.race([once(child, 'exit'), new Promise((resolve) => setTimeout(resolve, 5000))]);
     }
-    // Revoke by tenant/user even if a test assertion failed before a token was captured.
-    try { await registry.revokeUser(tenantId, userId); } catch { /* preserve the original test failure */ }
     await rm(root, { recursive: true, force: true });
   });
 
