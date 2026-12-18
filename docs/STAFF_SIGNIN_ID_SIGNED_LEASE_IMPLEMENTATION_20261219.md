@@ -10,8 +10,8 @@ A pre-existing Neon child branch named `staff-signin-id-allocator-test-20261219`
 
 - `server/staff-signin-id.ts`: pure 10-character ID composition and validation helpers.
 - `server/staff-signin-lease.ts`: Ed25519 lease payload signing/verification and device proof-of-possession helpers.
-- `tests/staff-signin-id.test.ts`: Sign-In ID helper tests.
-- `tests/staff-signin-lease.test.ts`: signed lease verification tests.
+- `tests/staff-signin-id.test.ts`: Sign-In ID helper tests (6 cases).
+- `tests/staff-signin-lease.test.ts`: signed lease, device proof, and single-use challenge contract tests (13 cases).
 - `package.json`: `npm run test:staff-signin` runs both test files under Node's TypeScript strip-types mode.
 - `docs/STAFF_SIGNIN_ID_SERIAL_LEASE_DESIGN_20261219.md`: allocator and offline lease architecture.
 
@@ -34,7 +34,7 @@ The server signing private key must remain server-side. Clients receive only the
 ## Important limitations — not production-ready
 
 1. This is a utility prototype only. No HTTP API, database repository adapter, staff creation integration, login lookup, sync endpoint, or SQLite lease cursor has been implemented.
-2. The utility can verify a signed device proof against a registered public key, but server challenge issuance, single-use nonce storage/consumption, device registration, protected-key generation/storage, recovery, and platform-specific keystore integration are not implemented. Do not claim clone resistance.
+2. The utility includes an atomic single-use challenge-store contract and a verify-then-consume wrapper. A real PostgreSQL adapter with conditional update/transaction, server challenge issuance, device registration, protected-key generation/storage, recovery, and platform-specific keystore integration are not implemented. The in-memory test double is not production-safe. Do not claim clone resistance.
 3. No server key rotation/key ID or revocation distribution protocol is implemented.
 4. The ID helper currently contains a proposed MOD-10 check-digit implementation. The user approved the 10-character layout, but the exact check-digit algorithm still requires explicit confirmation before any database enforcement or production integration. The Neon assignment function currently validates only the 10-character shape and serial substring, not the check digit.
 5. Neon child-branch integrity was inspected with read-only queries. The current database contents are consistent on the checked invariants, but no claim is made here that a fresh 100-client concurrency test was run during this turn. The GitHub unit-test command has been added but has not yet been executed in a checked-out build environment.
@@ -42,7 +42,7 @@ The server signing private key must remain server-side. Clients receive only the
 
 ## Next isolated engineering steps
 
-1. Run `npm run test:staff-signin`, then `npm run typecheck` and `npm run build` in a clean checkout of this feature branch.
+1. Run `npm run test:staff-signin` (19 test cases), then `npm run typecheck` and `npm run build` in a clean checkout of this feature branch.
 2. Integrate the proof helper with a server-issued, single-use challenge store and registered device-key lifecycle; add OS-protected key adapters and reject devices that cannot protect the private key.
 3. Add a server-side allocator repository interface and contract tests against PostgreSQL; keep Neon staging child as a disposable test target only.
 4. Only after the allocator authority and key lifecycle are reviewed, design API endpoints for lease issuance and assignment sync.
