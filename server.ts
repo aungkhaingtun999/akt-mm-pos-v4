@@ -1510,6 +1510,7 @@ export async function startServer() {
       email?: string;
       password?: string;
       storeId?: string;
+      takeoverConfirmed?: boolean;
     };
     const mode = body.mode === 'super_admin' ? 'super_admin' : 'staff';
     const password = typeof body.password === 'string' ? body.password : '';
@@ -1620,12 +1621,21 @@ export async function startServer() {
         return;
       }
       try {
+        if (body.takeoverConfirmed === true) {
+          const replaced = await staffSessionRegistry.takeover({
+            tenantId: session.tenantId, userId: session.sub, sessionJti: session.jti,
+            issuedAt: session.iat, expiresAt: session.exp,
+          });
+          if (!replaced) {
+            res.status(409).json({ error: 'The other device session changed before takeover. Please sign in again.', code: 'STAFF_SESSION_TAKEOVER_STALE' });
+            return;
+          }
+          res.json({ token, user });
+          return;
+        }
         const acquired = await staffSessionRegistry.acquire({
-          tenantId: session.tenantId,
-          userId: session.sub,
-          sessionJti: session.jti,
-          issuedAt: session.iat,
-          expiresAt: session.exp,
+          tenantId: session.tenantId, userId: session.sub, sessionJti: session.jti,
+          issuedAt: session.iat, expiresAt: session.exp,
         });
         if (acquired === 'already_active') {
           res.status(409).json({
