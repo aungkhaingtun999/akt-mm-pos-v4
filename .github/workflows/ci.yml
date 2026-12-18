@@ -76,6 +76,11 @@ jobs:
           PGPASSWORD: postgres
         run: psql -h localhost -U postgres -d akt_mm_test -v ON_ERROR_STOP=1 -f tests/sql/staff-session-registry.integration.sql
 
+      - name: Verify concurrent staff session acquisition
+        env:
+          PGPASSWORD: postgres
+        run: bash tests/sql/staff-session-concurrency.sh
+
       - name: TypeScript typecheck
         run: npm run typecheck
 
