@@ -82,8 +82,8 @@ commit;
 -- from information_schema.routines
 -- where routine_schema = 'public'
 --   and routine_name in (
---     'akt_mm_acquire_staff_session',
-     'akt_mm_acquire_staff_session_result',
+--    'akt_mm_acquire_staff_session',
+    'akt_mm_acquire_staff_session_result',
 --     'akt_mm_validate_staff_session',
 --     'akt_mm_revoke_staff_session',
 --     'akt_mm_revoke_staff_sessions_for_user'
