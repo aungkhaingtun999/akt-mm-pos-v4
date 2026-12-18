@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -240,4 +240,107 @@ test('staff session API enforces one device and revokes sessions after password 
   assert.equal(removedTokenAccess.status, 401);
   const removedStaffLogin = await login('runtime-delete-test@mingalarmart.mm', DELETE_TEST_PASSWORD);
   assert.equal(removedStaffLogin.status, 403);
+
+  // POS transaction safety across device takeover:
+  // complete a checkout on Device A, take over on Device B, then verify
+  // Device A cannot mutate while Device B can safely replay/refund once.
+  const ownerStaff = db.staff.find((member) => member.id === 'stf_mm_owner');
+  const ownerTenant = db.tenants.find((tenant) => tenant.id === ownerStaff?.tenantId);
+  const saleProduct = db.products.find((product) => product.tenantId === ownerStaff?.tenantId && product.variants.some((variant) => variant.inventoryQty > 0));
+  const saleVariant = saleProduct?.variants.find((variant) => variant.inventoryQty > 0);
+  assert.ok(ownerStaff && ownerTenant && saleProduct && saleVariant, 'owner checkout fixture must have an in-stock product');
+  const checkoutRequestId = 'd9000000-0000-4000-8000-000000000001';
+  const checkoutPayload = {
+    tenantId: ownerTenant.id,
+    checkoutRequestId,
+    customerName: 'Session Takeover Runtime Test',
+    paymentMethod: 'cash',
+    cashTenderedMmk: saleVariant.priceMmk,
+    items: [{ productId: saleProduct.id, variantId: saleVariant.id, quantity: 1, modifiers: [] }],
+  };
+  const checkoutOnDeviceA = await request('/api/orders', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + ownerToken },
+    body: JSON.stringify(checkoutPayload),
+  });
+  assert.equal(checkoutOnDeviceA.status, 201, JSON.stringify(checkoutOnDeviceA.body));
+  const soldOrder = checkoutOnDeviceA.body.order as Record<string, any>;
+  assert.ok(soldOrder?.id && soldOrder?.displayId, 'checkout must return a committed order');
+  const checkoutDbAfterA = JSON.parse(await readFile(path.join(dataDir, 'kala-pos-db.json'), 'utf8')) as Record<string, any>;
+  assert.equal(checkoutDbAfterA.orders.filter((order: any) => order.checkoutRequestId === checkoutRequestId).length, 1);
+
+  const ownerConflict = await login('kyawzin@mingalarmart.mm', OWNER_PASSWORD);
+  assert.equal(ownerConflict.status, 409, JSON.stringify(ownerConflict.body));
+  assert.equal(ownerConflict.body.code, 'STAFF_ALREADY_SIGNED_IN');
+  assert.equal(typeof ownerConflict.body.activeSessionJti, 'string');
+  const ownerTakeoverResponse = await request('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({
+      mode: 'staff',
+      email: 'kyawzin@mingalarmart.mm',
+      password: OWNER_PASSWORD,
+      takeoverConfirmed: true,
+      takeoverExpectedSessionJti: ownerConflict.body.activeSessionJti,
+    }),
+  });
+  assert.equal(ownerTakeoverResponse.status, 200, JSON.stringify(ownerTakeoverResponse.body));
+  const ownerDeviceBToken = String(ownerTakeoverResponse.body.token);
+
+  const oldOwnerCannotCheckoutReplay = await request('/api/orders', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + ownerToken },
+    body: JSON.stringify(checkoutPayload),
+  });
+  assert.equal(oldOwnerCannotCheckoutReplay.status, 401, 'Device A must not submit/replay checkout after takeover');
+  const checkoutReplayOnDeviceB = await request('/api/orders', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + ownerDeviceBToken },
+    body: JSON.stringify(checkoutPayload),
+  });
+  assert.equal(checkoutReplayOnDeviceB.status, 200, JSON.stringify(checkoutReplayOnDeviceB.body));
+  assert.equal(checkoutReplayOnDeviceB.body.idempotentReplay, true);
+  assert.equal((checkoutReplayOnDeviceB.body.order as Record<string, unknown>).id, soldOrder.id);
+
+  const refundKey = 'd9000000-0000-4000-8000-000000000002';
+  const refundPayload = {
+    action: 'refund',
+    idempotencyKey: refundKey,
+    reason: 'Device takeover refund runtime test',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ orderLineId: soldOrder.items[0].id, productId: saleProduct.id, variantId: saleVariant.id, quantity: 1 }],
+  };
+  const refundOnDeviceB = await request('/api/orders/' + soldOrder.id + '/refund', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + ownerDeviceBToken },
+    body: JSON.stringify(refundPayload),
+  });
+  assert.equal(refundOnDeviceB.status, 200, JSON.stringify(refundOnDeviceB.body));
+  assert.equal(refundOnDeviceB.body.replayed, false);
+
+  const oldDeviceRefundAttempt = await request('/api/orders/' + soldOrder.id + '/refund', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + ownerToken },
+    body: JSON.stringify({ ...refundPayload, idempotencyKey: 'd9000000-0000-4000-8000-000000000003' }),
+  });
+  assert.equal(oldDeviceRefundAttempt.status, 401, 'Device A must not issue a second refund after takeover');
+
+  const refundReplayOnDeviceB = await request('/api/orders/' + soldOrder.id + '/refund', {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + ownerDeviceBToken },
+    body: JSON.stringify(refundPayload),
+  });
+  assert.equal(refundReplayOnDeviceB.status, 200, JSON.stringify(refundReplayOnDeviceB.body));
+  assert.equal(refundReplayOnDeviceB.body.replayed, true);
+
+  const finalTransactionDb = JSON.parse(await readFile(path.join(dataDir, 'kala-pos-db.json'), 'utf8')) as Record<string, any>;
+  const finalOrder = finalTransactionDb.orders.find((order: any) => order.id === soldOrder.id);
+  assert.equal(finalTransactionDb.orders.filter((order: any) => order.checkoutRequestId === checkoutRequestId).length, 1);
+  assert.equal(finalTransactionDb.refundIdempotencyRecords.filter((receipt: any) => receipt.orderId === soldOrder.id && receipt.requestId === refundKey).length, 1);
+  assert.equal(finalOrder.refundedItems.length, 1);
+  assert.equal(finalOrder.status, 'refunded');
+  const finalVariant = finalTransactionDb.products.find((product: any) => product.id === saleProduct.id).variants
+    .find((variant: any) => variant.id === saleVariant.id);
+  assert.equal(finalVariant.inventoryQty, saleVariant.inventoryQty, 'refund must restore the one unit consumed by checkout exactly once');
+
 });
