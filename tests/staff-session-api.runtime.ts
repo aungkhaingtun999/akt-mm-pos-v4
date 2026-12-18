@@ -67,10 +67,11 @@ test('staff session API enforces one device and revokes sessions after password 
       active.set(key, { jti: String(body.p_session_jti), expiresAt });
       return send('acquired');
     }
+    if (req.url?.endsWith('/akt_mm_get_active_staff_session_jti')) return send(active.get(key)?.jti || null);
     if (req.url?.endsWith('/akt_mm_takeover_staff_session')) {
       const existing = active.get(key);
       const expiresAt = Date.parse(String(body.p_expires_at));
-      if (!existing || existing.expiresAt <= Date.now() || expiresAt <= Date.now()) return send(false);
+      if (!existing || existing.expiresAt <= Date.now() || expiresAt <= Date.now() || existing.jti !== body.p_expected_session_jti) return send(false);
       active.set(key, { jti: String(body.p_session_jti), expiresAt });
       return send(true);
     }
@@ -132,7 +133,7 @@ test('staff session API enforces one device and revokes sessions after password 
     return { status: response.status, body };
   }
   async function login(email: string, password: string, takeoverConfirmed = false) {
-    return request('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'staff', email, password, ...(takeoverConfirmed ? { takeoverConfirmed: true } : {}) }) });
+    return request('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'staff', email, password, ...(takeoverConfirmed ? { takeoverConfirmed: true, takeoverExpectedSessionJti: active.get('' + cashier.tenantId + '::' + cashier.id)?.jti } : {}) }) });
   }
 
   const ownerLogin = await login('kyawzin@mingalarmart.mm', OWNER_PASSWORD);
