@@ -33,15 +33,17 @@ export class StaffSessionRegistry {
     this.timeoutMs = options.timeoutMs ?? 5000;
   }
 
-  async acquire(identity: StaffSessionIdentity): Promise<boolean> {
-    const result = await this.rpc('akt_mm_acquire_staff_session', {
+  async acquire(identity: StaffSessionIdentity): Promise<'acquired' | 'already_active' | 'recently_revoked' | 'invalid'> {
+    if (!identity.tenantId.trim() || !identity.userId.trim() || identity.sessionJti.trim().length < 16 || !Number.isFinite(identity.issuedAt) || !Number.isFinite(identity.expiresAt) || identity.expiresAt <= identity.issuedAt) return 'invalid';
+    const result = await this.rpc('akt_mm_acquire_staff_session_result', {
       p_tenant_id: identity.tenantId,
       p_user_id: identity.userId,
       p_session_jti: identity.sessionJti,
       p_issued_at: new Date(identity.issuedAt).toISOString(),
       p_expires_at: new Date(identity.expiresAt).toISOString(),
     });
-    return result === true;
+    if (result === 'acquired' || result === 'already_active' || result === 'recently_revoked') return result;
+    throw new Error('Supabase staff session acquisition returned an unknown result.');
   }
 
   async validate(session: Pick<SessionPayload, 'tenantId' | 'sub' | 'jti'>): Promise<boolean> {
