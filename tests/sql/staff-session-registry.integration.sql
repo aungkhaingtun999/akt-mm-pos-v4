@@ -47,6 +47,18 @@ begin
   ) into v_ok;
   if v_ok is distinct from true then raise exception 'login after logout should succeed'; end if;
 
+  -- Administrative password reset/deactivation revokes every active device for this tenant/user.
+  select public.akt_mm_revoke_staff_sessions_for_user('it_tenant_a', 'it_staff_a') into v_ok;
+  if v_ok is distinct from true then raise exception 'administrative user revocation must be confirmed'; end if;
+  if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-after-expiry-0005') then
+    raise exception 'administratively revoked staff session must not validate';
+  end if;
+  select public.akt_mm_acquire_staff_session(
+    'it_tenant_a', 'it_staff_a', 'it-session-after-admin-revoke-0006',
+    v_now, v_now + interval '12 hours'
+  ) into v_ok;
+  if v_ok is distinct from true then raise exception 'staff must be able to sign in after administrative revocation'; end if;
+
   -- Expired registry rows can be atomically replaced by a new session.
   -- Move issued_at back as well, preserving the table's expiry invariant.
   update public.akt_mm_active_staff_sessions
@@ -68,6 +80,13 @@ begin
   if has_function_privilege('anon', 'public.akt_mm_acquire_staff_session(text,text,text,timestamptz,timestamptz)', 'execute')
      or has_function_privilege('authenticated', 'public.akt_mm_acquire_staff_session(text,text,text,timestamptz,timestamptz)', 'execute') then
     raise exception 'browser roles must not execute registry RPCs';
+  end if;
+  if has_function_privilege('anon', 'public.akt_mm_revoke_staff_sessions_for_user(text,text)', 'execute')
+     or has_function_privilege('authenticated', 'public.akt_mm_revoke_staff_sessions_for_user(text,text)', 'execute') then
+    raise exception 'browser roles must not execute administrative session revocation';
+  end if;
+  if not has_function_privilege('service_role', 'public.akt_mm_revoke_staff_sessions_for_user(text,text)', 'execute') then
+    raise exception 'service_role must execute administrative session revocation';
   end if;
   if not has_function_privilege('service_role', 'public.akt_mm_acquire_staff_session(text,text,text,timestamptz,timestamptz)', 'execute') then
     raise exception 'service_role must be able to execute registry RPCs';
