@@ -13,6 +13,7 @@ export interface StaffSignInLeasePayload {
   tenantId: string;
   deviceId: string;
   devicePublicKeyFingerprint: string;
+  signingKeyFingerprint: string;
   serialStart: number;
   serialEnd: number;
   issuedAtMs: number;
@@ -48,6 +49,9 @@ function validateLeasePayload(payload: StaffSignInLeasePayload): void {
   if (!FINGERPRINT_PATTERN.test(payload.devicePublicKeyFingerprint)) {
     throw new TypeError('Invalid lease device public-key fingerprint.');
   }
+  if (!FINGERPRINT_PATTERN.test(payload.signingKeyFingerprint)) {
+    throw new TypeError('Invalid lease signing-key fingerprint.');
+  }
   if (!Number.isSafeInteger(payload.serialStart) || !Number.isSafeInteger(payload.serialEnd)
     || payload.serialStart < 1 || payload.serialEnd > MAX_LEASE_SERIAL
     || payload.serialEnd < payload.serialStart
@@ -71,6 +75,7 @@ function canonicalLeasePayload(payload: StaffSignInLeasePayload): Buffer {
     payload.tenantId,
     payload.deviceId,
     payload.devicePublicKeyFingerprint,
+    payload.signingKeyFingerprint,
     payload.serialStart,
     payload.serialEnd,
     payload.issuedAtMs,
@@ -107,7 +112,7 @@ export function signStaffSignInLease(
 export function verifyStaffSignInLease(
   envelope: SignedStaffSignInLease,
   publicKeyInput: StaffLeaseKeyInput,
-  expected: { tenantId: string; deviceId: string },
+  expected: { tenantId: string; deviceId: string; devicePublicKeyFingerprint: string },
   nowMs = Date.now(),
 ): boolean {
   try {
@@ -115,13 +120,14 @@ export function verifyStaffSignInLease(
       || !/^[A-Za-z0-9_-]{80,100}$/u.test(envelope.signature)) return false;
     const payload = envelope.payload;
     validateLeasePayload(payload);
-    if (payload.tenantId !== expected.tenantId || payload.deviceId !== expected.deviceId) return false;
+    if (payload.tenantId !== expected.tenantId || payload.deviceId !== expected.deviceId
+      || payload.devicePublicKeyFingerprint !== expected.devicePublicKeyFingerprint) return false;
     if (!Number.isSafeInteger(nowMs) || nowMs < payload.issuedAtMs || nowMs >= payload.expiresAtMs) return false;
 
     const publicKey = createPublicKey(publicKeyInput);
     if (publicKey.asymmetricKeyType !== 'ed25519') return false;
     const fingerprint = getStaffLeasePublicKeyFingerprint(publicKey);
-    if (fingerprint !== payload.devicePublicKeyFingerprint) return false;
+    if (fingerprint !== payload.signingKeyFingerprint) return false;
 
     const signature = Buffer.from(envelope.signature, 'base64url');
     if (signature.toString('base64url') !== envelope.signature) return false;
