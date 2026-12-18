@@ -36,8 +36,8 @@ The first four letters are a readable label, not an identity key. Myanmar-name t
 
 ## Decisions still required before generator implementation
 
-### Check digit
-A MOD-10 weighted checksum is a candidate for detecting common typing errors, but it is not yet approved. It is not an authentication factor or security control. Do not hard-code a formula until the owner confirms it.
+### Approved check digit
+Approved: use a MOD-10 weighted checksum over the first nine characters. Map `A`–`Z` to `1`–`26` and digits to their numeric values; multiply positions 1, 3, 5, 7, and 9 by 2, and positions 2, 4, 6, and 8 by 1; the final digit is `(10 - (weightedSum mod 10)) mod 10`. This detects some common typing errors only; it is not an authentication factor or security control.
 
 ### Serial allocation
 Recommended safe policy: a globally unique serial namespace (00001–99999) with an authoritative allocator and durable device leases/ranges for offline staff creation. The allocator must be concurrency-safe across multiple Render instances and devices; an in-process counter or timestamp is insufficient.
@@ -54,7 +54,7 @@ Assign the fourth letter through a deterministic, collision-aware allocation pro
 
 ## Safe implementation sequence
 
-1. Add pure format/normalization/check-digit validation tests after the formula is approved.
+1. Implement and test the approved pure format/normalization/check-digit helpers. This is the only application-code scope authorized in the current step.
 2. Add an optional `signInId?: string` field to the type and persistence model. Missing values remain valid for legacy records.
 3. Add a separate lookup path that accepts either email or Sign-In ID. Resolve exactly one active staff record; reject ambiguous matches. Keep the email path backward compatible.
 4. After lookup, verify the same existing `passwordHash`; construct `AuthUser.id` from the matched `StaffMember.id`, never from Sign-In ID.
