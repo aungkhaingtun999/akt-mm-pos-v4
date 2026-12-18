@@ -64,3 +64,32 @@ test('staff session registry refuses to validate or revoke incomplete identities
   assert.equal(await registry.revoke({ tenantId: identity.tenantId, sub: '', jti: identity.sessionJti }), false);
   assert.equal(calls, 0);
 });
+
+test('staff session registry rotates the existing tenant session atomically', async () => {
+  let called = '';
+  const registry = new StaffSessionRegistry({
+    url: 'https://example.supabase.co',
+    apiKey: 'sb_secret_test_only',
+    fetcher: async (input, init) => {
+      called = String(input);
+      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+      assert.equal(body.p_old_session_jti, identity.sessionJti);
+      assert.equal(body.p_new_session_jti, 'replacement-session-jti-123');
+      assert.equal(body.p_tenant_id, identity.tenantId);
+      assert.equal(body.p_user_id, identity.userId);
+      return response(true);
+    },
+  });
+  const rotated = await registry.rotate(
+    { tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti },
+    {
+      tenantId: identity.tenantId,
+      userId: identity.userId,
+      sessionJti: 'replacement-session-jti-123',
+      issuedAt: identity.issuedAt + 1000,
+      expiresAt: identity.expiresAt + 1000,
+    },
+  );
+  assert.equal(rotated, true);
+  assert.ok(called.endsWith('/akt_mm_rotate_staff_session'));
+});
