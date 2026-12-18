@@ -44,6 +44,28 @@ A pre-existing Neon child branch named `staff-signin-id-allocator-test-20261219`
 
 These are code-review findings from the function definition, not claims that the race was reproduced under live concurrent load. Do not change the staging SQL function until the exact patch and child-branch-only target are approved.
 
+## Child-branch assignment function patch and verification (2026-12-19)
+
+The user explicitly authorized modifying only `signin_id_allocator_test.assign_from_lease` on Neon child branch `br-steep-surf-bicbfh5e`. The function was replaced in that child branch only.
+
+Changes:
+- Validate non-null/non-blank lease, tenant, device, staff, request, and Sign-In ID inputs before lookup.
+- Validate binding lengths and the 10-character uppercase ID shape.
+- Acquire a transaction-scoped advisory lock derived from the idempotency request ID before reading an existing assignment.
+- Treat retries as idempotent only when tenant, device, staff, lease ID, and Sign-In ID all match.
+- Reject a reused request ID bound to a different lease or other identity fields.
+- Retain the per-lease row lock and serial-range check for distinct requests.
+
+Verification on the child branch:
+- Three simultaneous calls with the same request ID produced exactly one persisted assignment for serial 6.
+- Three subsequent retries each returned `already_assigned` with the same serial and Sign-In ID.
+- Reusing that request ID with a different lease was rejected as `request idempotency conflict`.
+- A NULL tenant was rejected before lookup with the required-binding validation.
+- Post-test checks: 5 assignments, 0 duplicate request IDs, 0 duplicate tenant/staff pairs, 0 overlapping lease ranges. The test branch allocator remains at its exhausted boundary (`next_serial=100000`).
+- The staging parent `main` was re-inspected; its existing staff-session tables/functions remain and the allocator test schema is absent.
+
+The test created one additional dummy assignment in the disposable child branch (serial 6). No production data was used. No reset or deletion was performed.
+
 ## Signed lease contract
 
 The signed payload contains:
