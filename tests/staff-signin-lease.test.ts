@@ -39,99 +39,100 @@ function makeKeys() {
   };
 }
 
-test('signs and verifies an Ed25519 device-bound lease', () => {
-  const keys = makeKeys();
-  const deviceKeys = makeKeys();
-  const payload = makeLeasePayload(keys.publicKey, deviceKeys.publicKey);
-  const envelope = signStaffSignInLease(payload, keys.privateKey);
+function expectedFor(payload: StaffSignInLeasePayload) {
+  return {
+    tenantId: payload.tenantId,
+    deviceId: payload.deviceId,
+    devicePublicKeyFingerprint: payload.devicePublicKeyFingerprint,
+  };
+}
 
-  assert.equal(
-    verifyStaffSignInLease(envelope, keys.publicKey, {
-      tenantId: payload.tenantId,
-      deviceId: payload.deviceId,
-      devicePublicKeyFingerprint: payload.devicePublicKeyFingerprint,
-    }, payload.issuedAtMs + 1),
-    true,
-  );
+test('signs and verifies an Ed25519 device-bound lease', () => {
+  const serverKeys = makeKeys();
+  const deviceKeys = makeKeys();
+  const payload = makeLeasePayload(serverKeys.publicKey, deviceKeys.publicKey);
+  const envelope = signStaffSignInLease(payload, serverKeys.privateKey);
+
+  assert.equal(verifyStaffSignInLease(
+    envelope, serverKeys.publicKey, expectedFor(payload), payload.issuedAtMs + 1,
+  ), true);
 });
 
 test('rejects a modified lease payload or signature', () => {
-  const keys = makeKeys();
+  const serverKeys = makeKeys();
   const deviceKeys = makeKeys();
-  const payload = makeLeasePayload(keys.publicKey, deviceKeys.publicKey);
-  const envelope = signStaffSignInLease(payload, keys.privateKey);
+  const payload = makeLeasePayload(serverKeys.publicKey, deviceKeys.publicKey);
+  const envelope = signStaffSignInLease(payload, serverKeys.privateKey);
 
   assert.equal(verifyStaffSignInLease({
     ...envelope,
     payload: { ...envelope.payload, serialEnd: 11 },
-  }, keys.publicKey, { tenantId: payload.tenantId, deviceId: payload.deviceId }, payload.issuedAtMs + 1), false);
+  }, serverKeys.publicKey, expectedFor(payload), payload.issuedAtMs + 1), false);
 
   const changedSignature = envelope.signature.slice(0, -1)
     + (envelope.signature.endsWith('A') ? 'B' : 'A');
   assert.equal(verifyStaffSignInLease({
     ...envelope,
     signature: changedSignature,
-  }, keys.publicKey, { tenantId: payload.tenantId, deviceId: payload.deviceId }, payload.issuedAtMs + 1), false);
+  }, serverKeys.publicKey, expectedFor(payload), payload.issuedAtMs + 1), false);
 });
 
-test('rejects a different device or tenant', () => {
-  const keys = makeKeys();
-  const payload = makeLeasePayload(keys.publicKey);
-  const envelope = signStaffSignInLease(payload, keys.privateKey);
+test('rejects a different device, device key, or tenant', () => {
+  const serverKeys = makeKeys();
+  const deviceKeys = makeKeys();
+  const otherDeviceKeys = makeKeys();
+  const payload = makeLeasePayload(serverKeys.publicKey, deviceKeys.publicKey);
+  const envelope = signStaffSignInLease(payload, serverKeys.privateKey);
 
-  assert.equal(verifyStaffSignInLease(envelope, keys.publicKey, {
-    tenantId: payload.tenantId,
-    deviceId: 'another-device',
-    devicePublicKeyFingerprint: payload.devicePublicKeyFingerprint,
+  assert.equal(verifyStaffSignInLease(envelope, serverKeys.publicKey, {
+    ...expectedFor(payload), deviceId: 'another-device',
   }, payload.issuedAtMs + 1), false);
-  assert.equal(verifyStaffSignInLease(envelope, keys.publicKey, {
-    tenantId: 'another-tenant',
-    deviceId: payload.deviceId,
-    devicePublicKeyFingerprint: payload.devicePublicKeyFingerprint,
+  assert.equal(verifyStaffSignInLease(envelope, serverKeys.publicKey, {
+    ...expectedFor(payload), devicePublicKeyFingerprint: getStaffLeasePublicKeyFingerprint(otherDeviceKeys.publicKey),
+  }, payload.issuedAtMs + 1), false);
+  assert.equal(verifyStaffSignInLease(envelope, serverKeys.publicKey, {
+    ...expectedFor(payload), tenantId: 'another-tenant',
   }, payload.issuedAtMs + 1), false);
 });
 
 test('rejects expired and not-yet-valid leases', () => {
-  const keys = makeKeys();
-  const payload = makeLeasePayload(keys.publicKey);
-  const envelope = signStaffSignInLease(payload, keys.privateKey);
-  const expected = { tenantId: payload.tenantId, deviceId: payload.deviceId };
+  const serverKeys = makeKeys();
+  const deviceKeys = makeKeys();
+  const payload = makeLeasePayload(serverKeys.publicKey, deviceKeys.publicKey);
+  const envelope = signStaffSignInLease(payload, serverKeys.privateKey);
 
-  assert.equal(verifyStaffSignInLease(envelope, keys.publicKey, expected, payload.expiresAtMs), false);
-  assert.equal(verifyStaffSignInLease(envelope, keys.publicKey, expected, payload.issuedAtMs - 1), false);
+  assert.equal(verifyStaffSignInLease(
+    envelope, serverKeys.publicKey, expectedFor(payload), payload.expiresAtMs,
+  ), false);
+  assert.equal(verifyStaffSignInLease(
+    envelope, serverKeys.publicKey, expectedFor(payload), payload.issuedAtMs - 1,
+  ), false);
 });
 
-test('rejects a lease verified with a different public key', () => {
-  const signingKeys = makeKeys();
-  const otherKeys = makeKeys();
+test('rejects a lease verified with a different server public key', () => {
+  const serverKeys = makeKeys();
+  const otherServerKeys = makeKeys();
   const deviceKeys = makeKeys();
-  const payload = makeLeasePayload(signingKeys.publicKey, deviceKeys.publicKey);
-  const envelope = signStaffSignInLease(payload, signingKeys.privateKey);
+  const payload = makeLeasePayload(serverKeys.publicKey, deviceKeys.publicKey);
+  const envelope = signStaffSignInLease(payload, serverKeys.privateKey);
 
-  assert.equal(verifyStaffSignInLease(envelope, otherKeys.publicKey, {
-    tenantId: payload.tenantId,
-    deviceId: payload.deviceId,
-    devicePublicKeyFingerprint: payload.devicePublicKeyFingerprint,
-  }, payload.issuedAtMs + 1), false);
+  assert.equal(verifyStaffSignInLease(
+    envelope, otherServerKeys.publicKey, expectedFor(payload), payload.issuedAtMs + 1,
+  ), false);
 });
 
 test('rejects malformed serial ranges and unsupported format versions before signing', () => {
-  const keys = makeKeys();
+  const serverKeys = makeKeys();
+  const deviceKeys = makeKeys();
+  const payload = (overrides: Partial<StaffSignInLeasePayload>) =>
+    makeLeasePayload(serverKeys.publicKey, deviceKeys.publicKey, overrides);
+
+  assert.throws(() => signStaffSignInLease(payload({ serialStart: 0 }), serverKeys.privateKey), /serial range/u);
+  assert.throws(() => signStaffSignInLease(payload({ serialStart: 10, serialEnd: 9 }), serverKeys.privateKey), /serial range/u);
+  assert.throws(() => signStaffSignInLease(payload({ serialEnd: 99_999 }), serverKeys.privateKey), /serial range/u);
   assert.throws(() => signStaffSignInLease(
-    makeLeasePayload(keys.publicKey, { serialStart: 0 }),
-    keys.privateKey,
-  ), /serial range/u);
-  assert.throws(() => signStaffSignInLease(
-    makeLeasePayload(keys.publicKey, { serialStart: 10, serialEnd: 9 }),
-    keys.privateKey,
-  ), /serial range/u);
-  assert.throws(() => signStaffSignInLease(
-    makeLeasePayload(keys.publicKey, { serialEnd: 99_999 }),
-    keys.privateKey,
-  ), /serial range/u);
-  assert.throws(() => signStaffSignInLease(
-    makeLeasePayload(keys.publicKey, { formatVersion: 'unknown' as StaffSignInLeasePayload['formatVersion'] }),
-    keys.privateKey,
+    payload({ formatVersion: 'unknown' as StaffSignInLeasePayload['formatVersion'] }),
+    serverKeys.privateKey,
   ), /format version/u);
 });
 
@@ -139,15 +140,13 @@ test('rejects non-Ed25519 signing and verification keys', () => {
   const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const rsaPrivate = rsa.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
   const rsaPublic = rsa.publicKey.export({ type: 'spki', format: 'pem' }).toString();
-  const ed = makeKeys();
+  const serverKeys = makeKeys();
   const deviceKeys = makeKeys();
-  const payload = makeLeasePayload(ed.publicKey, deviceKeys.publicKey);
+  const payload = makeLeasePayload(serverKeys.publicKey, deviceKeys.publicKey);
 
   assert.throws(() => signStaffSignInLease(payload, rsaPrivate), /Ed25519/u);
-  const valid = signStaffSignInLease(payload, ed.privateKey);
-  assert.equal(verifyStaffSignInLease(valid, rsaPublic, {
-    tenantId: payload.tenantId,
-    deviceId: payload.deviceId,
-    devicePublicKeyFingerprint: payload.devicePublicKeyFingerprint,
-  }, payload.issuedAtMs + 1), false);
+  const valid = signStaffSignInLease(payload, serverKeys.privateKey);
+  assert.equal(verifyStaffSignInLease(
+    valid, rsaPublic, expectedFor(payload), payload.issuedAtMs + 1,
+  ), false);
 });
