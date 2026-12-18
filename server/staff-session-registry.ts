@@ -26,7 +26,7 @@ export class StaffSessionRegistry {
     if (parsedUrl.protocol !== 'https:' && parsedUrl.hostname !== 'localhost' && parsedUrl.hostname !== '127.0.0.1') {
       throw new Error('Session registry URL must use HTTPS outside localhost.');
     }
-    this.baseUrl = parsedUrl.toString().replace(/\\/+$/, '');
+    this.baseUrl = parsedUrl.toString().replace(/\/+$/, '');
     this.apiKey = options.apiKey.trim();
     if (!this.apiKey) throw new Error('Session registry requires a server-only Supabase key.');
     this.fetcher = options.fetcher || globalThis.fetch.bind(globalThis);
