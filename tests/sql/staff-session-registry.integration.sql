@@ -55,9 +55,9 @@ begin
   if v_ok is distinct from true then raise exception 'another tenant must have an independent session'; end if;
 
   -- Logout revokes only the exact session; a fresh device can then acquire.
-  select public.akt_mm_revoke_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-one-0001') into v_ok;
+  select public.akt_mm_revoke_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-three-0004') into v_ok;
   if v_ok is distinct from true then raise exception 'logout should revoke the current session'; end if;
-  if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-one-0001') then
+  if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-three-0004') then
     raise exception 'revoked session must not validate';
   end if;
   select public.akt_mm_acquire_staff_session(
