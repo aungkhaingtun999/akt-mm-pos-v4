@@ -105,8 +105,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      BACKUP_ENCRYPTION_PASSPHRASE: \${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE_V2 }}
-      RESTORE_DATABASE_URL: \${{ secrets.BACKUP_RESTORE_NEON_DATABASE_URL }}
+      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE_V2 }}
+      RESTORE_DATABASE_URL: ${{ secrets.BACKUP_RESTORE_NEON_DATABASE_URL }}
 
     steps:
       - name: Validate disposable Neon target
@@ -142,7 +142,7 @@ jobs:
       - name: Download backup artifact from this workflow run
         uses: actions/download-artifact@v4
         with:
-          name: akt-mm-supabase-backup-\${{ needs.backup.outputs.backup_stamp }}
+          name: akt-mm-supabase-backup-${{ needs.backup.outputs.backup_stamp }}
           path: backup
 
       - name: Verify checksum and decrypt with V2 key
