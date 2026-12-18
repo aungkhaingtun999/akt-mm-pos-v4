@@ -68,7 +68,7 @@ test('real app runtime enforces one active staff device through Neon staging', {
   let acquiredTokens: string[] = [];
   t.after(async () => {
     for (const token of acquiredTokens) {
-      try { await registry.revoke(decodeSession(token)); } catch { /* user-level cleanup below is the final safety net */ }
+      try { await registry.revoke(decodeSession(token)); } catch { /* preserve the original test failure */ }
     }
     if (child && child.exitCode === null) {
       child.kill('SIGTERM');
