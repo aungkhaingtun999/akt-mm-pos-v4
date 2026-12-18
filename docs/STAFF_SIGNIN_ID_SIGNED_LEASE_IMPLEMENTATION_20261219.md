@@ -15,7 +15,36 @@ A pre-existing Neon child branch named `staff-signin-id-allocator-test-20261219`
 - `package.json`: `npm run test:staff-signin` runs both test files under Node's TypeScript strip-types mode.
 - `docs/STAFF_SIGNIN_ID_SERIAL_LEASE_DESIGN_20261219.md`: allocator and offline lease architecture.
 
-## Neon child-branch read-only verification (2026-12-19)\n\n- 3 allocator tables and 2 allocator functions are present in the child branch.\n- Current test data: 105 leases and 4 assignments; allocator `next_serial` is 100000 (the serial namespace is exhausted in this test branch).\n- Read-only integrity checks: 0 overlapping lease ranges, 0 invalid ranges, 0 assignments without a matching tenant/device/range lease, 0 ID/serial-position mismatches, 0 duplicate tenant/staff assignments, and 0 duplicate request IDs.\n- The assignment function checks the 10-character shape and serial substring but does **not** verify the final MOD-10 check digit.\n- The lease reservation function serializes allocations with a row lock on the singleton allocator state and enforces idempotency by `(tenant_id, device_id, idempotency_key)`.\n- The database branch has already reached its serial-capacity boundary; do not use it for further reservation tests without an explicitly approved isolated reset or a fresh child branch. No reset was performed.\n\n## Signed lease contract
+## Neon child-branch read-only verification (2026-12-19)\n\n- 3 allocator tables and 2 allocator functions are present in the child branch.\n- Current test data: 105 leases and 4 assignments; allocator `next_serial` is 100000 (the serial namespace is exhausted in this test branch).\n- Read-only integrity checks: 0 overlapping lease ranges, 0 invalid ranges, 0 assignments without a matching tenant/device/range lease, 0 ID/serial-position mismatches, 0 duplicate tenant/staff assignments, and 0 duplicate request IDs.\n- The assignment function checks the 10-character shape and serial substring but does **not** verify the final MOD-10 check digit.\n- The lease reservation function serializes allocations with a row lock on the singleton allocator state and enforces idempotency by `(tenant_id, device_id, idempotency_key)`.\n- The database branch has already reached its serial-capacity boundary; do not use it for further reservation tests without an explicitly approved isolated reset or a fresh child branch. No reset was performed.\n\n## Allocator assignment-function review findings
+
+The child-branch SQL was inspected, not modified. The current `assign_from_lease` function has several correctness gaps to fix before relying on it:
+
+1. **Concurrent idempotent retry race:** it reads `request_id` before taking the lease row lock. Two concurrent copies of the same request can both observe no assignment; one succeeds and the other can fail on the unique constraint instead of returning `already_assigned`. Serialize the request ID before lookup (for example, a transaction-scoped advisory lock) or use a concurrency-safe insert/conflict/re-read pattern.
+2. **Incomplete idempotency comparison:** an existing request is compared against tenant, device, staff, and Sign-In ID, but not the original `lease_id`. Reusing a request ID with a different lease should be rejected as a conflict.
+3. **Null binding validation:** tenant ID, device ID, and Sign-In ID are not all required before the idempotency lookup. SQL three-valued logic can make a comparison with NULL evaluate to NULL and skip the conflict branch. Validate all required bindings before lookup.
+4. **Check digit is not enforced:** the SQL checks only `^[A-Z]{4}[0-9]{6}# Staff Sign-In ID — Signed Lease Prototype Status (2026-12-19)
+
+## Scope
+
+This is an isolated prototype on `feature/staff-signin-id-preservation-20261219`. It does not change the application login flow, staff creation/update flow, existing staff IDs, orders, audit records, password hashes, session subjects, Production, Supabase, Render, or GitHub `main`.
+
+A pre-existing Neon child branch named `staff-signin-id-allocator-test-20261219` (`br-steep-surf-bicbfh5e`) was inspected read-only. It is parented to staging `main`. Its `signin_id_allocator_test` schema contains `allocator_state`, `serial_leases`, `signin_assignments`, `reserve_serial_lease`, and `assign_from_lease`. The parent branch remains separate and was not modified by this work.
+
+## Prototype files
+
+- `server/staff-signin-id.ts`: pure 10-character ID composition and validation helpers.
+- `server/staff-signin-lease.ts`: Ed25519 lease payload signing/verification and device proof-of-possession helpers.
+- `tests/staff-signin-id.test.ts`: Sign-In ID helper tests (6 cases).
+- `tests/staff-signin-lease.test.ts`: signed lease, device proof, and single-use challenge contract tests (13 cases).
+- `package.json`: `npm run test:staff-signin` runs both test files under Node's TypeScript strip-types mode.
+- `docs/STAFF_SIGNIN_ID_SERIAL_LEASE_DESIGN_20261219.md`: allocator and offline lease architecture.
+
+## Neon child-branch read-only verification (2026-12-19)\n\n- 3 allocator tables and 2 allocator functions are present in the child branch.\n- Current test data: 105 leases and 4 assignments; allocator `next_serial` is 100000 (the serial namespace is exhausted in this test branch).\n- Read-only integrity checks: 0 overlapping lease ranges, 0 invalid ranges, 0 assignments without a matching tenant/device/range lease, 0 ID/serial-position mismatches, 0 duplicate tenant/staff assignments, and 0 duplicate request IDs.\n- The assignment function checks the 10-character shape and serial substring but does **not** verify the final MOD-10 check digit.\n- The lease reservation function serializes allocations with a row lock on the singleton allocator state and enforces idempotency by `(tenant_id, device_id, idempotency_key)`.\n- The database branch has already reached its serial-capacity boundary; do not use it for further reservation tests without an explicitly approved isolated reset or a fresh child branch. No reset was performed.\n\n and that characters 5–9 equal the lease serial. It does not verify character 10 against the MOD-10 algorithm. The algorithm remains a proposal pending explicit user confirmation.
+5. **Discriminator registry is absent:** these three tables do not reserve a unique discriminator letter for each phonetic prefix. A separate concurrency-safe prefix/discriminator registry is required before production use.
+
+These are code-review findings from the function definition, not claims that the race was reproduced under live concurrent load. Do not change the staging SQL function until the exact patch and child-branch-only target are approved.
+
+## Signed lease contract
 
 The signed payload contains:
 - schema version and lease UUID;
