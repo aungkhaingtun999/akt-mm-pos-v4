@@ -55,7 +55,7 @@ test('staff session API enforces one device and revokes sessions after password 
       const expiresAt = Date.parse(String(body.p_expires_at));
       const issuedAt = Date.parse(String(body.p_issued_at));
       const revoked = revokedAt.get(key);
-      if (revoked !== undefined && issuedAt <= revoked + 5000) return send(false);
+      if (revoked !== undefined && issuedAt <= revoked) return send(false);
       const existing = active.get(key);
       if (existing && existing.expiresAt > Date.now()) return send(false);
       active.set(key, { jti: String(body.p_session_jti), expiresAt });
