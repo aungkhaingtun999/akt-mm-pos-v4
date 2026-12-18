@@ -21,7 +21,8 @@ begin
     raise exception 'Staff-session tables are missing; apply the base migration first.';
   end if;
 
-  if to_regprocedure('public.akt_mm_acquire_staff_session(text,text,text,timestamp with time zone,timestamp with time zone)') is null\n     or to_regprocedure('public.akt_mm_acquire_staff_session_result(text,text,text,timestamp with time zone,timestamp with time zone)') is null
+  if to_regprocedure('public.akt_mm_acquire_staff_session(text,text,text,timestamp with time zone,timestamp with time zone)') is null
+     or to_regprocedure('public.akt_mm_acquire_staff_session_result(text,text,text,timestamp with time zone,timestamp with time zone)') is null
      or to_regprocedure('public.akt_mm_validate_staff_session(text,text,text)') is null
      or to_regprocedure('public.akt_mm_revoke_staff_session(text,text,text)') is null
      or to_regprocedure('public.akt_mm_revoke_staff_sessions_for_user(text,text)') is null then
@@ -44,12 +45,14 @@ alter table public.akt_mm_staff_session_revocations owner to akt_mm_staging_owne
 -- SECURITY DEFINER is required because the runtime role must not read or write
 -- the underlying tables directly. Every table reference in these functions is
 -- schema-qualified and every function has an empty search_path.
-alter function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) security definer;\nalter function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) security definer;
+alter function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) security definer;
+alter function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) security definer;
 alter function public.akt_mm_validate_staff_session(text, text, text) security definer;
 alter function public.akt_mm_revoke_staff_session(text, text, text) security definer;
 alter function public.akt_mm_revoke_staff_sessions_for_user(text, text) security definer;
 
-alter function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) owner to akt_mm_staging_owner;\nalter function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) owner to akt_mm_staging_owner;
+alter function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) owner to akt_mm_staging_owner;
+alter function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) owner to akt_mm_staging_owner;
 alter function public.akt_mm_validate_staff_session(text, text, text) owner to akt_mm_staging_owner;
 alter function public.akt_mm_revoke_staff_session(text, text, text) owner to akt_mm_staging_owner;
 alter function public.akt_mm_revoke_staff_sessions_for_user(text, text) owner to akt_mm_staging_owner;
@@ -60,12 +63,14 @@ revoke create on schema public from akt_mm_session_runtime;
 revoke all on table public.akt_mm_active_staff_sessions from public, akt_mm_session_runtime;
 revoke all on table public.akt_mm_staff_session_revocations from public, akt_mm_session_runtime;
 
-revoke all on function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) from public;\nrevoke all on function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) from public;
+revoke all on function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) from public;
+revoke all on function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) from public;
 revoke all on function public.akt_mm_validate_staff_session(text, text, text) from public;
 revoke all on function public.akt_mm_revoke_staff_session(text, text, text) from public;
 revoke all on function public.akt_mm_revoke_staff_sessions_for_user(text, text) from public;
 
-grant execute on function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) to akt_mm_session_runtime;\ngrant execute on function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) to akt_mm_session_runtime;
+grant execute on function public.akt_mm_acquire_staff_session(text, text, text, timestamptz, timestamptz) to akt_mm_session_runtime;
+grant execute on function public.akt_mm_acquire_staff_session_result(text, text, text, timestamptz, timestamptz) to akt_mm_session_runtime;
 grant execute on function public.akt_mm_validate_staff_session(text, text, text) to akt_mm_session_runtime;
 grant execute on function public.akt_mm_revoke_staff_session(text, text, text) to akt_mm_session_runtime;
 grant execute on function public.akt_mm_revoke_staff_sessions_for_user(text, text) to akt_mm_session_runtime;
@@ -77,7 +82,8 @@ commit;
 -- from information_schema.routines
 -- where routine_schema = 'public'
 --   and routine_name in (
---     'akt_mm_acquire_staff_session',\n     'akt_mm_acquire_staff_session_result',
+--     'akt_mm_acquire_staff_session',
+     'akt_mm_acquire_staff_session_result',
 --     'akt_mm_validate_staff_session',
 --     'akt_mm_revoke_staff_session',
 --     'akt_mm_revoke_staff_sessions_for_user'
