@@ -35,6 +35,8 @@ test('staff session API enforces one device and revokes sessions after password 
   const owner = db.staff.find((member) => member.id === 'stf_mm_owner');
   const cashier = db.staff.find((member) => member.id === 'stf_mm_cashier');
   assert.ok(owner && cashier);
+  const cashierTenantId = cashier.tenantId;
+  const cashierUserId = cashier.id;
   owner.passwordHash = hashPassword(OWNER_PASSWORD);
   cashier.passwordHash = hashPassword(CASHIER_PASSWORD);
   const otherTenant = db.tenants.find((tenant) => tenant.id !== cashier.tenantId);
@@ -66,6 +68,14 @@ test('staff session API enforces one device and revokes sessions after password 
       if (existing && existing.expiresAt > Date.now()) return send('already_active');
       active.set(key, { jti: String(body.p_session_jti), expiresAt });
       return send('acquired');
+    }
+    if (req.url?.endsWith('/akt_mm_get_active_staff_session_jti')) return send(active.get(key)?.jti || null);
+    if (req.url?.endsWith('/akt_mm_takeover_staff_session')) {
+      const existing = active.get(key);
+      const expiresAt = Date.parse(String(body.p_expires_at));
+      if (!existing || existing.expiresAt <= Date.now() || expiresAt <= Date.now() || existing.jti !== body.p_expected_session_jti) return send(false);
+      active.set(key, { jti: String(body.p_session_jti), expiresAt });
+      return send(true);
     }
     if (req.url?.endsWith('/akt_mm_validate_staff_session')) {
       const existing = active.get(key);
@@ -124,8 +134,8 @@ test('staff session API enforces one device and revokes sessions after password 
     try { body = JSON.parse(raw) as Record<string, unknown>; } catch { /* empty */ }
     return { status: response.status, body };
   }
-  async function login(email: string, password: string) {
-    return request('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'staff', email, password }) });
+  async function login(email: string, password: string, takeoverConfirmed = false) {
+    return request('/api/auth/login', { method: 'POST', body: JSON.stringify({ mode: 'staff', email, password, ...(takeoverConfirmed ? { takeoverConfirmed: true, takeoverExpectedSessionJti: active.get(cashierTenantId + '::' + cashierUserId)?.jti } : {}) }) });
   }
 
   const ownerLogin = await login('kyawzin@mingalarmart.mm', OWNER_PASSWORD);
@@ -143,7 +153,16 @@ test('staff session API enforces one device and revokes sessions after password 
   assert.equal(secondDevice.status, 409);
   assert.equal(secondDevice.body.code, 'STAFF_ALREADY_SIGNED_IN');
 
-  const logout = await request('/api/auth/logout', { method: 'POST', headers: { authorization: 'Bearer ' + oldCashierToken }, body: '{}' });
+  const takeover = await login('ayechan@mingalarmart.mm', CASHIER_PASSWORD, true);
+  assert.equal(takeover.status, 200, JSON.stringify(takeover.body));
+  const takeoverToken = String(takeover.body.token);
+  assert.notEqual(takeoverToken, oldCashierToken);
+  const oldDeviceAfterTakeover = await request('/api/bootstrap', { headers: { authorization: 'Bearer ' + oldCashierToken } });
+  assert.equal(oldDeviceAfterTakeover.status, 401);
+  const newDeviceAfterTakeover = await request('/api/bootstrap', { headers: { authorization: 'Bearer ' + takeoverToken } });
+  assert.equal(newDeviceAfterTakeover.status, 200);
+
+  const logout = await request('/api/auth/logout', { method: 'POST', headers: { authorization: 'Bearer ' + takeoverToken }, body: '{}' });
   assert.equal(logout.status, 200);
   const afterLogout = await login('ayechan@mingalarmart.mm', CASHIER_PASSWORD);
   assert.equal(afterLogout.status, 200, JSON.stringify(afterLogout.body));

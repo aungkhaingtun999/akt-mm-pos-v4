@@ -108,11 +108,11 @@ test('real app runtime enforces one active staff device through Neon staging', {
   }
   assert.equal(ready, true, 'Neon-backed test server did not become ready. Logs: ' + logs);
 
-  async function login() {
+  async function login(extra: Record<string, unknown> = {}) {
     const response = await fetch(base + '/api/auth/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'staff', email, password: PASSWORD }),
+      body: JSON.stringify({ mode: 'staff', email, password: PASSWORD, ...extra }),
     });
     const raw = await response.text();
     let body: Record<string, unknown> = {};
@@ -137,6 +137,8 @@ test('real app runtime enforces one active staff device through Neon staging', {
   assert.equal(winners.length, 1, JSON.stringify(simultaneous.map((result) => ({ status: result.status, body: result.body }))));
   assert.equal(blocked.length, 1, JSON.stringify(simultaneous.map((result) => ({ status: result.status, body: result.body }))));
   assert.equal(blocked[0].body.code, 'STAFF_ALREADY_SIGNED_IN');
+  const activeJti = blocked[0].body.activeSessionJti;
+  assert.equal(typeof activeJti, 'string', 'conflict must return the opaque active-session identifier for CAS takeover');
 
   const firstToken = acquiredTokens[0];
   assert.ok(firstToken);
@@ -145,15 +147,35 @@ test('real app runtime enforces one active staff device through Neon staging', {
     headers: { authorization: 'Bearer ' + firstToken },
   });
   assert.equal(activeApiResponse.status, 200, 'the active Neon-backed session must access tenant APIs');
-  assert.equal(await logout(firstToken), 200);
-  acquiredTokens = [];
-  assert.equal(await registry.validate(firstIdentity), false, 'logout must revoke the active registry session');
-  const revokedApiResponse = await fetch(base + '/api/bootstrap', {
+
+  // Explicit takeover revalidates the password and atomically replaces the exact session shown in the conflict.
+  const takeover = await login({ takeoverConfirmed: true, takeoverExpectedSessionJti: activeJti });
+  assert.equal(takeover.status, 200, JSON.stringify(takeover.body));
+  const takeoverToken = String(takeover.body.token);
+  acquiredTokens.push(takeoverToken);
+  const takeoverIdentity = decodeSession(takeoverToken);
+  assert.equal(await registry.validate(firstIdentity), false, 'the previous device must be invalid after takeover');
+  assert.equal(await registry.validate(takeoverIdentity), true, 'the confirmed device must be active after takeover');
+
+  const oldDeviceResponse = await fetch(base + '/api/bootstrap', {
     headers: { authorization: 'Bearer ' + firstToken },
   });
-  assert.equal(revokedApiResponse.status, 401, 'a logged-out token must no longer access tenant APIs');
+  assert.equal(oldDeviceResponse.status, 401, 'the previous device must be rejected on its next API request');
+  const takeoverDeviceResponse = await fetch(base + '/api/bootstrap', {
+    headers: { authorization: 'Bearer ' + takeoverToken },
+  });
+  assert.equal(takeoverDeviceResponse.status, 200, 'the confirmed device must access tenant APIs');
 
-  // After logout, another device can sign in; it is then revoked in cleanup.
+  // A concurrent/stale confirmation carrying the previous JTI must not displace the winner.
+  const staleTakeover = await login({ takeoverConfirmed: true, takeoverExpectedSessionJti: activeJti });
+  assert.equal(staleTakeover.status, 409, JSON.stringify(staleTakeover.body));
+  assert.equal(staleTakeover.body.code, 'STAFF_SESSION_TAKEOVER_STALE');
+  assert.equal(await registry.validate(takeoverIdentity), true, 'a stale takeover must not revoke the winning device');
+
+  assert.equal(await logout(takeoverToken), 200);
+  acquiredTokens = [];
+  assert.equal(await registry.validate(takeoverIdentity), false, 'logout must revoke the takeover session');
+
   const afterLogout = await login();
   assert.equal(afterLogout.status, 200, JSON.stringify(afterLogout.body));
   const secondToken = String(afterLogout.body.token);

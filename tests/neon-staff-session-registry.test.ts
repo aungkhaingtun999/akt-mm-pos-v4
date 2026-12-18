@@ -10,22 +10,26 @@ const identity = {
   expiresAt: Date.parse('2026-12-18T17:00:00.000Z'),
 };
 
-test('Neon registry delegates acquire, validate, revoke, and revoke-user to parameterized SQL operations', async () => {
+test('Neon registry delegates acquire, active-session lookup, takeover, validate, revoke, and revoke-user to parameterized SQL operations', async () => {
   const calls: Array<{ operation: string; args: readonly unknown[] }> = [];
   const registry = new NeonStaffSessionRegistry({
     connectionString: 'postgresql://akt_mm_session_runtime:test@ep-test.ap-southeast-1.aws.neon.tech/akt_mm_staging?sslmode=require',
     rpcRunner: async (operation, args) => {
       calls.push({ operation, args });
-      return operation === 'acquire' ? 'acquired' : true;
+      if (operation === 'acquire') return 'acquired';
+      if (operation === 'getActiveSessionJti') return 'neon-session-jti-00000001';
+      return true;
     },
   });
 
   assert.equal(await registry.acquire(identity), 'acquired');
+  assert.equal(await registry.getActiveSessionJti(identity.tenantId, identity.userId), identity.sessionJti);
+  assert.equal(await registry.takeover(identity, identity.sessionJti), true);
   assert.equal(await registry.validate({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
   assert.equal(await registry.revoke({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
   assert.equal(await registry.revokeUser(identity.tenantId, identity.userId), true);
 
-  assert.deepEqual(calls.map((call) => call.operation), ['acquire', 'validate', 'revoke', 'revokeUser']);
+  assert.deepEqual(calls.map((call) => call.operation), ['acquire', 'getActiveSessionJti', 'takeover', 'validate', 'revoke', 'revokeUser']);
   assert.deepEqual(calls[0].args, [
     identity.tenantId,
     identity.userId,
@@ -33,7 +37,9 @@ test('Neon registry delegates acquire, validate, revoke, and revoke-user to para
     '2026-12-18T05:00:00.000Z',
     '2026-12-18T17:00:00.000Z',
   ]);
-  assert.deepEqual(calls[3].args, [identity.tenantId, identity.userId]);
+  assert.deepEqual(calls[1].args, [identity.tenantId, identity.userId]);
+  assert.deepEqual(calls[2].args, [identity.tenantId, identity.userId, identity.sessionJti, identity.sessionJti, '2026-12-18T05:00:00.000Z', '2026-12-18T17:00:00.000Z']);
+  assert.deepEqual(calls[5].args, [identity.tenantId, identity.userId]);
 });
 
 test('Neon registry fails closed for incomplete identities and false RPC results', async () => {

@@ -30,6 +30,26 @@ begin
     raise exception 'session must not validate across tenants';
   end if;
 
+  -- Explicit takeover replaces the active session under the same per-user advisory lock.
+  select public.akt_mm_takeover_staff_session(
+    'it_tenant_a', 'it_staff_a', 'it-session-device-one-0001', 'it-session-device-two-0002',
+    v_now + interval '1 second', v_now + interval '12 hours'
+  ) into v_ok;
+  if v_ok is distinct from true then raise exception 'confirmed takeover should replace the active session'; end if;
+  if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-one-0001') then
+    raise exception 'previous device must be invalid after takeover';
+  end if;
+  if public.akt_mm_get_active_staff_session_jti('it_tenant_a', 'it_staff_a') is distinct from 'it-session-device-two-0002' then
+    raise exception 'active session lookup must return the current opaque JTI';
+  end if;
+  if not public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-two-0002') then
+    raise exception 'new device must validate after takeover';
+  end if;
+  if public.akt_mm_takeover_staff_session(
+    'it_tenant_a', 'it_staff_a', 'it-session-device-one-0001', 'it-session-device-three-0004',
+    v_now + interval '2 seconds', v_now + interval '12 hours'
+  ) is distinct from false then raise exception 'stale concurrent takeover must not replace the winning session'; end if;
+
   -- The same staff identifier in another tenant has an independent slot.
   select public.akt_mm_acquire_staff_session(
     'it_tenant_b', 'it_staff_a', 'it-session-tenant-b-0003',
@@ -38,9 +58,9 @@ begin
   if v_ok is distinct from true then raise exception 'another tenant must have an independent session'; end if;
 
   -- Logout revokes only the exact session; a fresh device can then acquire.
-  select public.akt_mm_revoke_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-one-0001') into v_ok;
+  select public.akt_mm_revoke_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-two-0002') into v_ok;
   if v_ok is distinct from true then raise exception 'logout should revoke the current session'; end if;
-  if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-one-0001') then
+  if public.akt_mm_validate_staff_session('it_tenant_a', 'it_staff_a', 'it-session-device-two-0002') then
     raise exception 'revoked session must not validate';
   end if;
   select public.akt_mm_acquire_staff_session(
@@ -89,6 +109,17 @@ begin
   if has_table_privilege('anon', 'public.akt_mm_active_staff_sessions', 'select')
      or has_table_privilege('authenticated', 'public.akt_mm_active_staff_sessions', 'select') then
     raise exception 'browser roles must not have table read access';
+  end if;
+  if has_function_privilege('anon', 'public.akt_mm_get_active_staff_session_jti(text,text)', 'execute')
+     or has_function_privilege('authenticated', 'public.akt_mm_get_active_staff_session_jti(text,text)', 'execute') then
+    raise exception 'browser roles must not execute active-session lookup';
+  end if;
+  if has_function_privilege('anon', 'public.akt_mm_takeover_staff_session(text,text,text,text,timestamptz,timestamptz)', 'execute')
+     or has_function_privilege('authenticated', 'public.akt_mm_takeover_staff_session(text,text,text,text,timestamptz,timestamptz)', 'execute') then
+    raise exception 'browser roles must not execute the takeover RPC';
+  end if;
+  if not has_function_privilege('service_role', 'public.akt_mm_takeover_staff_session(text,text,text,text,timestamptz,timestamptz)', 'execute') then
+    raise exception 'service_role must execute the takeover RPC';
   end if;
   if has_function_privilege('anon', 'public.akt_mm_acquire_staff_session(text,text,text,timestamptz,timestamptz)', 'execute')
      or has_function_privilege('authenticated', 'public.akt_mm_acquire_staff_session(text,text,text,timestamptz,timestamptz)', 'execute') then

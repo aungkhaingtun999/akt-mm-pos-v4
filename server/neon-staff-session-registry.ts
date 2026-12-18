@@ -46,6 +46,19 @@ export class NeonStaffSessionRegistry {
           ) as result`;
           break;
         }
+        case 'getActiveSessionJti': {
+          const [tenantId, userId] = args as [string, string];
+          rows = await sql`select public.akt_mm_get_active_staff_session_jti(${tenantId}::text, ${userId}::text) as result`;
+          break;
+        }
+        case 'takeover': {
+          const [tenantId, userId, expectedSessionJti, sessionJti, issuedAt, expiresAt] = args as [string, string, string, string, string, string];
+          rows = await sql`select public.akt_mm_takeover_staff_session(
+            ${tenantId}::text, ${userId}::text, ${expectedSessionJti}::text, ${sessionJti}::text,
+            ${issuedAt}::timestamptz, ${expiresAt}::timestamptz
+          ) as result`;
+          break;
+        }
         case 'validate': {
           const [tenantId, userId, sessionJti] = args as [string, string, string];
           rows = await sql`select public.akt_mm_validate_staff_session(
@@ -92,6 +105,19 @@ export class NeonStaffSessionRegistry {
     ]);
     if (result === 'acquired' || result === 'already_active' || result === 'recently_revoked') return result;
     throw new Error('Neon staff session acquisition returned an unknown result.');
+  }
+
+  async getActiveSessionJti(tenantId: string, userId: string): Promise<string | null> {
+    if (!tenantId.trim() || !userId.trim()) return null;
+    const result = await this.rpcRunner('getActiveSessionJti', [tenantId, userId]);
+    return typeof result === 'string' && result.length >= 16 ? result : null;
+  }
+
+  async takeover(identity: { tenantId: string; userId: string; sessionJti: string; issuedAt: number; expiresAt: number }, expectedSessionJti: string): Promise<boolean> {
+    if (!identity.tenantId.trim() || !identity.userId.trim() || identity.sessionJti.trim().length < 16 || expectedSessionJti.trim().length < 16 ||
+        !Number.isFinite(identity.issuedAt) || !Number.isFinite(identity.expiresAt) || identity.expiresAt <= identity.issuedAt) return false;
+    return (await this.rpcRunner('takeover', [identity.tenantId, identity.userId, expectedSessionJti, identity.sessionJti,
+      new Date(identity.issuedAt).toISOString(), new Date(identity.expiresAt).toISOString()])) === true;
   }
 
   async validate(session: RegistrySession): Promise<boolean> {

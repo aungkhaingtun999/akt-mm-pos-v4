@@ -104,7 +104,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   };
 
-  const handleLogin = async (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent, takeoverExpectedSessionJti?: string) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
@@ -118,10 +118,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           email: mode === 'staff' ? email.trim() : undefined,
           password,
           storeId: mode === 'staff' && urlStoreId ? urlStoreId : undefined,
+          takeoverConfirmed: mode === 'staff' && takeoverExpectedSessionJti ? true : undefined,
+          takeoverExpectedSessionJti: mode === 'staff' ? takeoverExpectedSessionJti : undefined,
         }),
       });
       const json = await res.json();
       if (!res.ok) {
+        if (mode === 'staff' && res.status === 409 && json.code === 'STAFF_ALREADY_SIGNED_IN' && !takeoverExpectedSessionJti) {
+          const confirmed = window.confirm('ဒီ Account ကို အခြား Device တစ်ခုမှာ အသုံးပြုနေပါတယ်။\nဆက်ဝင်ရင် အရင် Device ကို Logout လုပ်ပါမယ်။\n\nလက်ရှိ Device မှ ဆက်ဝင်မလား?');
+          if (confirmed && typeof json.activeSessionJti === 'string') await handleLogin(e, json.activeSessionJti);
+          else if (confirmed) setError('လက်ရှိ Device Session ကို အတည်မပြုနိုင်ပါ။ လုံခြုံရေးအတွက် Login ကို ရပ်ထားပါတယ်။');
+          else setError('အခြား Device တွင် Login အခြေအနေကို မပြောင်းလဲထားပါ။');
+          return;
+        }
         setError(json.error || 'Invalid credentials.');
         return;
       }

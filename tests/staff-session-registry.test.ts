@@ -24,6 +24,8 @@ test('staff session registry acquires, validates, and revokes a tenant-scoped se
     const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
     calls.push({ url, body });
     if (url.endsWith('/akt_mm_acquire_staff_session_result')) return response('acquired');
+    if (url.endsWith('/akt_mm_get_active_staff_session_jti')) return response('session-jti-1234567890');
+    if (url.endsWith('/akt_mm_takeover_staff_session')) return response(true);
     if (url.endsWith('/akt_mm_validate_staff_session')) return response(true);
     if (url.endsWith('/akt_mm_revoke_staff_session')) return response(true);
     if (url.endsWith('/akt_mm_revoke_staff_sessions_for_user')) return response(true);
@@ -36,17 +38,23 @@ test('staff session registry acquires, validates, and revokes a tenant-scoped se
   });
 
   assert.equal(await registry.acquire(identity), 'acquired');
+  assert.equal(await registry.getActiveSessionJti('tenant_a', 'staff_a'), 'session-jti-1234567890');
+  assert.equal(await registry.takeover(identity, 'session-jti-1234567890'), true);
   assert.equal(await registry.validate({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
   assert.equal(await registry.revoke({ tenantId: identity.tenantId, sub: identity.userId, jti: identity.sessionJti }), true);
   assert.equal(await registry.revokeUser('tenant_a', 'staff_a'), true);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
   assert.equal(calls[0].body.p_tenant_id, 'tenant_a');
   assert.equal(calls[0].body.p_user_id, 'staff_a');
   assert.equal(calls[0].body.p_session_jti, identity.sessionJti);
-  assert.equal(calls[1].body.p_tenant_id, 'tenant_a');
-  assert.equal(calls[3].url.endsWith('/akt_mm_revoke_staff_sessions_for_user'), true);
+  assert.equal(calls[1].url.endsWith('/akt_mm_get_active_staff_session_jti'), true);
+  assert.equal(calls[2].url.endsWith('/akt_mm_takeover_staff_session'), true);
+  assert.equal(calls[2].body.p_expected_session_jti, 'session-jti-1234567890');
+  assert.equal(calls[2].body.p_session_jti, identity.sessionJti);
   assert.equal(calls[3].body.p_tenant_id, 'tenant_a');
-  assert.equal(calls[3].body.p_user_id, 'staff_a');
+  assert.equal(calls[5].url.endsWith('/akt_mm_revoke_staff_sessions_for_user'), true);
+  assert.equal(calls[5].body.p_tenant_id, 'tenant_a');
+  assert.equal(calls[5].body.p_user_id, 'staff_a');
 });
 
 test('staff session registry fails closed on Supabase errors', async () => {
