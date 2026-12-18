@@ -9,6 +9,7 @@ on:
       - feature/fifo-inventory-batches-expiry-20261217
       - feature/single-active-tenant-session-20261218
       - feature/confirmed-session-takeover-20261218
+      - test/pos-transaction-session-takeover-20261218
   pull_request:
     branches:
       - main
