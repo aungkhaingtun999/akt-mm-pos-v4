@@ -5442,7 +5442,7 @@ export async function startServer() {
     res.status(201).json({ staff: sanitizeStaff(newStaff) });
   });
 
-  app.patch('/api/staff/:id', (req: AuthenticatedRequest, res) => {
+  app.patch('/api/staff/:id', async (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
@@ -5467,10 +5467,18 @@ export async function startServer() {
       res.status(400).json({ error: 'A reason of 10–500 characters is required for Platform Owner staff changes.' });
       return;
     }
-    if (body.role && ['store_owner', 'manager', 'cashier'].includes(body.role)) {
-      member.role = body.role;
-      if (!body.permissions) {
-        member.permissions = defaultPermissionsForRole(body.role);
+    const nextPermissions = body.permissions
+      ? { ...member.permissions, ...body.permissions }
+      : undefined;
+    if (nextPermissions?.requestCatalogChanges && nextPermissions?.approveCatalogChanges) {
+      res.status(400).json({ error: 'Maker and Checker permissions must be assigned to separate staff accounts.' });
+      return;
+    }
+    if (typeof body.password === 'string' && body.password.length > 0) {
+      const pwError = validatePasswordStrength(body.password);
+      if (pwError) {
+        res.status(400).json({ error: pwError });
+        return;
       }
     }
     if (typeof body.active === 'boolean') {
@@ -5487,28 +5495,41 @@ export async function startServer() {
           return;
         }
       }
-      member.active = body.active;
-      if (!body.active) {
-        invalidateSubjectSessions(member.id);
-      }
     }
-    if (typeof body.password === 'string' && body.password.length > 0) {
-      const pwError = validatePasswordStrength(body.password);
-      if (pwError) {
-        res.status(400).json({ error: pwError });
+
+    const mustRevokeExistingSessions =
+      (typeof body.active === 'boolean' && !body.active && member.active) ||
+      (typeof body.password === 'string' && body.password.length > 0);
+    if (mustRevokeExistingSessions && !TEST_MODE) {
+      if (!staffSessionRegistry) {
+        res.status(503).json({ error: 'Secure staff session storage is unavailable. Staff changes were not saved.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
         return;
       }
+      try {
+        const revoked = await staffSessionRegistry.revokeUser(member.tenantId, member.id);
+        if (!revoked) throw new Error('Session registry did not confirm staff session revocation.');
+      } catch (error) {
+        console.error('Staff session revocation for user failed:', error instanceof Error ? error.message : 'Unknown error');
+        res.status(503).json({ error: 'Unable to revoke the staff member active session. Staff changes were not saved; please retry.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+        return;
+      }
+    }
+
+    if (body.role && ['store_owner', 'manager', 'cashier'].includes(body.role)) {
+      member.role = body.role;
+      if (!body.permissions) {
+        member.permissions = defaultPermissionsForRole(body.role);
+      }
+    }
+    if (typeof body.active === 'boolean') {
+      member.active = body.active;
+      if (!body.active) invalidateSubjectSessions(member.id);
+    }
+    if (typeof body.password === 'string' && body.password.length > 0) {
       member.passwordHash = hashPassword(body.password);
       invalidateSubjectSessions(member.id);
     }
-    if (body.permissions) {
-      const nextPermissions = { ...member.permissions, ...body.permissions };
-      if (nextPermissions.requestCatalogChanges && nextPermissions.approveCatalogChanges) {
-        res.status(400).json({ error: 'Maker and Checker permissions must be assigned to separate staff accounts.' });
-        return;
-      }
-      member.permissions = nextPermissions;
-    }
+    if (nextPermissions) member.permissions = nextPermissions;
 
     const tenant = db.tenants.find((t) => t.id === member.tenantId);
     if (tenant) {
@@ -5525,7 +5546,7 @@ export async function startServer() {
     res.json({ staff: sanitizeStaff(member) });
   });
 
-  app.delete('/api/staff/:id', (req: AuthenticatedRequest, res) => {
+  app.delete('/api/staff/:id', async (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
@@ -5558,6 +5579,20 @@ export async function startServer() {
       }
     }
     if (member.active) {
+      if (!TEST_MODE) {
+        if (!staffSessionRegistry) {
+          res.status(503).json({ error: 'Secure staff session storage is unavailable. Staff removal was not saved.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+          return;
+        }
+        try {
+          const revoked = await staffSessionRegistry.revokeUser(member.tenantId, member.id);
+          if (!revoked) throw new Error('Session registry did not confirm staff session revocation.');
+        } catch (error) {
+          console.error('Staff removal session revocation failed:', error instanceof Error ? error.message : 'Unknown error');
+          res.status(503).json({ error: 'Unable to revoke the staff member active session. Staff removal was not saved; please retry.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+          return;
+        }
+      }
       member.active = false;
       invalidateSubjectSessions(member.id);
       const tenant = db.tenants.find((t) => t.id === member.tenantId);
