@@ -64,6 +64,15 @@ export class StaffSessionRegistry {
     return result === true;
   }
 
+  async revokeUser(tenantId: string, userId: string): Promise<boolean> {
+    if (!tenantId.trim() || !userId.trim()) return false;
+    const result = await this.rpc('akt_mm_revoke_staff_sessions_for_user', {
+      p_tenant_id: tenantId,
+      p_user_id: userId,
+    });
+    return result === true;
+  }
+
   private async rpc(name: string, args: Record<string, unknown>): Promise<unknown> {
     let response: Response;
     try {
