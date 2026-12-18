@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SupabaseStateStore } from './server/supabase-store.ts';
+import { StaffSessionRegistry } from './server/staff-session-registry.ts';
+import { NeonStaffSessionRegistry } from './server/neon-staff-session-registry.ts';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
@@ -149,8 +151,36 @@ const SUPABASE_SERVER_KEY =
   '';
 const SUPABASE_REQUIRED = !TEST_MODE && (process.env.AKT_MM_POS_SUPABASE_REQUIRED === '1' || (process.env.NODE_ENV === 'production' && process.env.AKT_MM_POS_SUPABASE_REQUIRED !== '0'));
 const SUPABASE_BOOTSTRAP = process.env.AKT_MM_POS_SUPABASE_BOOTSTRAP?.trim().toLowerCase() || '';
+const STAFF_SESSION_REGISTRY_PROVIDER =
+  process.env.AKT_MM_POS_STAFF_SESSION_REGISTRY_PROVIDER?.trim().toLowerCase() || 'supabase';
+const NEON_DATABASE_URL = process.env.NEON_DATABASE_URL?.trim() || '';
+
+if (!['supabase', 'neon'].includes(STAFF_SESSION_REGISTRY_PROVIDER)) {
+  throw new Error('AKT_MM_POS_STAFF_SESSION_REGISTRY_PROVIDER must be either supabase or neon.');
+}
+
+const TEST_STAFF_SESSION_REGISTRY_ENABLED =
+  TEST_MODE &&
+  process.env.NODE_ENV === 'test' &&
+  process.env.AKT_MM_POS_TEST_STAFF_SESSION_REGISTRY === '1';
+
+if (TEST_STAFF_SESSION_REGISTRY_ENABLED && STAFF_SESSION_REGISTRY_PROVIDER === 'supabase') {
+  let registryHost = '';
+  try {
+    registryHost = new URL(SUPABASE_URL).hostname.toLowerCase();
+  } catch {
+    throw new Error('Test staff session registry requires a valid local SUPABASE_URL.');
+  }
+  if (!['localhost', '127.0.0.1'].includes(registryHost) || !SUPABASE_SERVER_KEY) {
+    throw new Error('Test staff session registry is restricted to localhost and requires a test-only key.');
+  }
+}
+
+const STAFF_SESSION_REGISTRY_ENFORCED = !TEST_MODE || TEST_STAFF_SESSION_REGISTRY_ENABLED;
 const requestPersistenceContext = new AsyncLocalStorage<{ pending: Promise<number> | null }>();
 let supabaseStore: SupabaseStateStore | null = null;
+type StaffSessionRegistryAdapter = Pick<StaffSessionRegistry, 'acquire' | 'validate' | 'revoke' | 'revokeUser'>;
+let staffSessionRegistry: StaffSessionRegistryAdapter | null = null;
 let supabasePersistenceFailure: string | null = null;
 
 const FULL_PERMISSIONS: StaffPermissions = {
@@ -429,7 +459,14 @@ function persistRestoredDatabase(db: PosDatabase): void {
 }
 
 async function initializeSupabaseDatabase(): Promise<void> {
-  if (TEST_MODE) return;
+  if (TEST_MODE) {
+    if (TEST_STAFF_SESSION_REGISTRY_ENABLED) {
+      staffSessionRegistry = STAFF_SESSION_REGISTRY_PROVIDER === 'neon'
+        ? new NeonStaffSessionRegistry({ connectionString: NEON_DATABASE_URL })
+        : new StaffSessionRegistry({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
+    }
+    return;
+  }
 
   const hasUrl = Boolean(SUPABASE_URL);
   const hasKey = Boolean(SUPABASE_SERVER_KEY);
@@ -444,6 +481,9 @@ async function initializeSupabaseDatabase(): Promise<void> {
   }
 
   supabaseStore = new SupabaseStateStore({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
+  staffSessionRegistry = STAFF_SESSION_REGISTRY_PROVIDER === 'neon'
+    ? new NeonStaffSessionRegistry({ connectionString: NEON_DATABASE_URL })
+    : new StaffSessionRegistry({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
   const loaded = await supabaseStore.load();
 
   if (loaded.state) {
@@ -607,7 +647,7 @@ function resolveAuthUser(req: express.Request, db: PosDatabase): AuthUser | null
     };
   }
 
-  const member = db.staff.find((s) => s.id === session.sub && s.active);
+  const member = db.staff.find((s) => s.id === session.sub && s.tenantId === session.tenantId && s.active);
   if (!member) return null;
 
   return {
@@ -1362,6 +1402,31 @@ export async function startServer() {
     });
   });
 
+  // Every authenticated tenant staff API request must still own the one active
+  // PostgreSQL session. Super Admin authentication remains on its separate MFA path.
+  app.use('/api', async (req, res, next) => {
+    if ((TEST_MODE && !STAFF_SESSION_REGISTRY_ENFORCED) || req.path === '/auth/login' || req.path === '/auth/status') { next(); return; }
+    const token = extractBearerToken(req);
+    if (!token) { next(); return; }
+    const session = verifySessionToken(token);
+    if (!session || session.role === 'super_admin') { next(); return; }
+    if (!staffSessionRegistry) {
+      res.status(503).json({ error: 'Secure staff session validation is unavailable.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+      return;
+    }
+    try {
+      const active = await staffSessionRegistry.validate(session);
+      if (!active) {
+        res.status(401).json({ error: 'This session is no longer active. Please sign in again.', code: 'STAFF_SESSION_REVOKED' });
+        return;
+      }
+      next();
+    } catch (error) {
+      console.error('Staff session validation failed:', error instanceof Error ? error.message : 'Unknown error');
+      res.status(503).json({ error: 'Unable to validate the active staff session. Access was blocked for security.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+    }
+  });
+
   // Public auth status (returns only configuration booleans + optional public store name)
   app.get('/api/auth/status', (req, res) => {
     const db = ensureDb();
@@ -1437,7 +1502,7 @@ export async function startServer() {
   });
 
   // Password stage for Staff or Super Admin. Super Admin always proceeds to MFA/enrollment.
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const db = ensureDb();
     const body = req.body as {
       mode?: 'super_admin' | 'staff';
@@ -1544,6 +1609,48 @@ export async function startServer() {
       permissions: matched.permissions,
     };
     const token = signSessionToken(user);
+    if (STAFF_SESSION_REGISTRY_ENFORCED) {
+      if (!staffSessionRegistry) {
+        res.status(503).json({ error: 'Secure staff session storage is unavailable. Please try again later.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+        return;
+      }
+      const session = verifySessionToken(token);
+      if (!session?.tenantId) {
+        res.status(500).json({ error: 'Unable to create a tenant-scoped staff session.' });
+        return;
+      }
+      try {
+        const acquired = await staffSessionRegistry.acquire({
+          tenantId: session.tenantId,
+          userId: session.sub,
+          sessionJti: session.jti,
+          issuedAt: session.iat,
+          expiresAt: session.exp,
+        });
+        if (acquired === 'already_active') {
+          res.status(409).json({
+            error: 'This staff account is already signed in on another device. Please sign out from that device before signing in here.',
+            code: 'STAFF_ALREADY_SIGNED_IN',
+          });
+          return;
+        }
+        if (acquired === 'recently_revoked') {
+          res.status(409).json({
+            error: 'This staff account was just secured by an Admin. Please wait a few seconds, then try signing in again.',
+            code: 'STAFF_SESSION_RECENTLY_REVOKED',
+          });
+          return;
+        }
+        if (acquired !== 'acquired') {
+          res.status(500).json({ error: 'Staff session could not be created because its identity was invalid.', code: 'STAFF_SESSION_INVALID' });
+          return;
+        }
+      } catch (error) {
+        console.error('Staff session acquisition failed:', error instanceof Error ? error.message : 'Unknown error');
+        res.status(503).json({ error: 'Unable to verify active staff session. Login was blocked for security.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+        return;
+      }
+    }
     res.json({ token, user });
   });
 
@@ -1795,9 +1902,25 @@ export async function startServer() {
     res.json({ token, user, remainingRecoveryCodes: (db.platformConfig.superAdminRecoveryCodeHashes || []).length });
   });
 
-  app.post('/api/auth/logout', (req, res) => {
+  app.post('/api/auth/logout', async (req, res) => {
     const token = extractBearerToken(req);
-    if (token) revokeSessionToken(token);
+    if (token) {
+      const session = verifySessionToken(token);
+      if (session && session.role !== 'super_admin' && STAFF_SESSION_REGISTRY_ENFORCED) {
+        if (!staffSessionRegistry) {
+          res.status(503).json({ error: 'Secure staff session storage is unavailable. Logout could not be completed.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+          return;
+        }
+        try {
+          await staffSessionRegistry.revoke(session);
+        } catch (error) {
+          console.error('Staff session revocation failed:', error instanceof Error ? error.message : 'Unknown error');
+          res.status(503).json({ error: 'Unable to revoke the active staff session. Please retry logout.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+          return;
+        }
+      }
+      revokeSessionToken(token);
+    }
     res.json({ ok: true });
   });
 
@@ -1881,14 +2004,14 @@ export async function startServer() {
       return;
     }
 
-    const member = db.staff.find((s) => s.id === auth.id);
+    const member = db.staff.find((s) => s.id === auth.id && s.tenantId === auth.tenantId);
     if (!member || !verifyPassword(body.currentPassword || '', member.passwordHash)) {
       res.status(401).json({ error: 'Current password is incorrect.' });
       return;
     }
+    // The authenticated device keeps its existing single active session. Other
+    // devices remain blocked by the registry; do not mint a second session here.
     member.passwordHash = hashPassword(body.newPassword!);
-    invalidateSubjectSessions(member.id);
-    const token = signSessionToken(auth);
     const tenant = db.tenants.find((t) => t.id === member.tenantId);
     recordAudit(db, req, {
       tenantId: member.tenantId,
@@ -1897,7 +2020,7 @@ export async function startServer() {
       detail: `${member.name} updated their account password.`,
     });
     saveDb(db);
-    res.json({ ok: true, token });
+    res.json({ ok: true, token: extractBearerToken(req) });
   });
 
   // Application branding is stored separately from tenant/business records.
@@ -5367,7 +5490,7 @@ export async function startServer() {
     res.status(201).json({ staff: sanitizeStaff(newStaff) });
   });
 
-  app.patch('/api/staff/:id', (req: AuthenticatedRequest, res) => {
+  app.patch('/api/staff/:id', async (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
@@ -5375,7 +5498,7 @@ export async function startServer() {
       res.status(403).json({ error: 'Only Store Owner or Super Admin can modify staff permissions.' });
       return;
     }
-    const member = db.staff.find((s) => s.id === req.params.id);
+    const member = db.staff.find((s) => s.id === req.params.id && (auth.role === 'super_admin' || s.tenantId === auth.tenantId));
     if (!member) {
       res.status(404).json({ error: 'Staff member not found.' });
       return;
@@ -5392,10 +5515,18 @@ export async function startServer() {
       res.status(400).json({ error: 'A reason of 10–500 characters is required for Platform Owner staff changes.' });
       return;
     }
-    if (body.role && ['store_owner', 'manager', 'cashier'].includes(body.role)) {
-      member.role = body.role;
-      if (!body.permissions) {
-        member.permissions = defaultPermissionsForRole(body.role);
+    const nextPermissions = body.permissions
+      ? { ...member.permissions, ...body.permissions }
+      : undefined;
+    if (nextPermissions?.requestCatalogChanges && nextPermissions?.approveCatalogChanges) {
+      res.status(400).json({ error: 'Maker and Checker permissions must be assigned to separate staff accounts.' });
+      return;
+    }
+    if (typeof body.password === 'string' && body.password.length > 0) {
+      const pwError = validatePasswordStrength(body.password);
+      if (pwError) {
+        res.status(400).json({ error: pwError });
+        return;
       }
     }
     if (typeof body.active === 'boolean') {
@@ -5412,28 +5543,41 @@ export async function startServer() {
           return;
         }
       }
-      member.active = body.active;
-      if (!body.active) {
-        invalidateSubjectSessions(member.id);
-      }
     }
-    if (typeof body.password === 'string' && body.password.length > 0) {
-      const pwError = validatePasswordStrength(body.password);
-      if (pwError) {
-        res.status(400).json({ error: pwError });
+
+    const mustRevokeExistingSessions =
+      (typeof body.active === 'boolean' && !body.active && member.active) ||
+      (typeof body.password === 'string' && body.password.length > 0);
+    if (mustRevokeExistingSessions && STAFF_SESSION_REGISTRY_ENFORCED) {
+      if (!staffSessionRegistry) {
+        res.status(503).json({ error: 'Secure staff session storage is unavailable. Staff changes were not saved.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
         return;
       }
+      try {
+        const revoked = await staffSessionRegistry.revokeUser(member.tenantId, member.id);
+        if (!revoked) throw new Error('Session registry did not confirm staff session revocation.');
+      } catch (error) {
+        console.error('Staff session revocation for user failed:', error instanceof Error ? error.message : 'Unknown error');
+        res.status(503).json({ error: 'Unable to revoke the staff member active session. Staff changes were not saved; please retry.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+        return;
+      }
+    }
+
+    if (body.role && ['store_owner', 'manager', 'cashier'].includes(body.role)) {
+      member.role = body.role;
+      if (!body.permissions) {
+        member.permissions = defaultPermissionsForRole(body.role);
+      }
+    }
+    if (typeof body.active === 'boolean') {
+      member.active = body.active;
+      if (!body.active) invalidateSubjectSessions(member.id);
+    }
+    if (typeof body.password === 'string' && body.password.length > 0) {
       member.passwordHash = hashPassword(body.password);
       invalidateSubjectSessions(member.id);
     }
-    if (body.permissions) {
-      const nextPermissions = { ...member.permissions, ...body.permissions };
-      if (nextPermissions.requestCatalogChanges && nextPermissions.approveCatalogChanges) {
-        res.status(400).json({ error: 'Maker and Checker permissions must be assigned to separate staff accounts.' });
-        return;
-      }
-      member.permissions = nextPermissions;
-    }
+    if (nextPermissions) member.permissions = nextPermissions;
 
     const tenant = db.tenants.find((t) => t.id === member.tenantId);
     if (tenant) {
@@ -5450,7 +5594,7 @@ export async function startServer() {
     res.json({ staff: sanitizeStaff(member) });
   });
 
-  app.delete('/api/staff/:id', (req: AuthenticatedRequest, res) => {
+  app.delete('/api/staff/:id', async (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
@@ -5458,7 +5602,7 @@ export async function startServer() {
       res.status(403).json({ error: 'Only Store Owner or Super Admin can remove staff.' });
       return;
     }
-    const member = db.staff.find((s) => s.id === req.params.id);
+    const member = db.staff.find((s) => s.id === req.params.id && (auth.role === 'super_admin' || s.tenantId === auth.tenantId));
     if (!member) {
       res.status(404).json({ error: 'Staff member not found.' });
       return;
@@ -5483,6 +5627,20 @@ export async function startServer() {
       }
     }
     if (member.active) {
+      if (STAFF_SESSION_REGISTRY_ENFORCED) {
+        if (!staffSessionRegistry) {
+          res.status(503).json({ error: 'Secure staff session storage is unavailable. Staff removal was not saved.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+          return;
+        }
+        try {
+          const revoked = await staffSessionRegistry.revokeUser(member.tenantId, member.id);
+          if (!revoked) throw new Error('Session registry did not confirm staff session revocation.');
+        } catch (error) {
+          console.error('Staff removal session revocation failed:', error instanceof Error ? error.message : 'Unknown error');
+          res.status(503).json({ error: 'Unable to revoke the staff member active session. Staff removal was not saved; please retry.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+          return;
+        }
+      }
       member.active = false;
       invalidateSubjectSessions(member.id);
       const tenant = db.tenants.find((t) => t.id === member.tenantId);
