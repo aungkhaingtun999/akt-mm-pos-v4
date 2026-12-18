@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SupabaseStateStore } from './server/supabase-store.ts';
+import { StaffSessionRegistry } from './server/staff-session-registry.ts';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
@@ -151,6 +152,7 @@ const SUPABASE_REQUIRED = !TEST_MODE && (process.env.AKT_MM_POS_SUPABASE_REQUIRE
 const SUPABASE_BOOTSTRAP = process.env.AKT_MM_POS_SUPABASE_BOOTSTRAP?.trim().toLowerCase() || '';
 const requestPersistenceContext = new AsyncLocalStorage<{ pending: Promise<number> | null }>();
 let supabaseStore: SupabaseStateStore | null = null;
+let staffSessionRegistry: StaffSessionRegistry | null = null;
 let supabasePersistenceFailure: string | null = null;
 
 const FULL_PERMISSIONS: StaffPermissions = {
@@ -444,6 +446,7 @@ async function initializeSupabaseDatabase(): Promise<void> {
   }
 
   supabaseStore = new SupabaseStateStore({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
+  staffSessionRegistry = new StaffSessionRegistry({ url: SUPABASE_URL, apiKey: SUPABASE_SERVER_KEY });
   const loaded = await supabaseStore.load();
 
   if (loaded.state) {
@@ -1362,6 +1365,31 @@ export async function startServer() {
     });
   });
 
+  // Every authenticated tenant staff API request must still own the one active
+  // PostgreSQL session. Super Admin authentication remains on its separate MFA path.
+  app.use('/api', async (req, res, next) => {
+    if (TEST_MODE) { next(); return; }
+    const token = extractBearerToken(req);
+    if (!token) { next(); return; }
+    const session = verifySessionToken(token);
+    if (!session || session.role === 'super_admin') { next(); return; }
+    if (!staffSessionRegistry) {
+      res.status(503).json({ error: 'Secure staff session validation is unavailable.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+      return;
+    }
+    try {
+      const active = await staffSessionRegistry.validate(session);
+      if (!active) {
+        res.status(401).json({ error: 'This session is no longer active. Please sign in again.', code: 'STAFF_SESSION_REVOKED' });
+        return;
+      }
+      next();
+    } catch (error) {
+      console.error('Staff session validation failed:', error instanceof Error ? error.message : 'Unknown error');
+      res.status(503).json({ error: 'Unable to validate the active staff session. Access was blocked for security.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+    }
+  });
+
   // Public auth status (returns only configuration booleans + optional public store name)
   app.get('/api/auth/status', (req, res) => {
     const db = ensureDb();
@@ -1437,7 +1465,7 @@ export async function startServer() {
   });
 
   // Password stage for Staff or Super Admin. Super Admin always proceeds to MFA/enrollment.
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const db = ensureDb();
     const body = req.body as {
       mode?: 'super_admin' | 'staff';
@@ -1544,6 +1572,37 @@ export async function startServer() {
       permissions: matched.permissions,
     };
     const token = signSessionToken(user);
+    if (!TEST_MODE) {
+      if (!staffSessionRegistry) {
+        res.status(503).json({ error: 'Secure staff session storage is unavailable. Please try again later.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+        return;
+      }
+      const session = verifySessionToken(token);
+      if (!session?.tenantId) {
+        res.status(500).json({ error: 'Unable to create a tenant-scoped staff session.' });
+        return;
+      }
+      try {
+        const acquired = await staffSessionRegistry.acquire({
+          tenantId: session.tenantId,
+          userId: session.sub,
+          sessionJti: session.jti,
+          issuedAt: session.iat,
+          expiresAt: session.exp,
+        });
+        if (!acquired) {
+          res.status(409).json({
+            error: 'This staff account is already signed in on another device. Please sign out from that device before signing in here.',
+            code: 'STAFF_ALREADY_SIGNED_IN',
+          });
+          return;
+        }
+      } catch (error) {
+        console.error('Staff session acquisition failed:', error instanceof Error ? error.message : 'Unknown error');
+        res.status(503).json({ error: 'Unable to verify active staff session. Login was blocked for security.', code: 'STAFF_SESSION_REGISTRY_UNAVAILABLE' });
+        return;
+      }
+    }
     res.json({ token, user });
   });
 
