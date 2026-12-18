@@ -175,7 +175,7 @@ test('staff session API enforces one device and revokes sessions after password 
   const deactivatedTokenAccess = await request('/api/bootstrap', { headers: { authorization: 'Bearer ' + newToken } });
   assert.equal(deactivatedTokenAccess.status, 401);
   const deactivatedLogin = await login('ayechan@mingalarmart.mm', RESET_PASSWORD);
-  assert.equal(deactivatedLogin.status, 401);
+  assert.equal(deactivatedLogin.status, 403);
 
   // DELETE is a soft-deactivation endpoint. Verify it also fails closed and
   // revokes the active device session before changing the staff record.
