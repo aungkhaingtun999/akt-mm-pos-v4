@@ -48,8 +48,11 @@ begin
   if v_ok is distinct from true then raise exception 'login after logout should succeed'; end if;
 
   -- Expired registry rows can be atomically replaced by a new session.
+  -- Move issued_at back as well, preserving the table's expiry invariant.
   update public.akt_mm_active_staff_sessions
-     set expires_at = now() - interval '1 second'
+     set issued_at = now() - interval '2 seconds',
+         expires_at = now() - interval '1 second',
+         last_seen_at = now() - interval '2 seconds'
    where tenant_id = 'it_tenant_a' and user_id = 'it_staff_a';
   select public.akt_mm_acquire_staff_session(
     'it_tenant_a', 'it_staff_a', 'it-session-after-expiry-0005',
