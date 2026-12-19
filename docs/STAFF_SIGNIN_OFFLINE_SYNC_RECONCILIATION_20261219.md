@@ -39,14 +39,14 @@ A valid reservation is only accepted as `accepted_for_review`. It does not:
 - alter orders, cashier IDs, audit history or session subjects;
 - generate the final 10-character Sign-In ID.
 
-The encrypted pending payload must be decrypted only by a separately approved server-side key service. Staff account creation, password setup, human-reviewed phonetic prefix/discriminator, final ID composition, and activation require separate online approval. If a conflict is returned, the device item stays quarantined; never allocate a replacement serial or silently rewrite the local record.
+The payload must use the versioned AES-256-GCM envelope shape `v1.<12-byte nonce>.<ciphertext>.<16-byte tag>`. The current service validates only the envelope shape; it does not authenticate the GCM tag or decrypt it. The payload must be authenticated/decrypted only by a separately approved server-side key service. Staff account creation, password setup, human-reviewed phonetic prefix/discriminator, final ID composition, and activation require separate online approval. If a conflict is returned, the device item stays quarantined; never allocate a replacement serial or silently rewrite the local record.
 
 ## Security and trust limitations
 
 - A device wall clock is not a trusted timestamp. The local clock guard detects ordinary rollback while its database is intact, but a modified clock or restored database can undermine it. The request timestamp check is therefore a policy check, not cryptographic proof of when the offline reservation occurred.
 - A signed lease proves server authorization of a serial range, not that a particular serial was consumed before expiry. Stronger proof requires a trusted device monotonic counter / hardware-backed key policy or a deliberately chosen server reconciliation policy.
 - Lease revocation cannot reach a disconnected device. The authoritative repository must check server-side lease status and apply a documented late-sync/revocation policy.
-- Ciphertext is treated as opaque base64url. This module does not encrypt/decrypt, validate the plaintext schema, or manage encryption keys.
+- Ciphertext is treated as an opaque, versioned AES-256-GCM envelope. This module checks its shape only; it does not authenticate the GCM tag, encrypt/decrypt, validate the plaintext schema, or manage encryption keys. The repository/decryption boundary must authenticate the tag before trusting any plaintext.
 - No real PostgreSQL repository exists yet. All global uniqueness, revocation checks and idempotency guarantees depend on the future database transaction and constraints.
 
 ## Verification
