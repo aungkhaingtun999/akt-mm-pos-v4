@@ -270,15 +270,20 @@ test('real PostgreSQL 17: offline receipt concurrency and rollback', {
       const nonce = randomUUID().replace(/-/gu, '');
       await pool.query(
         `INSERT INTO public.staff_device_challenges
-          (challenge_id, nonce, lease_id, tenant_id, device_id, request_id, issued_at, expires_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-        [challengeId, nonce, leaseId, tenantId, deviceId, requestId,
+          (challenge_id, nonce, lease_id, tenant_id, device_id, device_public_key_fingerprint, request_id, issued_at, expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [challengeId, nonce, leaseId, tenantId, deviceId, 'a'.repeat(64), requestId,
           new Date(now - 1_000).toISOString(), new Date(now + 60_000).toISOString()],
       );
 
       const consumption = {
-        challengeId, nonce, leaseId, tenantId, deviceId, requestId, consumedAtMs: now,
+        challengeId, nonce, leaseId, tenantId, deviceId, requestId,
+        devicePublicKeyFingerprint: 'a'.repeat(64), consumedAtMs: now,
       };
+      assert.equal(await challengeStore.consumeOnce({
+        ...consumption,
+        devicePublicKeyFingerprint: 'c'.repeat(64),
+      }), false);
       const results = await Promise.all(
         Array.from({ length: 12 }, () => challengeStore.consumeOnce(consumption)),
       );
@@ -300,16 +305,17 @@ test('real PostgreSQL 17: offline receipt concurrency and rollback', {
       const expiredNow = Date.now();
       await pool.query(
         `INSERT INTO public.staff_device_challenges
-          (challenge_id, nonce, lease_id, tenant_id, device_id, request_id, issued_at, expires_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          (challenge_id, nonce, lease_id, tenant_id, device_id, device_public_key_fingerprint, request_id, issued_at, expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
         [expiredId, randomUUID().replace(/-/gu, ''), randomUUID(), tenantId, deviceId,
-          randomUUID(), new Date(expiredNow - 120_000).toISOString(),
+          'a'.repeat(64), randomUUID(), new Date(expiredNow - 120_000).toISOString(),
           new Date(expiredNow - 60_000).toISOString()],
       );
       const expired = await pool.query<{
-        nonce: string; lease_id: string; tenant_id: string; device_id: string; request_id: string;
+        nonce: string; lease_id: string; tenant_id: string; device_id: string;
+        device_public_key_fingerprint: string; request_id: string;
       }>(
-        `SELECT nonce, lease_id, tenant_id, device_id, request_id
+        `SELECT nonce, lease_id, tenant_id, device_id, device_public_key_fingerprint, request_id
            FROM public.staff_device_challenges WHERE challenge_id = $1`,
         [expiredId],
       );
@@ -321,6 +327,7 @@ test('real PostgreSQL 17: offline receipt concurrency and rollback', {
         tenantId: row.tenant_id,
         deviceId: row.device_id,
         requestId: row.request_id,
+        devicePublicKeyFingerprint: row.device_public_key_fingerprint,
         consumedAtMs: expiredNow,
       }), false);
     });
