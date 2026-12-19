@@ -177,7 +177,8 @@ test('product variants, orders, batches and allocations cannot cross tenant boun
       INSERT INTO inventory_batches
         (id, tenant_id, product_id, variant_id, received_quantity_milli,
          remaining_quantity_milli, unit_cost_minor, received_at)
-      VALUES ('batch-a', 'tenant-a', 'product-a', 'variant-a', 5000, 4000, 1000, '2026-12-19T00:00:00.000Z')    `).run();
+      VALUES ('batch-a', 'tenant-a', 'product-a', 'variant-a', 5000, 4000, 1000, '2026-12-19T00:00:00.000Z')
+    `).run();
     db.prepare(`
       INSERT INTO inventory_batch_allocations
         (id, tenant_id, order_line_id, product_id, batch_id, quantity_milli, unit_cost_minor, extended_cost_minor, created_at)
@@ -246,8 +247,7 @@ test('checkout domain rows roll back atomically when the ledger write fails', ()
           INSERT INTO inventory_batches
             (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli, unit_cost_minor, received_at)
           VALUES ('batch-rollback', 'tenant-a', 'product-a', 5000, 4000, 1000, '2026-12-19T00:00:00.000Z')
-        `).run();
-        db.prepare(`
+        `).run();        db.prepare(`
           INSERT INTO inventory_batch_allocations
             (id, tenant_id, order_line_id, product_id, batch_id, quantity_milli, unit_cost_minor, extended_cost_minor, created_at)
           VALUES ('allocation-rollback', 'tenant-a', 'line-rollback', 'product-a', 'batch-rollback', 1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
@@ -356,7 +356,8 @@ test('staff ID assignment and Sign-In ID revocation preserve shifts, maker-check
          action, entity_type, entity_id, details_json, created_at)
       VALUES ('audit-1', 'tenant-a', 'stf-original', 'Cashier A', 'cashier',
               'inventory.adjust', 'product', 'product-a', '{"source":"test"}',
-              '2026-12-19T01:20:00.000Z')    `).run();
+              '2026-12-19T01:20:00.000Z')
+    `).run();
     db.prepare(`
       INSERT INTO staff_auth_sessions
         (id, tenant_id, subject_staff_id, token_hash, created_at, expires_at)
@@ -495,8 +496,7 @@ test('approval decision cannot commit without its linked audit event', () => {
     db.prepare(`
       INSERT INTO staff_members
         (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
-      VALUES ('stf-audit-checker', 'tenant-a', 'Manager', 'audit-manager@example.invalid',
-              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+      VALUES ('stf-audit-checker', 'tenant-a', 'Manager', 'audit-manager@example.invalid',              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
     `).run();
     db.prepare(`
       INSERT INTO inventory_approval_requests
@@ -535,7 +535,8 @@ test('approval audit event must match tenant, decision, checker and decision tim
     db.prepare(`
       INSERT INTO staff_members
         (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
-      VALUES ('stf-audit-checker', 'tenant-a', 'Manager', 'audit-manager@example.invalid',              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+      VALUES ('stf-audit-checker', 'tenant-a', 'Manager', 'audit-manager@example.invalid',
+              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
     `).run();
     db.prepare(`
       INSERT INTO inventory_approval_requests
@@ -714,6 +715,7 @@ test('rejected approval requires its matching rejection audit event', () => {
       VALUES ('approval-rejected-audit', 'tenant-a', 'stf-original', 'pending', '{}',
               '2026-12-19T01:00:00.000Z')
     `).run();
+
     db.exec('BEGIN IMMEDIATE;');
     try {
       db.prepare(`
@@ -743,8 +745,7 @@ test('rejected approval requires its matching rejection audit event', () => {
   }
 });
 
-test('an unrelated pre-existing audit event cannot be reused for an approval decision', () => {
-  const db = database();
+test('an unrelated pre-existing audit event cannot be reused for an approval decision', () => {  const db = database();
   try {
     seedTenantAndStaff(db);
     db.prepare(`
@@ -894,3 +895,352 @@ test('inactive maker or checker cannot create or decide an approval request', ()
     `).run();
 
     assert.throws(() => db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-inactive-maker', 'tenant-a', 'stf-inactive-checker', 'pending',
+              '{}', '2026-12-19T01:00:00.000Z')
+    `).run(), /approval maker must be active and hold requestCatalogChanges permission in the same tenant/);
+
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-inactive-checker', 'tenant-a', 'stf-original', 'pending',
+              '{}', '2026-12-19T01:00:00.000Z')
+    `).run();
+
+    assert.throws(() => db.prepare(`
+      UPDATE inventory_approval_requests
+      SET checker_staff_id = 'stf-inactive-checker', status = 'approved',
+          decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-inactive-checker'
+      WHERE id = 'approval-inactive-checker' AND tenant_id = 'tenant-a' AND status = 'pending'
+    `).run(), /approval checker must be active and hold approveCatalogChanges permission in the same tenant/);
+
+    const saved = db.prepare(`
+      SELECT status, checker_staff_id, decided_at
+      FROM inventory_approval_requests WHERE id = 'approval-inactive-checker'
+    `).get() as { status: string; checker_staff_id: string | null; decided_at: string | null };
+    assert.equal(saved.status, 'pending');
+    assert.equal(saved.checker_staff_id, null);
+    assert.equal(saved.decided_at, null);
+  } finally {
+    db.close();
+  }
+});
+
+test('approved stock adjustment commits its stock, approval, ledger and audit rows', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCatalog(db);
+    db.prepare(`INSERT INTO staff_members (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at) VALUES ('checker-ok', 'tenant-a', 'Manager', 'manager-ok@example.invalid', 'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')`).run();
+    db.prepare("INSERT INTO inventory_batches (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli, unit_cost_minor, received_at) VALUES ('batch-ok', 'tenant-a', 'product-a', 5000, 3000, 1000, '2026-12-19T00:00:00.000Z')").run();
+    db.prepare("INSERT INTO inventory_approval_requests (id, tenant_id, maker_staff_id, status, request_payload_json, created_at) VALUES ('approval-ok', 'tenant-a', 'stf-original', 'pending', '{}', '2026-12-19T01:00:00.000Z')").run();
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const stock = db.prepare("UPDATE inventory_batches SET remaining_quantity_milli = remaining_quantity_milli + 1000 WHERE id = 'batch-ok' AND tenant_id = 'tenant-a' AND remaining_quantity_milli + 1000 <= received_quantity_milli").run();
+      assert.equal(Number(stock.changes), 1);
+      const decision = db.prepare("UPDATE inventory_approval_requests SET checker_staff_id = 'checker-ok', status = 'approved', decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-ok' WHERE id = 'approval-ok' AND tenant_id = 'tenant-a' AND status = 'pending' AND maker_staff_id <> 'checker-ok'").run();
+      assert.equal(Number(decision.changes), 1);
+      db.prepare("INSERT INTO item_ledger_entries (id, tenant_id, product_id, batch_id, movement_type, quantity_delta_milli, unit_cost_minor, actor_staff_id, actor_name_snapshot, created_at) VALUES ('ledger-ok', 'tenant-a', 'product-a', 'batch-ok', 'adjustment', 1000, 1000, 'checker-ok', 'Manager', '2026-12-19T01:10:00.000Z')").run();
+      db.prepare("INSERT INTO admin_audit_logs (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot, action, entity_type, entity_id, details_json, created_at) VALUES ('audit-ok', 'tenant-a', 'checker-ok', 'Manager', 'manager', 'inventory.approval.approve', 'inventory_approval_request', 'approval-ok', '{}', '2026-12-19T01:10:00.000Z')").run();
+      db.exec('COMMIT;');
+    } catch (error) {
+      db.exec('ROLLBACK;');
+      throw error;
+    }
+
+    assert.equal((db.prepare("SELECT remaining_quantity_milli FROM inventory_batches WHERE id = 'batch-ok'").get() as { remaining_quantity_milli: number }).remaining_quantity_milli, 4000);
+    assert.equal((db.prepare("SELECT status FROM inventory_approval_requests WHERE id = 'approval-ok'").get() as { status: string }).status, 'approved');
+    assert.equal((db.prepare("SELECT actor_staff_id FROM item_ledger_entries WHERE id = 'ledger-ok'").get() as { actor_staff_id: string }).actor_staff_id, 'checker-ok');
+    assert.equal((db.prepare("SELECT actor_staff_id FROM admin_audit_logs WHERE id = 'audit-ok'").get() as { actor_staff_id: string }).actor_staff_id, 'checker-ok');
+  } finally {
+    db.close();
+  }
+});
+
+test('approved stock adjustment, ledger and audit roll back together on ledger failure', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCatalog(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-stock-checker', 'tenant-a', 'Stock Manager', 'stock-manager@example.invalid',
+              'checker-hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_batches
+        (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli,
+         unit_cost_minor, received_at)
+      VALUES ('batch-approved-adjustment', 'tenant-a', 'product-a', 5000, 3000, 1000,
+              '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-stock-adjustment', 'tenant-a', 'stf-original', 'pending',
+              '{"batchId":"batch-approved-adjustment","deltaMilli":1000}',
+              '2026-12-19T01:00:00.000Z')
+    `).run();
+    db.exec(`
+      CREATE TRIGGER reject_stock_adjustment_ledger
+      BEFORE INSERT ON item_ledger_entries
+      WHEN NEW.movement_type = 'adjustment'
+      BEGIN
+        SELECT RAISE(ABORT, 'injected stock adjustment ledger failure');
+      END;
+    `);
+
+    assert.throws(() => {
+      db.exec('BEGIN IMMEDIATE;');      try {
+        const stock = db.prepare(`
+          UPDATE inventory_batches
+          SET remaining_quantity_milli = remaining_quantity_milli + 1000
+          WHERE id = 'batch-approved-adjustment' AND tenant_id = 'tenant-a'
+            AND remaining_quantity_milli + 1000 <= received_quantity_milli
+        `).run();
+        assert.equal(Number(stock.changes), 1);
+        const decision = db.prepare(`
+          UPDATE inventory_approval_requests
+          SET checker_staff_id = 'stf-stock-checker', status = 'approved',
+              decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-stock-adjustment'
+          WHERE id = 'approval-stock-adjustment' AND tenant_id = 'tenant-a'
+            AND status = 'pending' AND maker_staff_id <> 'stf-stock-checker'
+        `).run();
+        assert.equal(Number(decision.changes), 1);
+        db.prepare(`
+          INSERT INTO item_ledger_entries
+            (id, tenant_id, product_id, batch_id, movement_type, quantity_delta_milli,
+             unit_cost_minor, actor_staff_id, actor_name_snapshot, created_at)
+          VALUES ('ledger-stock-adjustment', 'tenant-a', 'product-a',
+                  'batch-approved-adjustment', 'adjustment', 1000, 1000,
+                  'stf-stock-checker', 'Stock Manager', '2026-12-19T01:10:00.000Z')
+        `).run();
+        db.prepare(`
+          INSERT INTO admin_audit_logs
+            (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+             action, entity_type, entity_id, details_json, created_at)
+          VALUES ('audit-stock-adjustment', 'tenant-a', 'stf-stock-checker',
+                  'Stock Manager', 'manager', 'inventory.approval.approve',
+                  'inventory_approval_request', 'approval-stock-adjustment', '{}',
+                  '2026-12-19T01:10:00.000Z')
+        `).run();
+        db.exec('COMMIT;');
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+    }, /injected stock adjustment ledger failure/);
+
+    assert.equal((db.prepare("SELECT remaining_quantity_milli FROM inventory_batches WHERE id = 'batch-approved-adjustment'").get() as { remaining_quantity_milli: number }).remaining_quantity_milli, 3000);
+    const approval = db.prepare(`
+      SELECT status, checker_staff_id, decided_at
+      FROM inventory_approval_requests WHERE id = 'approval-stock-adjustment'
+    `).get() as { status: string; checker_staff_id: string | null; decided_at: string | null };
+    assert.equal(approval.status, 'pending');
+    assert.equal(approval.checker_staff_id, null);
+    assert.equal(approval.decided_at, null);
+    for (const table of ['item_ledger_entries', 'admin_audit_logs']) {
+      assert.equal((db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count, 0, table);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('maker-checker approval and audit event roll back together when audit write fails', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-checker', 'tenant-a', 'Manager B', 'manager@example.invalid', 'checker-hash',
+              'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-audit-rollback', 'tenant-a', 'stf-original', 'pending',
+              '{"reason":"stock correction"}', '2026-12-19T01:00:00.000Z')
+    `).run();
+    db.exec(`
+      CREATE TRIGGER reject_approval_audit
+      BEFORE INSERT ON admin_audit_logs
+      WHEN NEW.action = 'inventory.approval.approve'
+      BEGIN
+        SELECT RAISE(ABORT, 'injected approval audit failure');
+      END;
+    `);
+
+    assert.throws(() => {
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const decision = db.prepare(`
+          UPDATE inventory_approval_requests
+          SET checker_staff_id = 'stf-checker', status = 'approved',
+              decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-approval-rollback'
+          WHERE id = 'approval-audit-rollback' AND tenant_id = 'tenant-a'
+            AND status = 'pending' AND maker_staff_id <> 'stf-checker'
+        `).run();
+        assert.equal(Number(decision.changes), 1);
+        db.prepare(`
+          INSERT INTO admin_audit_logs
+            (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+             action, entity_type, entity_id, details_json, created_at)
+          VALUES ('audit-approval-rollback', 'tenant-a', 'stf-checker', 'Manager B', 'manager',
+                  'inventory.approval.approve', 'inventory_approval_request',
+                  'approval-audit-rollback', '{}', '2026-12-19T01:10:00.000Z')
+        `).run();
+        db.exec('COMMIT;');
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+    }, /injected approval audit failure/);
+
+    const request = db.prepare(`
+      SELECT maker_staff_id, checker_staff_id, status, decided_at
+      FROM inventory_approval_requests WHERE id = 'approval-audit-rollback'
+    `).get() as { maker_staff_id: string; checker_staff_id: string | null; status: string; decided_at: string | null };
+    assert.equal(request.maker_staff_id, 'stf-original');
+    assert.equal(request.checker_staff_id, null);
+    assert.equal(request.status, 'pending');
+    assert.equal(request.decided_at, null);
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM admin_audit_logs WHERE id = 'audit-approval-rollback'").get() as { count: number }).count, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test('audit records cannot be edited or deleted', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO admin_audit_logs
+        (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+         action, entity_type, details_json, created_at)
+      VALUES ('audit-immutable', 'tenant-a', 'stf-original', 'Cashier A', 'cashier',
+              'login', 'session', '{}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    assert.throws(() => db.prepare("UPDATE admin_audit_logs SET action = 'tampered' WHERE id = 'audit-immutable'").run(), /audit log entries are immutable/);
+    assert.throws(() => db.prepare("DELETE FROM admin_audit_logs WHERE id = 'audit-immutable'").run(), /audit log entries are retained/);
+  } finally {
+    db.close();
+  }
+});
+
+
+test('checkout stock decrement, order, allocation and ledger roll back as one transaction', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCatalog(db);
+    db.prepare(`
+      INSERT INTO inventory_batches
+        (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli, unit_cost_minor, received_at)
+      VALUES ('batch-atomic', 'tenant-a', 'product-a', 5000, 5000, 1000, '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.exec(`
+      CREATE TRIGGER reject_atomic_checkout_ledger
+      BEFORE INSERT ON item_ledger_entries
+      BEGIN
+        SELECT RAISE(ABORT, 'injected checkout ledger failure');
+      END;
+    `);
+
+    assert.throws(() => {
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const stock = db.prepare(`
+          UPDATE inventory_batches
+          SET remaining_quantity_milli = remaining_quantity_milli - 1000
+          WHERE id = 'batch-atomic' AND tenant_id = 'tenant-a'
+            AND remaining_quantity_milli >= 1000
+        `).run();
+        assert.equal(Number(stock.changes), 1);
+        seedOrder(db);
+        db.prepare(`
+          INSERT INTO order_lines
+            (id, tenant_id, order_id, product_id, product_name_snapshot, quantity_milli,
+             unit_price_minor, unit_cost_minor, line_total_minor)
+          VALUES ('line-atomic', 'tenant-a', 'order-a', 'product-a', 'Tea', 1000, 2500, 1000, 2500)
+        `).run();
+        db.prepare(`
+          INSERT INTO inventory_batch_allocations
+            (id, tenant_id, order_line_id, product_id, batch_id, quantity_milli,
+             unit_cost_minor, extended_cost_minor, created_at)
+          VALUES ('allocation-atomic', 'tenant-a', 'line-atomic', 'product-a', 'batch-atomic',
+                  1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
+        `).run();
+        db.prepare(`
+          INSERT INTO item_ledger_entries
+            (id, tenant_id, product_id, batch_id, order_id, order_line_id, movement_type,
+             quantity_delta_milli, unit_cost_minor, actor_staff_id, actor_name_snapshot, created_at)
+          VALUES ('ledger-atomic', 'tenant-a', 'product-a', 'batch-atomic', 'order-a',
+                  'line-atomic', 'sale', -1000, 1000, 'stf-original', 'Cashier A',
+                  '2026-12-19T00:00:00.000Z')
+        `).run();
+        db.exec('COMMIT;');
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+    }, /injected checkout ledger failure/);
+
+    assert.equal((db.prepare("SELECT remaining_quantity_milli FROM inventory_batches WHERE id = 'batch-atomic'").get() as { remaining_quantity_milli: number }).remaining_quantity_milli, 5000);
+    for (const table of ['orders', 'order_lines', 'inventory_batch_allocations', 'item_ledger_entries']) {
+      assert.equal((db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count, 0, table);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+
+test('refund stock restoration, refund rows and ledger roll back atomically on ledger failure', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCatalog(db);
+    seedOrder(db);
+    db.prepare(`
+      INSERT INTO order_lines
+        (id, tenant_id, order_id, product_id, product_name_snapshot, quantity_milli,
+         unit_price_minor, unit_cost_minor, line_total_minor)
+      VALUES ('line-refund', 'tenant-a', 'order-a', 'product-a', 'Tea', 1000, 2500, 1000, 2500)
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_batches
+        (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli, unit_cost_minor, received_at)
+      VALUES ('batch-refund', 'tenant-a', 'product-a', 5000, 4000, 1000, '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.exec(`
+      CREATE TABLE refunds (
+        id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        order_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        total_minor INTEGER NOT NULL CHECK (total_minor >= 0),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, id),
+        UNIQUE (id),
+        UNIQUE (tenant_id, idempotency_key),
+        FOREIGN KEY (tenant_id, order_id) REFERENCES orders (tenant_id, id)
+      ) STRICT;
+      CREATE TABLE refund_items (
+        id TEXT PRIMARY KEY NOT NULL,
+        tenant_id TEXT NOT NULL,
+        refund_id TEXT NOT NULL,
+        order_line_id TEXT NOT NULL,
+        quantity_milli INTEGER NOT NULL CHECK (quantity_milli > 0),
+        amount_minor INTEGER NOT NULL CHECK (amount_minor >= 0),
+        FOREIGN KEY (tenant_id, refund_id) REFERENCES refunds (tenant_id, id),
+        FOREIGN KEY (tenant_id, order_line_id) REFERENCES order_lines (tenant_id, id)
+      ) STRICT;
+      CREATE TRIGGER reject_refund_ledger
+      BEFORE INSERT ON item_ledger_entries
+      WHEN NEW.movement_type = 'refund'
