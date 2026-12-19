@@ -38,7 +38,9 @@ test('PostgreSQL adapter uses one conditional UPDATE with every binding and pers
   assert.match(statement, /tenant_id = \$4/u);
   assert.match(statement, /device_id = \$5/u);
   assert.match(statement, /request_id = \$6/u);
-  assert.match(statement, /expires_at > \$7::timestamptz/u);
+  assert.match(statement, /device_public_key_fingerprint = \$7/u);
+  assert.match(statement, /issued_at <= \$8::timestamptz/u);
+  assert.match(statement, /expires_at > \$8::timestamptz/u);
   assert.match(statement, /consumed_at IS NULL/u);
   assert.match(statement, /RETURNING challenge_id/u);
   assert.equal(values.length, 8);
