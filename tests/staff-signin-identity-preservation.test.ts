@@ -68,7 +68,7 @@ test('synthetic Sign-In ID assignment preserves linked business history and sess
   const signInIdResult = resolveStaffLoginCandidates({
     staff,
     mappings: identities,
-    identifier: 'akta000017',
+    identifier: 'akta000014',
     tenantId: 'tenant-history',
   });
 
