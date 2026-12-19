@@ -250,10 +250,13 @@ CREATE TRIGGER inventory_approval_request_active_maker_guard
 BEFORE INSERT ON inventory_approval_requests
 WHEN NOT EXISTS (
   SELECT 1 FROM staff_members
-  WHERE tenant_id = NEW.tenant_id AND id = NEW.maker_staff_id AND active = 1
+  WHERE tenant_id = NEW.tenant_id
+    AND id = NEW.maker_staff_id
+    AND active = 1
+    AND json_extract(permissions_json, '$.requestCatalogChanges') = 1
 )
 BEGIN
-  SELECT RAISE(ABORT, 'approval maker must be an active staff member in the same tenant');
+  SELECT RAISE(ABORT, 'approval maker must be active and hold requestCatalogChanges permission in the same tenant');
 END;
 
 CREATE TRIGGER inventory_approval_request_active_checker_guard
