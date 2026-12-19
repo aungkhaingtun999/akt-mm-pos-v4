@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS staff_signin_offline_reservations (
   lease_id TEXT NOT NULL REFERENCES staff_signin_offline_leases(lease_id),
   request_id TEXT NOT NULL,
   local_staff_ref TEXT NOT NULL,
-  pending_staff_payload_ciphertext TEXT NOT NULL CHECK (length(pending_staff_payload_ciphertext) > 0),
+  pending_staff_payload_ciphertext TEXT NOT NULL CHECK (length(pending_staff_payload_ciphertext) BETWEEN 48 AND 65536 AND substr(pending_staff_payload_ciphertext, 1, 3) = 'v1.'),
   serial_number INTEGER NOT NULL CHECK (serial_number BETWEEN 1 AND 99999),
   state TEXT NOT NULL DEFAULT 'pending_sync'
     CHECK (state IN ('pending_sync', 'synced', 'quarantined')),
