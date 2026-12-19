@@ -120,9 +120,10 @@ App Owner/Super Admin tokens and MFA must remain on their existing separate auth
 - CI #625 on commit `ff5238ed663c40e5483bf4706f5cff5df35bd861`: PASS.
 - TypeScript typecheck: PASS.
 - Production build: PASS.
-- Test suite: 360/360 PASS.
+- Test suite before linked-history test: 360/360 PASS.
+- CI #626 on commit `53e65d563a2b784bc5a7b967cfddbd784607d01e`: PASS; 361/361 tests, 0 failures; typecheck and production build also PASS.
 - These results validate the current branch tests only; they do not certify production readiness or live SQLite integration.
 
 ## 9. Next safe engineering step
 
-Build a separate synthetic integration test fixture for tenant-scoped order/refund/shift/approval/audit/session references and verify all IDs remain stable through Sign-In ID assignment, revocation, restart, and rollback. Keep it test-only. Do not edit `server.ts`, apply migrations to any existing database, or deploy until the complete design and test results are reviewed.
+Extend test-only coverage to backup/restore and offline restart using a disposable synthetic SQLite file, then inspect whether the current SQLite foundation can host the normalized domain schema without whole-state snapshot overwrites. Keep all work isolated. Do not edit `server.ts`, apply migrations to any existing database, or deploy until the full data model, migration ordering, backup/restore behavior, and regression results are reviewed.
