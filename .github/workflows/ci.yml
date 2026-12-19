@@ -8,6 +8,7 @@ on:
       - fix/plan-api-validation-20261214
       - feature/fifo-inventory-batches-expiry-20261217
       - feature/staff-signin-id-preservation-20261219
+      - feature/staff-signin-sqlite-A1-20261219
   pull_request:
     branches:
       - main
