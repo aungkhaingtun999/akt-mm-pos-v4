@@ -87,6 +87,8 @@ test("strict Sign-In ID resolver accepts only a mapped ID and never email fallba
     assert.deepEqual(repository.resolveBySignInId("AKTA00001", "tenant-a"), []);
     assert.deepEqual(repository.resolveBySignInId("AKTA000014", "tenant-b"), []);
     assert.deepEqual(repository.resolveBySignInId("AKTA000014", " "), []);
+    assert.deepEqual(repository.resolveBySignInId("AKTA000017", "tenant-a"), []);
+    assert.deepEqual(repository.resolve("AKTA000017", "tenant-a"), []);
   } finally { db.close(); }
 });
 
