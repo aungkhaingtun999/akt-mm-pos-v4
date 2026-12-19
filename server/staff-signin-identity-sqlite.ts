@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { normalizeStaffSignInId } from "./staff-signin-id.ts";
+import type { StaffPermissions } from "../src/types/pos.ts";
 
 export interface StaffSignInIdentityRow {
   identityId: string;
@@ -21,6 +22,7 @@ export interface StaffSignInResolvedStaff {
   role: string;
   passwordHash: string | null;
   active: boolean;
+  permissions: StaffPermissions;
   createdAt: string;
   identity: StaffSignInIdentityRow | null;
 }
@@ -61,6 +63,30 @@ function withImmediateTransaction<T>(db: DatabaseSync, work: () => T): T {
     try { db.exec("ROLLBACK;"); } catch { /* preserve original error */ }
     throw error;
   }
+}
+
+
+function parsePermissions(value: unknown): StaffPermissions {
+  if (typeof value !== "string") throw new Error("Staff permissions JSON is missing.");
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { throw new Error("Staff permissions JSON is invalid."); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Staff permissions JSON must be an object.");
+  }
+  const record = parsed as Record<string, unknown>;
+  const required = ["viewCostPrice", "applyDiscount", "processRefund", "manageCatalog", "closeShift", "editSettings"];
+  if (required.some((key) => typeof record[key] !== "boolean")) {
+    throw new Error("Staff permissions JSON is incomplete.");
+  }
+  for (const [key, item] of Object.entries(record)) {
+    if (key !== "viewCostPrice" && key !== "applyDiscount" && key !== "processRefund"
+      && key !== "manageCatalog" && key !== "requestCatalogChanges"
+      && key !== "approveCatalogChanges" && key !== "closeShift" && key !== "editSettings") {
+      throw new Error("Staff permissions JSON contains an unsupported permission.");
+    }
+    if (typeof item !== "boolean") throw new Error("Staff permission values must be boolean.");
+  }
+  return record as unknown as StaffPermissions;
 }
 
 function mapIdentity(row: Record<string, unknown>): StaffSignInIdentityRow {
@@ -118,7 +144,7 @@ export class StaffSignInIdentitySqliteRepository {
       "PRAGMA table_info('staff_members')",
     ).all() as Array<{ name: string }>;
     const actualStaffColumns = new Set(staffColumns.map((column) => column.name));
-    if (["id", "tenant_id", "password_hash", "active"].some((column) => !actualStaffColumns.has(column))) {
+    if (["id", "tenant_id", "name", "email", "role", "password_hash", "active", "permissions_json", "created_at"].some((column) => !actualStaffColumns.has(column))) {
       throw new Error("staff_members schema is incomplete for identity resolution.");
     }
 
@@ -227,7 +253,7 @@ export class StaffSignInIdentitySqliteRepository {
     if (tenantId !== undefined && !tenant) return [];
 
     const rows = this.db.prepare(
-      "SELECT s.id, s.tenant_id, s.name, s.email, s.role, s.password_hash, s.active, s.created_at, i.identity_id, i.sign_in_id, i.status AS identity_status, i.format_version, i.assigned_at, i.revoked_at FROM staff_members s JOIN staff_signin_identities i ON i.tenant_id = s.tenant_id AND i.staff_id = s.id WHERE i.sign_in_id = ? AND i.status = 'active' AND (? IS NULL OR s.tenant_id = ?) ORDER BY s.id",
+      "SELECT s.id, s.tenant_id, s.name, s.email, s.role, s.password_hash, s.active, s.permissions_json, s.created_at, i.identity_id, i.sign_in_id, i.status AS identity_status, i.format_version, i.assigned_at, i.revoked_at FROM staff_members s JOIN staff_signin_identities i ON i.tenant_id = s.tenant_id AND i.staff_id = s.id WHERE i.sign_in_id = ? AND i.status = 'active' AND (? IS NULL OR s.tenant_id = ?) ORDER BY s.id",
     ).all(signInId, tenant, tenant) as Array<Record<string, unknown>>;
 
     // The database has a UNIQUE constraint, but still fail closed if a
@@ -242,6 +268,7 @@ export class StaffSignInIdentitySqliteRepository {
       role: String(row.role),
       passwordHash: row.password_hash === null ? null : String(row.password_hash),
       active: row.active === 1,
+      permissions: parsePermissions(row.permissions_json),
       createdAt: String(row.created_at),
       identity: mapIdentity({
         identity_id: row.identity_id, sign_in_id: row.sign_in_id,
@@ -282,7 +309,7 @@ export class StaffSignInIdentitySqliteRepository {
 
     if (!value.includes("@")) return [];
     const rows = this.db.prepare(
-      "SELECT s.id, s.tenant_id, s.name, s.email, s.role, s.password_hash, s.active, s.created_at FROM staff_members s WHERE lower(trim(s.email)) = lower(?) AND (? IS NULL OR s.tenant_id = ?) ORDER BY s.id",
+      "SELECT s.id, s.tenant_id, s.name, s.email, s.role, s.password_hash, s.active, s.permissions_json, s.created_at FROM staff_members s WHERE lower(trim(s.email)) = lower(?) AND (? IS NULL OR s.tenant_id = ?) ORDER BY s.id",
     ).all(value, tenant, tenant) as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: String(row.id),
