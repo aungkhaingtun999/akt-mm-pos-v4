@@ -155,6 +155,8 @@ export class PostgresStaffOfflineSyncRepository implements StaffOfflineSyncRepos
           || lease.device_public_key_fingerprint.trim() !== request.devicePublicKeyFingerprint
           || Number(lease.serial_start) !== request.lease.payload.serialStart
           || Number(lease.serial_end) !== request.lease.payload.serialEnd
+          || asMillis(lease.issued_at) !== request.lease.payload.issuedAtMs
+          || asMillis(lease.expires_at) !== request.lease.payload.expiresAtMs
           || lease.signed_lease_sha256.trim() !== leaseDigest) {
           return { status: 'quarantined', reasonCode: 'LEASE_INVALID' };
         }
