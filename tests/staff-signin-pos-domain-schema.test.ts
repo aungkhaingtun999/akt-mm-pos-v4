@@ -493,7 +493,7 @@ test('inactive maker or checker cannot create or decide an approval request', ()
       SET checker_staff_id = 'stf-inactive-checker', status = 'approved',
           decided_at = '2026-12-19T01:10:00.000Z'
       WHERE id = 'approval-inactive-checker' AND tenant_id = 'tenant-a' AND status = 'pending'
-    `).run(), /approval checker must be an active staff member/);
+    `).run(), /approval checker must be active and hold approveCatalogChanges permission in the same tenant/);
 
     const saved = db.prepare(`
       SELECT status, checker_staff_id, decided_at
