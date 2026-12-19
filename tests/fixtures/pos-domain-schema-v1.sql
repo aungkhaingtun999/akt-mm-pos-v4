@@ -262,10 +262,13 @@ WHEN OLD.status = 'pending'
   AND NEW.status IN ('approved', 'rejected')
   AND NOT EXISTS (
     SELECT 1 FROM staff_members
-    WHERE tenant_id = NEW.tenant_id AND id = NEW.checker_staff_id AND active = 1
+    WHERE tenant_id = NEW.tenant_id
+      AND id = NEW.checker_staff_id
+      AND active = 1
+      AND json_extract(permissions_json, '$.approveCatalogChanges') = 1
   )
 BEGIN
-  SELECT RAISE(ABORT, 'approval checker must be an active staff member in the same tenant');
+  SELECT RAISE(ABORT, 'approval checker must be active and hold approveCatalogChanges permission in the same tenant');
 END;
 
 CREATE TRIGGER inventory_approval_request_transition_guard
