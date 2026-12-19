@@ -126,7 +126,8 @@ test("revocation and its sync event are atomic and retain the permanent mapping"
     assert.equal(events[1]!.payload.status, "revoked");
     assert.equal(events[1]!.payload.revokedAt, revokedAt);
     assert.throws(() => db.prepare("DELETE FROM staff_signin_identities WHERE identity_id = ?").run(assigned.identityId), /permanent/u);
-    const retained = db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get() as { count: number };\n    assert.equal(retained.count, 1);
+    const retained = db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get() as { count: number };
+    assert.equal(retained.count, 1);
   } finally { db.close(); }
 });
 
@@ -134,7 +135,7 @@ test("invalid operation IDs and invalid Sign-In IDs fail closed", () => {
   const { db, service } = setup();
   try {
     assert.throws(() => service.assignAndEnqueue({
-      operationId: "bad\\u000aoperation", tenantId: "tenant-a", staffId: "stf_stable_001",
+      operationId: "bad\u000aoperation", tenantId: "tenant-a", staffId: "stf_stable_001",
       signInId: "bad-id", assignedAt,
     }));
     assert.equal(service.listPending().length, 0);
