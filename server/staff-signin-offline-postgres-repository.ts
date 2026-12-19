@@ -134,16 +134,24 @@ export class PostgresStaffOfflineSyncRepository implements StaffOfflineSyncRepos
                    signed_lease_sha256, revoked_at
               FROM public.staff_signin_authoritative_leases
              WHERE lease_id = $1
-               AND issued_at <= $2::timestamptz
+               AND issued_at = $2::timestamptz
+               AND expires_at = $3::timestamptz
+               AND issued_at <= transaction_timestamp()
                AND expires_at > transaction_timestamp()
              FOR UPDATE
           `,
-          [request.leaseId, new Date(request.lease.payload.issuedAtMs).toISOString()],
+          [
+            request.leaseId,
+            new Date(request.lease.payload.issuedAtMs).toISOString(),
+            new Date(request.lease.payload.expiresAtMs).toISOString(),
+          ],
         );
         const lease = leaseResult.rows[0];
         if (!lease || lease.tenant_id !== request.tenantId
           || lease.device_id !== request.deviceId
           || lease.device_public_key_fingerprint.trim() !== request.devicePublicKeyFingerprint
+          || Number(lease.serial_start) !== request.lease.payload.serialStart
+          || Number(lease.serial_end) !== request.lease.payload.serialEnd
           || request.serialNumber < Number(lease.serial_start)
           || request.serialNumber > Number(lease.serial_end)
           || lease.signed_lease_sha256.trim() !== leaseDigest
