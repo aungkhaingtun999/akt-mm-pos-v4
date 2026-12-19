@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { normalizeStaffSignInId } from "./staff-signin-id.ts";
+import { isStaffSignInCheckDigitValid, normalizeStaffSignInId } from "./staff-signin-id.ts";
 import type { StaffPermissions } from "../src/types/pos.ts";
 
 export interface StaffSignInIdentityRow {
