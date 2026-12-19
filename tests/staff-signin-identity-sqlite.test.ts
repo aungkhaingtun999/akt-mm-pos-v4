@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import {
+  StaffSignInIdentityConflictError,
+  StaffSignInIdentitySqliteRepository,
+} from "../server/staff-signin-identity-sqlite.ts";
+
+const migration = fs.readFileSync(
+  path.join(process.cwd(), "db/staff-signin/005_staff_signin_identity_mapping_sqlite.sql"),
+  "utf8",
+);
+
+function createRepository() {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON;");
+  db.exec(
+    "CREATE TABLE staff_members (id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, password_hash TEXT, active INTEGER NOT NULL CHECK (active IN (0, 1)), created_at TEXT NOT NULL, UNIQUE (tenant_id, id)) STRICT;",
+  );
+  db.exec(migration);
+  const repository = new StaffSignInIdentitySqliteRepository(db);
+  const insert = db.prepare(
+    "INSERT INTO staff_members (id, tenant_id, name, email, role, password_hash, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  insert.run("stf_stable_001", "tenant-a", "Fixture Cashier", "cashier@example.test", "cashier", "$argon2id$fixture-hash-A", 1, "2026-01-01T00:00:00.000Z");
+  insert.run("stf_stable_002", "tenant-b", "Other Tenant", "cashier@example.test", "cashier", "$argon2id$fixture-hash-B", 1, "2026-01-01T00:00:00.000Z");
+  insert.run("stf_disabled_003", "tenant-a", "Disabled Cashier", "disabled@example.test", "cashier", "$argon2id$fixture-hash-C", 0, "2026-01-01T00:00:00.000Z");
+  return { db, repository };
+}
+
+const timestamp = "2026-12-19T00:00:00.000Z";
+
+test("assigns mapping to an existing staff row without changing primary ID or password hash", () => {
+  const { db, repository } = createRepository();
+  try {
+    const before = db.prepare("SELECT * FROM staff_members WHERE id = ?").get("stf_stable_001");
+    const mapping = repository.assign({ signInId: "akta000017", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
+    const after = db.prepare("SELECT * FROM staff_members WHERE id = ?").get("stf_stable_001");
+    assert.equal(mapping.signInId, "AKTA000017");
+    assert.equal(mapping.staffId, "stf_stable_001");
+    assert.equal(after.id, before.id);
+    assert.equal(after.password_hash, before.password_hash);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM staff_members").get().count, 3);
+  } finally { db.close(); }
+});
+
+test("email and Sign-In ID resolve to the same internal staff ID and password hash", () => {
+  const { db, repository } = createRepository();
+  try {
+    repository.assign({ signInId: "AKTA000017", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
+    const email = repository.resolve(" CASHIER@EXAMPLE.TEST ", "tenant-a");
+    const signIn = repository.resolve("akta000017", "tenant-a");
+    assert.equal(email.length, 1);
+    assert.equal(signIn.length, 1);
+    assert.equal(email[0].id, "stf_stable_001");
+    assert.equal(signIn[0].id, "stf_stable_001");
+    assert.equal(email[0].passwordHash, "$argon2id$fixture-hash-A");
+    assert.equal(signIn[0].passwordHash, "$argon2id$fixture-hash-A");
+  } finally { db.close(); }
+});
+
+test("tenant scoping prevents cross-tenant resolution", () => {
+  const { db, repository } = createRepository();
+  try {
+    repository.assign({ signInId: "AKTA000017", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
+    assert.deepEqual(repository.resolve("cashier@example.test", "tenant-c"), []);
+    assert.deepEqual(repository.resolve("AKTA000017", "tenant-b"), []);
+    assert.equal(repository.resolve("cashier@example.test", "tenant-b")[0].id, "stf_stable_002");
+  } finally { db.close(); }
+});
+
+test("exact assignment retry is idempotent and a different ID cannot overwrite mapping", () => {
+  const { db, repository } = createRepository();
+  try {
+    const input = { signInId: "AKTA000017", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp };
+    const first = repository.assign(input);
+    const retry = repository.assign(input);
+    assert.equal(retry.identityId, first.identityId);
+    assert.throws(() => repository.assign({ ...input, signInId: "AKTA000028" }),
+      (error: unknown) => error instanceof StaffSignInIdentityConflictError && error.code === "IDENTITY_ALREADY_ASSIGNED");
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get().count, 1);
+  } finally { db.close(); }
+});
+
+test("duplicate Sign-In ID fails closed and failed assignment leaves no partial row", () => {
+  const { db, repository } = createRepository();
+  try {
+    repository.assign({ signInId: "AKTA000017", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
+    assert.throws(() => repository.assign({ signInId: "AKTA000017", tenantId: "tenant-b", staffId: "stf_stable_002", assignedAt: timestamp }),
+      (error: unknown) => error instanceof StaffSignInIdentityConflictError && error.code === "SIGN_IN_ID_ALREADY_USED");
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get().count, 1);
+    assert.equal(repository.resolve("AKTA000017")[0].id, "stf_stable_001");
+  } finally { db.close(); }
+});
+
+test("cross-tenant staff binding and inactive staff assignment fail closed", () => {
+  const { db, repository } = createRepository();
+  try {
+    assert.throws(() => repository.assign({ signInId: "AKTB000028", tenantId: "tenant-b", staffId: "stf_stable_001", assignedAt: timestamp }),
+      (error: unknown) => error instanceof StaffSignInIdentityConflictError && error.code === "STAFF_NOT_FOUND");
+    assert.throws(() => repository.assign({ signInId: "AKTC000039", tenantId: "tenant-a", staffId: "stf_disabled_003", assignedAt: timestamp }),
+      (error: unknown) => error instanceof StaffSignInIdentityConflictError && error.code === "STAFF_INACTIVE");
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get().count, 0);
+  } finally { db.close(); }
+});
+
+test("revocation is permanent, blocks Sign-In ID lookup, and cannot be reversed or deleted", () => {
+  const { db, repository } = createRepository();
+  try {
+    const assigned = repository.assign({ signInId: "AKTA000017", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
+    const revoked = repository.revoke({ tenantId: "tenant-a", staffId: "stf_stable_001", revokedAt: "2026-12-19T01:00:00.000Z" });
+    assert.equal(revoked.status, "revoked");
+    assert.equal(repository.resolve("AKTA000017").length, 0);
+    assert.equal(repository.resolve("cashier@example.test", "tenant-a")[0].id, "stf_stable_001");
+    assert.throws(() => repository.assign({ signInId: "AKTA000028", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp }),
+      (error: unknown) => error instanceof StaffSignInIdentityConflictError && error.code === "IDENTITY_ALREADY_ASSIGNED");
+    assert.throws(() => db.prepare("DELETE FROM staff_signin_identities WHERE identity_id = ?").run(assigned.identityId), /permanent/u);
+    assert.throws(() => db.prepare("UPDATE staff_signin_identities SET status = 'active', revoked_at = NULL WHERE identity_id = ?").run(assigned.identityId), /immutable/u);
+  } finally { db.close(); }
+});
+
+test("malformed ID-like values do not fall through to email lookup", () => {
+  const { db, repository } = createRepository();
+  try {
+    repository.assign({ signInId: "AKTA000017", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
+    for (const identifier of ["AKTA00001", "AKTA000017X", "AKT-000017", "1234567890"]) {
+      assert.deepEqual(repository.resolve(identifier), []);
+    }
+  } finally { db.close(); }
+});
+
+test("mapping identity columns cannot be rewritten after assignment", () => {
+  const { db, repository } = createRepository();
+  try {
+    const mapping = repository.assign({ signInId: "AKTA000017", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
+    assert.throws(() => db.prepare("UPDATE staff_signin_identities SET staff_id = 'stf_stable_002' WHERE identity_id = ?").run(mapping.identityId), /immutable/u);
+    assert.throws(() => db.prepare("UPDATE staff_signin_identities SET sign_in_id = 'AKTA000028' WHERE identity_id = ?").run(mapping.identityId), /immutable/u);
+  } finally { db.close(); }
+});
