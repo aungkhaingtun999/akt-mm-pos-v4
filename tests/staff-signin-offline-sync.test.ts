@@ -155,6 +155,23 @@ test('rejects a forged device reservation signature before repository writes', a
   assert.equal(repository.calls, 0);
 });
 
+test('rejects ciphertext substitution after the device signed its reservation', async () => {
+  const serverKeys = makeKeys();
+  const deviceKeys = makeKeys();
+  const original = makeRequest(serverKeys, deviceKeys);
+  const request = {
+    ...original,
+    pendingStaffPayloadCiphertext: `v1.${'D'.repeat(16)}.${'E'.repeat(64)}.${'F'.repeat(22)}`,
+  };
+  const repository = new RecordingRepository();
+
+  const result = await reconcileOfflineStaffReservation(
+    request, serverKeys.publicKey, repository, resolverFor(deviceKeys),
+  );
+  assert.deepEqual(result, { status: 'quarantined', reasonCode: 'DEVICE_BINDING_MISMATCH' });
+  assert.equal(repository.calls, 0);
+});
+
 test('rejects plaintext-like or malformed pending payloads', async () => {
   const serverKeys = makeKeys();
   const deviceKeys = makeKeys();
