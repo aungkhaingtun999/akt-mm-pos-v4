@@ -106,22 +106,22 @@ class FakePgProvider implements StaffOfflinePgTransactionProvider {
               expires_at: new Date(leasePayload.expiresAtMs).toISOString(),
               signed_lease_sha256: leaseDigest,
               revoked_at: null,
-            }] as Row[] };
+            }] as unknown as Row[] };
           }
           if (sql.includes('FROM public.staff_signin_offline_sync_receipts')) {
-            if (this.mode === 'existing-exact') return { rows: [receiptRow() as Row] };
+            if (this.mode === 'existing-exact') return { rows: [receiptRow() as unknown as Row] };
             if (this.mode === 'existing-mismatch') {
-              return { rows: [receiptRow({ payload_sha256: 'f'.repeat(64) }) as Row] };
+              return { rows: [receiptRow({ payload_sha256: 'f'.repeat(64) }) as unknown as Row] };
             }
             return { rows: [] };
           }
           if (sql.includes('INSERT INTO public.staff_signin_global_serial_claims')) {
             return this.mode === 'claim-conflict'
               ? { rows: [] }
-              : { rows: [{ serial_number: request.serialNumber } as Row] };
+              : { rows: [{ serial_number: request.serialNumber } as unknown as Row] };
           }
           if (sql.includes('INSERT INTO public.staff_signin_offline_sync_receipts')) {
-            return { rows: [{ receipt_id: 'receipt-new' } as Row] };
+            return { rows: [{ receipt_id: 'receipt-new' } as unknown as Row] };
           }
           throw new Error(`Unexpected transaction SQL: ${sql}`);
         },
@@ -137,7 +137,7 @@ class FakePgProvider implements StaffOfflinePgTransactionProvider {
   async query<Row>(sql: string): Promise<StaffOfflinePgResult<Row>> {
     if (sql.includes('WHERE serial_number = $1')) {
       return this.mode === 'claim-conflict'
-        ? { rows: [{ serial_number: request.serialNumber, claim_kind: 'online_staff', claim_ref: 'online:existing', tenant_id: request.tenantId } as Row] }
+        ? { rows: [{ serial_number: request.serialNumber, claim_kind: 'online_staff', claim_ref: 'online:existing', tenant_id: request.tenantId } as unknown as Row] }
         : { rows: [] };
     }
     return { rows: [] };
