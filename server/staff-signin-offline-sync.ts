@@ -134,11 +134,16 @@ export async function reconcileOfflineStaffReservation(
     .update(request.pendingStaffPayloadCiphertext, 'utf8')
     .digest('hex');
 
-  const registeredDeviceKey = await deviceKeys.resolve({
-    tenantId: request.tenantId,
-    deviceId: request.deviceId,
-    fingerprint: request.devicePublicKeyFingerprint,
-  });
+  let registeredDeviceKey: string | Buffer | null;
+  try {
+    registeredDeviceKey = await deviceKeys.resolve({
+      tenantId: request.tenantId,
+      deviceId: request.deviceId,
+      fingerprint: request.devicePublicKeyFingerprint,
+    });
+  } catch {
+    throw new Error('Offline staff sync could not verify the registered device; retry with the same request and reservation IDs.');
+  }
   if (!registeredDeviceKey) {
     return { status: 'quarantined', reasonCode: 'DEVICE_BINDING_MISMATCH' };
   }
