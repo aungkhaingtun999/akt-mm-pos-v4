@@ -122,6 +122,7 @@ export function installVerifiedOfflineStaffLease(
 export function reserveOfflineStaffSerial(
   db: StaffSignInSqliteDatabase,
   input: OfflineReservationInput,
+  pinnedServerPublicKey: string | Buffer,
 ): OfflineSerialReservation {
   assertDevice(input);
   required(input.leaseId, 'leaseId');
@@ -187,7 +188,7 @@ export function reserveOfflineStaffSerial(
     } catch {
       throw new Error('Stored offline lease envelope is corrupt.');
     }
-    if (!verifyStaffSignInLease(envelope, publicKeyForVerification, input, nowMs)) {
+    if (!verifyStaffSignInLease(envelope, pinnedServerPublicKey, input, nowMs)) {
       throw new Error('Stored offline lease failed signature, binding, or expiry verification.');
     }
 
@@ -222,12 +223,4 @@ export function reserveOfflineStaffSerial(
     };
   });
   return tx.immediate();
-}
-
-// Set once by the factory below; avoids accepting a caller-provided key per reservation.
-let publicKeyForVerification: string | Buffer;
-
-/** Bind the pinned server public key once when constructing the local cursor service. */
-export function configureOfflineStaffLeaseVerifier(publicKey: string | Buffer): void {
-  publicKeyForVerification = publicKey;
 }
