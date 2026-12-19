@@ -111,9 +111,9 @@ export function installVerifiedOfflineStaffLease(
 
 /**
  * Reserves exactly one serial in a synchronous BEGIN IMMEDIATE transaction.
- * The caller must persist its pending staff payload/outbox record in the same
- * transaction boundary before treating creation as accepted. No ID is returned
- * when the lease is missing, invalid, expired, rolled back, revoked or exhausted.
+ * The caller must persist requestId/localStaffRef before calling. If a crash
+ * follows a committed reservation, retry those exact bindings to recover it.
+ * No new serial is allocated for that retry.
  *
  * This method reserves the numeric serial only. It deliberately does not
  * compose the final 10-character ID because the check-digit rule is awaiting
@@ -175,7 +175,7 @@ export function reserveOfflineStaffSerial(
       SELECT lease_id, tenant_id, device_id, device_public_key_fingerprint,
              signed_envelope_json, serial_start, serial_end, next_serial, state
       FROM staff_signin_offline_leases WHERE lease_id = ?
-    `).get(input.leaseId) as StoredLease | undefined;
+    `).get(input.leaseId) as unknown as StoredLease | undefined;
     if (!lease || lease.tenant_id !== input.tenantId || lease.device_id !== input.deviceId
       || lease.device_public_key_fingerprint !== input.devicePublicKeyFingerprint
       || lease.state !== 'active') {
