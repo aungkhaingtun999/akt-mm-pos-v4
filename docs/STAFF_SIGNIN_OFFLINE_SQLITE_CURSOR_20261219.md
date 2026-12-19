@@ -23,7 +23,7 @@ No SQLite database was opened or migrated. No SQLite driver was installed. No pr
 
 ## Crash/retry behavior
 
-The caller must persist a stable `requestId` and `localStaffRef` before requesting a reservation. If the process crashes after the reservation commits but before it saves the pending staff payload, it must retry with the exact same request ID, lease ID and local staff reference to recover the same serial. The serial is never returned to the pool. A different request ID must not be used to bypass an uncertain prior result.
+The caller supplies a stable `requestId`, `localStaffRef`, and an authenticated-encryption ciphertext for the pending staff payload. The cursor writes that ciphertext and the serial reservation in the same SQLite transaction. If the process crashes after commit but before receiving the response, it retries with the exact same request ID, lease ID, local staff reference and ciphertext to recover the same serial. The serial is never returned to the pool. Plaintext staff data must not be placed in this reservation column; encryption/decryption and key protection remain the caller's responsibility.
 
 The reservation is a serial reservation only. It does not create a staff record, compose a Sign-In ID, or authenticate a staff member. Staff creation must remain pending until the final approved ID can be composed and server sync accepts the reservation.
 
@@ -33,7 +33,7 @@ The reservation is a serial reservation only. It does not create a staff record,
 - The SQL uses SQLite features including `UPSERT`, `RAISE(ABORT)` triggers and `UPDATE ... RETURNING`; confirm the actual embedded SQLite version supports them before integration.
 - The clock guard catches ordinary backwards wall-clock changes while its database remains intact. Restoring an older SQLite backup can roll the cursor and clock guard backwards. Strong anti-rollback requires a hardware-backed monotonic counter or online reconciliation; SQLite alone cannot guarantee it.
 - The local unique serial constraint protects one device database. Global uniqueness still depends on the authoritative server allocator issuing non-overlapping ranges across all devices and tenants.
-- No sync endpoint, conflict quarantine processor, lease revocation delivery, secure device-key storage, SQLite encryption, or device backup anti-rollback mechanism is implemented here.
+- No sync endpoint, conflict quarantine processor, lease revocation delivery, secure device-key storage, whole-database SQLite encryption, or device backup anti-rollback mechanism is implemented here. The pending payload column expects authenticated ciphertext, but this module does not encrypt or decrypt it.
 - The final 10-character ID is not composed here because the proposed MOD-10 check-digit algorithm has not been explicitly confirmed. No production validation should enforce it yet.
 - The existing app's SQLite operational source-of-truth architecture still needs to be inspected and integrated separately. This draft does not claim the current deployed app is offline-first.
 
