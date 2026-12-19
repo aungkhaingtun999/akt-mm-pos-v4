@@ -115,6 +115,12 @@ export class PostgresStaffOfflineSyncRepository implements StaffOfflineSyncRepos
     payloadSha256: string;
   }): Promise<StaffOfflineSyncDecision> {
     const { request, payloadSha256 } = input;
+    const recomputedPayloadSha256 = createHash('sha256')
+      .update(request.pendingStaffPayloadCiphertext, 'utf8')
+      .digest('hex');
+    if (recomputedPayloadSha256 !== payloadSha256) {
+      throw new TypeError('Offline staff payload digest does not match the exact ciphertext.');
+    }
     const proofSignature = request.deviceProof.signature;
     const leaseDigest = stableLeaseDigest(request);
     const deviceCreatedAt = new Date(request.createdAtMs).toISOString();
