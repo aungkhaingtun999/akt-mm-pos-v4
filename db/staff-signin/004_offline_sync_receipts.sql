@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS public.staff_signin_offline_sync_receipts (
   lease_id text NOT NULL REFERENCES public.staff_signin_authoritative_leases(lease_id),
   device_public_key_fingerprint char(64) NOT NULL
     CHECK (device_public_key_fingerprint ~ '^[a-f0-9]{64}$'),
-  serial_number integer NOT NULL UNIQUE CHECK (serial_number BETWEEN 1 AND 99999)\n    REFERENCES public.staff_signin_global_serial_claims(serial_number),
+  serial_number integer NOT NULL UNIQUE CHECK (serial_number BETWEEN 1 AND 99999)
+    REFERENCES public.staff_signin_global_serial_claims(serial_number),
   local_staff_ref text NOT NULL CHECK (length(btrim(local_staff_ref)) BETWEEN 1 AND 256),
   payload_ciphertext text NOT NULL
     CHECK (
