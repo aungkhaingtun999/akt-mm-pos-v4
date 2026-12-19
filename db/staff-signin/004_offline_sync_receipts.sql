@@ -21,6 +21,17 @@ CREATE TABLE IF NOT EXISTS public.staff_signin_authoritative_leases (
 CREATE INDEX IF NOT EXISTS staff_signin_authoritative_leases_device_idx
   ON public.staff_signin_authoritative_leases (tenant_id, device_id, issued_at DESC);
 
+-- One shared serial namespace for every Sign-In ID reservation, whether
+-- allocated online or consumed from an offline lease. The future online
+-- allocator and offline repository MUST both claim serials here.
+CREATE TABLE IF NOT EXISTS public.staff_signin_global_serial_claims (
+  serial_number integer PRIMARY KEY CHECK (serial_number BETWEEN 1 AND 99999),
+  claim_kind text NOT NULL CHECK (claim_kind IN ('online_staff', 'offline_reservation')),
+  claim_ref text NOT NULL UNIQUE CHECK (length(btrim(claim_ref)) BETWEEN 1 AND 256),
+  tenant_id text NOT NULL CHECK (length(btrim(tenant_id)) BETWEEN 1 AND 256),
+  created_at timestamptz NOT NULL DEFAULT transaction_timestamp()
+);
+
 CREATE TABLE IF NOT EXISTS public.staff_signin_offline_sync_receipts (
   receipt_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id text NOT NULL CHECK (length(btrim(tenant_id)) BETWEEN 1 AND 256),
@@ -30,7 +41,7 @@ CREATE TABLE IF NOT EXISTS public.staff_signin_offline_sync_receipts (
   lease_id text NOT NULL REFERENCES public.staff_signin_authoritative_leases(lease_id),
   device_public_key_fingerprint char(64) NOT NULL
     CHECK (device_public_key_fingerprint ~ '^[a-f0-9]{64}$'),
-  serial_number integer NOT NULL UNIQUE CHECK (serial_number BETWEEN 1 AND 99999),
+  serial_number integer NOT NULL UNIQUE CHECK (serial_number BETWEEN 1 AND 99999)\n    REFERENCES public.staff_signin_global_serial_claims(serial_number),
   local_staff_ref text NOT NULL CHECK (length(btrim(local_staff_ref)) BETWEEN 1 AND 256),
   payload_ciphertext text NOT NULL
     CHECK (
