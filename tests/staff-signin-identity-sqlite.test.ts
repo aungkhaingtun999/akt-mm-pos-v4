@@ -441,3 +441,16 @@ test("synthetic POS history foreign keys remain bound to the original staff ID a
     assert.equal(Number((db.prepare("PRAGMA foreign_key_check").all() as unknown[]).length), 0);
   } finally { db.close(); }
 });
+
+
+test("SQLite assignment rejects a structurally valid but checksum-invalid Sign-In ID", () => {
+  const { db, repository } = createRepository();
+  try {
+    assert.throws(() => repository.assign({
+      signInId: "AKTA000017", tenantId: "tenant-a", staffId: "stf_stable_001",
+      assignedAt: timestamp,
+    }), /MOD-10 check digit is invalid/u);
+    const count = db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get() as { count: number };
+    assert.equal(count.count, 0);
+  } finally { db.close(); }
+});
