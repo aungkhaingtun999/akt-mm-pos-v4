@@ -13,17 +13,27 @@ const migration = fs.readFileSync(
   path.join(process.cwd(), "db/staff-signin/005_staff_signin_identity_mapping_sqlite.sql"),
   "utf8",
 );
+const staffFixture = fs.readFileSync(
+  path.join(process.cwd(), "tests/fixtures/staff-members-sqlite.sql"),
+  "utf8",
+);
+const defaultPermissions = JSON.stringify({
+  viewCostPrice: false,
+  applyDiscount: false,
+  processRefund: false,
+  manageCatalog: false,
+  closeShift: false,
+  editSettings: false,
+});
 
 function createRepository() {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON;");
-  db.exec(
-    "CREATE TABLE staff_members (id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, password_hash TEXT, active INTEGER NOT NULL CHECK (active IN (0, 1)), created_at TEXT NOT NULL, UNIQUE (tenant_id, id)) STRICT;",
-  );
+  db.exec(staffFixture);
   db.exec(migration);
   const repository = new StaffSignInIdentitySqliteRepository(db);
   const insert = db.prepare(
-    "INSERT INTO staff_members (id, tenant_id, name, email, role, password_hash, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO staff_members (id, tenant_id, name, email, role, password_hash, active, permissions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   insert.run("stf_stable_001", "tenant-a", "Fixture Cashier", "cashier@example.test", "cashier", "$argon2id$fixture-hash-A", 1, "2026-01-01T00:00:00.000Z");
   insert.run("stf_stable_002", "tenant-b", "Other Tenant", "cashier@example.test", "cashier", "$argon2id$fixture-hash-B", 1, "2026-01-01T00:00:00.000Z");
@@ -180,13 +190,13 @@ test("identity mapping survives SQLite close and reopen without changing staff i
   try {
     db.exec("PRAGMA foreign_keys = ON;");
     db.exec(
-      "CREATE TABLE staff_members (id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, password_hash TEXT, active INTEGER NOT NULL CHECK (active IN (0, 1)), created_at TEXT NOT NULL, UNIQUE (tenant_id, id)) STRICT;",
+      staffFixture,
     );
     db.exec(migration);
     db.prepare(
-      "INSERT INTO staff_members (id, tenant_id, name, email, role, password_hash, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO staff_members (id, tenant_id, name, email, role, password_hash, active, permissions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ).run("stf_restart_001", "tenant-restart", "Restart Fixture", "restart@example.test", "cashier",
-      "$argon2id$restart-hash", 1, timestamp);
+      "$argon2id$restart-hash", 1, defaultPermissions, timestamp);
     const firstRepository = new StaffSignInIdentitySqliteRepository(db);
     firstRepository.assign({
       signInId: "AKTR000017", tenantId: "tenant-restart",
@@ -207,4 +217,39 @@ test("identity mapping survives SQLite close and reopen without changing staff i
     try { db.close(); } catch { /* already closed */ }
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("synthetic StaffMember schema prevents changing internal ID or tenant binding", () => {
+  const { db } = createRepository();
+  try {
+    assert.throws(() => db.prepare(
+      "UPDATE staff_members SET id = 'stf_replaced' WHERE id = 'stf_stable_001'",
+    ).run(), /immutable/u);
+    assert.throws(() => db.prepare(
+      "UPDATE staff_members SET tenant_id = 'tenant-b' WHERE id = 'stf_stable_001'",
+    ).run(), /immutable/u);
+    const original = db.prepare(
+      "SELECT id, tenant_id, password_hash FROM staff_members WHERE id = ?",
+    ).get("stf_stable_001") as { id: string; tenant_id: string; password_hash: string };
+    assert.deepEqual(original, {
+      id: "stf_stable_001",
+      tenant_id: "tenant-a",
+      password_hash: "$argon2id$fixture-hash-A",
+    });
+  } finally { db.close(); }
+});
+
+test("synthetic StaffMember schema enforces case-insensitive email uniqueness per tenant", () => {
+  const { db } = createRepository();
+  try {
+    assert.throws(() => db.prepare(
+      "INSERT INTO staff_members (id, tenant_id, name, email, role, password_hash, active, permissions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run("stf_duplicate_email", "tenant-a", "Duplicate Email", " CASHIER@example.test ", "cashier",
+      "$argon2id$other", 1, defaultPermissions, timestamp), /UNIQUE constraint failed/u);
+    const sameEmailOtherTenant = db.prepare(
+      "INSERT INTO staff_members (id, tenant_id, name, email, role, password_hash, active, permissions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run("stf_other_tenant_email", "tenant-c", "Other Tenant Email", "cashier@example.test", "cashier",
+      "$argon2id$other-tenant", 1, defaultPermissions, timestamp);
+    assert.equal(Number(sameEmailOtherTenant.changes), 1);
+  } finally { db.close(); }
 });
