@@ -297,6 +297,7 @@ export class StaffSignInIdentitySqliteRepository {
         role: String(row.role),
         passwordHash: row.password_hash === null ? null : String(row.password_hash),
         active: row.active === 1,
+        permissions: parsePermissions(row.permissions_json),
         createdAt: String(row.created_at),
         identity: mapIdentity({
           identity_id: row.identity_id, sign_in_id: row.sign_in_id,
@@ -319,6 +320,7 @@ export class StaffSignInIdentitySqliteRepository {
       role: String(row.role),
       passwordHash: row.password_hash === null ? null : String(row.password_hash),
       active: row.active === 1,
+      permissions: parsePermissions(row.permissions_json),
       createdAt: String(row.created_at),
       identity: null,
     }));
