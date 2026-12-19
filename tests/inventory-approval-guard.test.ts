@@ -64,3 +64,29 @@ test('direct catalog and inventory mutations return an approval-required respons
     assert.match(response.error, new RegExp(action));
   }
 });
+
+test('cashier without explicit permissions cannot submit or review approvals', () => {
+  const cashier: AuthUser = {
+    id: 'cashier-1', role: 'cashier', name: 'Cashier', tenantId: 'tenant-1',
+    permissions: {
+      viewCostPrice: false, applyDiscount: false, processRefund: false,
+      manageCatalog: false, requestCatalogChanges: false, approveCatalogChanges: false,
+      closeShift: true, editSettings: false,
+    },
+  };
+  assert.equal(canSubmitInventoryApproval(cashier), false);
+  assert.equal(canReviewInventoryApproval(cashier), false);
+});
+
+test('Super Admin approval capabilities are an explicit platform-role bypass', () => {
+  const admin: AuthUser = {
+    id: 'platform-admin', role: 'super_admin', name: 'Platform Admin',
+    permissions: {
+      viewCostPrice: false, applyDiscount: false, processRefund: false,
+      manageCatalog: false, requestCatalogChanges: false, approveCatalogChanges: false,
+      closeShift: false, editSettings: false,
+    },
+  };
+  assert.equal(canSubmitInventoryApproval(admin), true);
+  assert.equal(canReviewInventoryApproval(admin), true);
+});
