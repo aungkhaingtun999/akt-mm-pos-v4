@@ -131,32 +131,39 @@ export class PostgresStaffOfflineSyncRepository implements StaffOfflineSyncRepos
           `
             SELECT lease_id, tenant_id, device_id, device_public_key_fingerprint,
                    serial_start, serial_end, issued_at, expires_at,
-                   signed_lease_sha256, revoked_at
+                   signed_lease_sha256, revoked_at,
+                   issued_at <= transaction_timestamp() AS issued_at_valid,
+                   expires_at > transaction_timestamp() AS lease_current
               FROM public.staff_signin_authoritative_leases
              WHERE lease_id = $1
-               AND issued_at = $2::timestamptz
-               AND expires_at = $3::timestamptz
-               AND issued_at <= transaction_timestamp()
-               AND expires_at > transaction_timestamp()
              FOR UPDATE
           `,
-          [
-            request.leaseId,
-            new Date(request.lease.payload.issuedAtMs).toISOString(),
-            new Date(request.lease.payload.expiresAtMs).toISOString(),
-          ],
+          [request.leaseId],
         );
         const lease = leaseResult.rows[0];
-        if (!lease || lease.tenant_id !== request.tenantId
+        if (!lease) {
+          return { status: 'quarantined', reasonCode: 'LEASE_UNKNOWN' };
+        }
+        if (lease.tenant_id !== request.tenantId
           || lease.device_id !== request.deviceId
           || lease.device_public_key_fingerprint.trim() !== request.devicePublicKeyFingerprint
           || Number(lease.serial_start) !== request.lease.payload.serialStart
           || Number(lease.serial_end) !== request.lease.payload.serialEnd
-          || request.serialNumber < Number(lease.serial_start)
-          || request.serialNumber > Number(lease.serial_end)
-          || lease.signed_lease_sha256.trim() !== leaseDigest
-          || lease.revoked_at !== null) {
-          return { status: 'quarantined', reasonCode: 'LEASE_REVOKED_OR_UNKNOWN' };
+          || lease.signed_lease_sha256.trim() !== leaseDigest) {
+          return { status: 'quarantined', reasonCode: 'LEASE_INVALID' };
+        }
+        if (lease.revoked_at !== null) {
+          return { status: 'quarantined', reasonCode: 'LEASE_REVOKED' };
+        }
+        if (!lease.issued_at_valid) {
+          return { status: 'quarantined', reasonCode: 'LEASE_INVALID' };
+        }
+        if (!lease.lease_current) {
+          return { status: 'quarantined', reasonCode: 'LEASE_EXPIRED' };
+        }
+        if (request.serialNumber < Number(lease.serial_start)
+          || request.serialNumber > Number(lease.serial_end)) {
+          return { status: 'quarantined', reasonCode: 'SERIAL_OUTSIDE_LEASE' };
         }
 
         const existing = await tx.query<ReceiptRow>(
