@@ -33,19 +33,21 @@ export interface AssignStaffSignInIdentityInput {
   formatVersion?: number;
 }
 
+export type StaffSignInIdentityConflictCode =
+  | "STAFF_NOT_FOUND"
+  | "STAFF_INACTIVE"
+  | "IDENTITY_ALREADY_ASSIGNED"
+  | "SIGN_IN_ID_ALREADY_USED"
+  | "INVALID_SIGN_IN_ID"
+  | "INVALID_INPUT";
+
 export class StaffSignInIdentityConflictError extends Error {
-  constructor(
-    public readonly code:
-      | "STAFF_NOT_FOUND"
-      | "STAFF_INACTIVE"
-      | "IDENTITY_ALREADY_ASSIGNED"
-      | "SIGN_IN_ID_ALREADY_USED"
-      | "INVALID_SIGN_IN_ID"
-      | "INVALID_INPUT",
-    message: string,
-  ) {
+  readonly code: StaffSignInIdentityConflictCode;
+
+  constructor(code: StaffSignInIdentityConflictCode, message: string) {
     super(message);
     this.name = "StaffSignInIdentityConflictError";
+    this.code = code;
   }
 }
 
@@ -80,7 +82,10 @@ function mapIdentity(row: Record<string, unknown>): StaffSignInIdentityRow {
  * It never creates or updates a StaffMember row.
  */
 export class StaffSignInIdentitySqliteRepository {
-  constructor(private readonly db: DatabaseSync) {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
     const fk = this.db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number };
     if (fk.foreign_keys !== 1) {
       throw new Error("SQLite foreign key enforcement must be enabled.");
