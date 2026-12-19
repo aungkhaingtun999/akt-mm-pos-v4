@@ -5,6 +5,11 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
+  PosSqliteRevisionConflictError,
+  PosSqliteStateStore,
+} from '../server/pos-sqlite-state-store.ts';
+import type { PosDatabase } from '../src/types/pos.ts';
+import {
   assertSafeFreshSqliteDestination,
   createFreshPosSqliteDatabase,
   inspectPosSqliteDatabase,
@@ -178,6 +183,90 @@ test('fresh database can be closed and reopened without losing schema or metadat
     assert.equal(inspectPosSqliteDatabase(reopened).schemaVersion, 1);
   } finally {
     reopened.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+
+function emptyPosDatabase(): PosDatabase {
+  return {
+    tenants: [], products: [], orders: [], tables: [], shifts: [], staff: [],
+    customers: [], creditTransactions: [], itemLedger: [],
+    inventoryApprovalRequests: [], expenses: [], heldTickets: [],
+    adminAuditLogs: [], rentalInvoices: [], platformConfig: {
+      defaultTrialDays: 0, enforcePlanLimits: false, maintenanceReadOnly: false,
+    },
+  };
+}
+
+test('SQLite state store saves and reloads a versioned PosDatabase snapshot', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'state-store.sqlite');
+  const db = createFreshPosSqliteDatabase(file);
+  const store = new PosSqliteStateStore(db);
+  try {
+    assert.equal(store.load(), null);
+    const data = emptyPosDatabase();
+    data.staff.push({
+      id: 'staff-stable-id', tenantId: 'tenant-1', name: 'Test Staff',
+      email: 'staff@example.invalid', role: 'cashier', active: true,
+      permissions: {
+        viewCostPrice: false, applyDiscount: false, processRefund: false,
+        manageCatalog: false, closeShift: false, editSettings: false,
+      },
+      passwordHash: 'test-hash-preserved',
+    });
+    assert.equal(store.save(data, 0, '2026-12-19T00:00:00.000Z'), 1);
+    const loaded = store.load();
+    assert.equal(loaded?.revision, 1);
+    assert.equal(loaded?.payloadVersion, 1);
+    assert.equal(loaded?.data.staff[0]?.id, 'staff-stable-id');
+    assert.equal(loaded?.data.staff[0]?.passwordHash, 'test-hash-preserved');
+  } finally {
+    db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('SQLite state store rejects stale writers without overwriting the latest snapshot', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'revision-conflict.sqlite');
+  const db = createFreshPosSqliteDatabase(file);
+  const store = new PosSqliteStateStore(db);
+  try {
+    const first = emptyPosDatabase();
+    first.tenants.push({
+      id: 'tenant-current', name: 'Current Tenant',
+      createdAt: '2026-12-19T00:00:00.000Z',
+    } as PosDatabase['tenants'][number]);
+    store.save(first, 0);
+    const stale = emptyPosDatabase();
+    stale.tenants.push({
+      id: 'tenant-stale', name: 'Stale Tenant',
+      createdAt: '2026-12-19T00:00:00.000Z',
+    } as PosDatabase['tenants'][number]);
+    assert.throws(() => store.save(stale, 0), PosSqliteRevisionConflictError);
+    assert.equal(store.load()?.data.tenants[0]?.id, 'tenant-current');
+    assert.equal(store.load()?.revision, 1);
+  } finally {
+    db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('SQLite state store refuses corrupt snapshots and unsupported payload versions', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'invalid-state.sqlite');
+  const db = createFreshPosSqliteDatabase(file);
+  const store = new PosSqliteStateStore(db);
+  try {
+    db.prepare('UPDATE pos_state SET payload_json = ? WHERE singleton_id = 1').run('{broken');
+    assert.throws(() => store.load(), /JSON is corrupt/);
+    db.prepare('UPDATE pos_state SET payload_version = 99, payload_json = ? WHERE singleton_id = 1')
+      .run(JSON.stringify(emptyPosDatabase()));
+    assert.throws(() => store.load(), /Unsupported POS SQLite payload version/);
+  } finally {
+    db.close();
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
