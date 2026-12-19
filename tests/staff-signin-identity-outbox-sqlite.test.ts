@@ -123,8 +123,10 @@ test("revocation and its sync event are atomic and retain the permanent mapping"
     assert.equal(revoked.revokedAt, revokedAt);
     const events = service.listPending();
     assert.equal(events.length, 2);
-    assert.equal(events[1]!.payload.status, "revoked");
-    assert.equal(events[1]!.payload.revokedAt, revokedAt);
+    const revocationEvent = events.find((event) => event.requestId === "staff-signin:revoke-operation");
+    assert.ok(revocationEvent, "the revocation operation must have its own pending sync event");
+    assert.equal(revocationEvent.payload.status, "revoked");
+    assert.equal(revocationEvent.payload.revokedAt, revokedAt);
     assert.throws(() => db.prepare("DELETE FROM staff_signin_identities WHERE identity_id = ?").run(assigned.identityId), /permanent/u);
     const retained = db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get() as { count: number };
     assert.equal(retained.count, 1);
