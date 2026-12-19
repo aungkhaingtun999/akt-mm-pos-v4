@@ -57,7 +57,11 @@ function assertPosDatabaseSnapshot(value: unknown): asserts value is PosDatabase
  * atomically; it is not a claim of normalized relational domain storage.
  */
 export class PosSqliteStateStore {
-  constructor(private readonly db: DatabaseSync) {}
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
 
   load(): PosSqliteSnapshot | null {
     const row = this.db.prepare(`
