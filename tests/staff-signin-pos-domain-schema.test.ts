@@ -1201,3 +1201,96 @@ test('shift close and audit event roll back together when audit write fails', ()
     db.close();
   }
 });
+
+
+test('a byte-for-byte matching pre-existing approval audit cannot be reused', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-reuse-exact-checker', 'tenant-a', 'Manager', 'exact-reuse@example.invalid',
+              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO admin_audit_logs
+        (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+         action, entity_type, entity_id, details_json, created_at)
+      VALUES ('audit-exact-reuse', 'tenant-a', 'stf-reuse-exact-checker', 'Manager', 'manager',
+              'inventory.approval.approve', 'inventory_approval_request',
+              'approval-exact-reuse', '{}', '2026-12-19T01:10:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-exact-reuse', 'tenant-a', 'stf-original', 'pending', '{}',
+              '2026-12-19T01:00:00.000Z')
+    `).run();
+
+    assert.throws(() => db.prepare(`
+      UPDATE inventory_approval_requests
+      SET checker_staff_id = 'stf-reuse-exact-checker', status = 'approved',
+          decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-exact-reuse'
+      WHERE id = 'approval-exact-reuse' AND tenant_id = 'tenant-a' AND status = 'pending'
+    `).run(), /must be newly inserted for this decision/);
+
+    assert.equal((db.prepare("SELECT status FROM inventory_approval_requests WHERE id = 'approval-exact-reuse'").get() as { status: string }).status, 'pending');
+  } finally {
+    db.close();
+  }
+});
+
+test('a second approval decision audit event for the same request is rejected', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-duplicate-checker', 'tenant-a', 'Manager', 'duplicate@example.invalid',
+              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-duplicate-audit', 'tenant-a', 'stf-original', 'pending', '{}',
+              '2026-12-19T01:00:00.000Z')
+    `).run();
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(`
+        UPDATE inventory_approval_requests
+        SET checker_staff_id = 'stf-duplicate-checker', status = 'approved',
+            decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-duplicate-first'
+        WHERE id = 'approval-duplicate-audit' AND tenant_id = 'tenant-a' AND status = 'pending'
+      `).run();
+      db.prepare(`
+        INSERT INTO admin_audit_logs
+          (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+           action, entity_type, entity_id, details_json, created_at)
+        VALUES ('audit-duplicate-first', 'tenant-a', 'stf-duplicate-checker', 'Manager', 'manager',
+                'inventory.approval.approve', 'inventory_approval_request',
+                'approval-duplicate-audit', '{}', '2026-12-19T01:10:00.000Z')
+      `).run();
+      db.exec('COMMIT;');
+    } catch (error) {
+      db.exec('ROLLBACK;');
+      throw error;
+    }
+
+    assert.throws(() => db.prepare(`
+      INSERT INTO admin_audit_logs
+        (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+         action, entity_type, entity_id, details_json, created_at)
+      VALUES ('audit-duplicate-second', 'tenant-a', 'stf-duplicate-checker', 'Manager', 'manager',
+              'inventory.approval.approve', 'inventory_approval_request',
+              'approval-duplicate-audit', '{}', '2026-12-19T01:10:00.000Z')
+    `).run(), /duplicate approval decision audit event/);
+
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM admin_audit_logs WHERE entity_type = 'inventory_approval_request' AND entity_id = 'approval-duplicate-audit' AND action IN ('inventory.approval.approve', 'inventory.approval.reject')").get() as { count: number }).count, 1);
+  } finally {
+    db.close();
+  }
+});
