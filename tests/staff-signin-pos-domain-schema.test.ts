@@ -446,6 +446,50 @@ test('only one checker can win a pending approval decision and write its audit e
   }
 });
 
+test('inactive maker or checker cannot create or decide an approval request', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-inactive-checker', 'tenant-a', 'Inactive Manager', 'inactive@example.invalid',
+              'inactive-hash', 'manager', 0, '{}', '2026-12-19T00:00:00.000Z')
+    `).run();
+
+    assert.throws(() => db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-inactive-maker', 'tenant-a', 'stf-inactive-checker', 'pending',
+              '{}', '2026-12-19T01:00:00.000Z')
+    `).run(), /approval maker must be an active staff member/);
+
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-inactive-checker', 'tenant-a', 'stf-original', 'pending',
+              '{}', '2026-12-19T01:00:00.000Z')
+    `).run();
+
+    assert.throws(() => db.prepare(`
+      UPDATE inventory_approval_requests
+      SET checker_staff_id = 'stf-inactive-checker', status = 'approved',
+          decided_at = '2026-12-19T01:10:00.000Z'
+      WHERE id = 'approval-inactive-checker' AND tenant_id = 'tenant-a' AND status = 'pending'
+    `).run(), /approval checker must be an active staff member/);
+
+    const saved = db.prepare(`
+      SELECT status, checker_staff_id, decided_at
+      FROM inventory_approval_requests WHERE id = 'approval-inactive-checker'
+    `).get() as { status: string; checker_staff_id: string | null; decided_at: string | null };
+    assert.equal(saved.status, 'pending');
+    assert.equal(saved.checker_staff_id, null);
+    assert.equal(saved.decided_at, null);
+  } finally {
+    db.close();
+  }
+});
+
 test('maker-checker approval and audit event roll back together when audit write fails', () => {
   const db = database();
   try {
