@@ -23,6 +23,8 @@ export interface OfflineReservationInput extends OfflineCursorDevice {
   leaseId: string;
   requestId: string;
   localStaffRef: string;
+  /** Opaque authenticated ciphertext for the pending staff draft; never plaintext PII. */
+  pendingStaffPayloadCiphertext: string;
   reservationId: string;
   nowMs?: number;
 }
@@ -111,9 +113,9 @@ export function installVerifiedOfflineStaffLease(
 
 /**
  * Reserves exactly one serial in a synchronous BEGIN IMMEDIATE transaction.
- * The caller must persist requestId/localStaffRef before calling. If a crash
- * follows a committed reservation, retry those exact bindings to recover it.
- * No new serial is allocated for that retry.
+ * The encrypted pending staff payload is committed in the same transaction as
+ * the reservation. If a crash follows commit, retry the exact request bindings
+ * and ciphertext to recover the same reservation; no serial is reallocated.
  *
  * This method reserves the numeric serial only. It deliberately does not
  * compose the final 10-character ID because the check-digit rule is awaiting
@@ -128,6 +130,7 @@ export function reserveOfflineStaffSerial(
   required(input.leaseId, 'leaseId');
   required(input.requestId, 'requestId');
   required(input.localStaffRef, 'localStaffRef');
+  required(input.pendingStaffPayloadCiphertext, 'pendingStaffPayloadCiphertext');
   required(input.reservationId, 'reservationId');
   const nowMs = input.nowMs ?? Date.now();
   if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new TypeError('Invalid local time.');
@@ -149,12 +152,13 @@ export function reserveOfflineStaffSerial(
 
     const prior = db.prepare(`
       SELECT reservation_id, lease_id, request_id, local_staff_ref,
-             serial_number, state, created_at_ms
+             serial_number, state, created_at_ms, pending_staff_payload_ciphertext
       FROM staff_signin_offline_reservations
       WHERE tenant_id = ? AND device_id = ? AND request_id = ?
     `).get(input.tenantId, input.deviceId, input.requestId);
     if (prior) {
-      if (prior.lease_id !== input.leaseId || prior.local_staff_ref !== input.localStaffRef) {
+      if (prior.lease_id !== input.leaseId || prior.local_staff_ref !== input.localStaffRef
+        || prior.pending_staff_payload_ciphertext !== input.pendingStaffPayloadCiphertext) {
         throw new Error('Offline reservation request ID is already bound to different data.');
       }
       if (prior.state !== 'pending_sync') {
@@ -205,11 +209,11 @@ export function reserveOfflineStaffSerial(
     db.prepare(`
       INSERT INTO staff_signin_offline_reservations (
         reservation_id, tenant_id, device_id, lease_id, request_id,
-        local_staff_ref, serial_number, state, created_at_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_sync', ?)
+        local_staff_ref, pending_staff_payload_ciphertext, serial_number, state, created_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending_sync', ?)
     `).run(
       input.reservationId, input.tenantId, input.deviceId, input.leaseId,
-      input.requestId, input.localStaffRef, serialNumber, nowMs,
+      input.requestId, input.localStaffRef, input.pendingStaffPayloadCiphertext, serialNumber, nowMs,
     );
 
     return {
