@@ -94,6 +94,43 @@ export class StaffSignInIdentitySqliteRepository {
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'staff_signin_identities'",
     ).get();
     if (!table) throw new Error("staff_signin_identities schema is not installed.");
+
+    // Fail closed if a caller points this repository at a similarly named but
+    // incomplete table or one without the required tenant-scoped Staff FK.
+    const identityColumns = this.db.prepare(
+      "PRAGMA table_info('staff_signin_identities')",
+    ).all() as Array<{ name: string }>;
+    const requiredIdentityColumns = [
+      "identity_id", "sign_in_id", "tenant_id", "staff_id", "status",
+      "format_version", "assigned_at", "revoked_at",
+    ];
+    const actualIdentityColumns = new Set(identityColumns.map((column) => column.name));
+    if (requiredIdentityColumns.some((column) => !actualIdentityColumns.has(column))) {
+      throw new Error("staff_signin_identities schema is incomplete.");
+    }
+
+    const staffTable = this.db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'staff_members'",
+    ).get();
+    if (!staffTable) throw new Error("staff_members schema is not installed.");
+
+    const staffColumns = this.db.prepare(
+      "PRAGMA table_info('staff_members')",
+    ).all() as Array<{ name: string }>;
+    const actualStaffColumns = new Set(staffColumns.map((column) => column.name));
+    if (["id", "tenant_id", "password_hash", "active"].some((column) => !actualStaffColumns.has(column))) {
+      throw new Error("staff_members schema is incomplete for identity resolution.");
+    }
+
+    const foreignKeys = this.db.prepare(
+      "PRAGMA foreign_key_list('staff_signin_identities')",
+    ).all() as Array<{ table: string; from: string; to: string }>;
+    const hasTenantScopedStaffForeignKey =
+      foreignKeys.some((key) => key.table === "staff_members" && key.from === "tenant_id" && key.to === "tenant_id")
+      && foreignKeys.some((key) => key.table === "staff_members" && key.from === "staff_id" && key.to === "id");
+    if (!hasTenantScopedStaffForeignKey) {
+      throw new Error("staff_signin_identities must reference staff_members by tenant_id and staff_id.");
+    }
   }
 
   assign(input: AssignStaffSignInIdentityInput): StaffSignInIdentityRow {
@@ -176,6 +213,43 @@ export class StaffSignInIdentitySqliteRepository {
       ).get(String(existing.identity_id)) as Record<string, unknown>;
       return mapIdentity(updated);
     });
+  }
+
+  /**
+   * Resolves only a Sign-In ID. This is the strict entry point for the
+   * Sign-In-ID-only login flow; email addresses and malformed values never
+   * fall back to another identity lookup path.
+   */
+  resolveBySignInId(signInIdInput: string, tenantId?: string): StaffSignInResolvedStaff[] {
+    const signInId = normalizeStaffSignInId(signInIdInput);
+    if (!signInId) return [];
+    const tenant = tenantId?.trim() ?? null;
+    if (tenantId !== undefined && !tenant) return [];
+
+    const rows = this.db.prepare(
+      "SELECT s.id, s.tenant_id, s.name, s.email, s.role, s.password_hash, s.active, s.created_at, i.identity_id, i.sign_in_id, i.status AS identity_status, i.format_version, i.assigned_at, i.revoked_at FROM staff_members s JOIN staff_signin_identities i ON i.tenant_id = s.tenant_id AND i.staff_id = s.id WHERE i.sign_in_id = ? AND i.status = 'active' AND (? IS NULL OR s.tenant_id = ?) ORDER BY s.id",
+    ).all(signInId, tenant, tenant) as Array<Record<string, unknown>>;
+
+    // The database has a UNIQUE constraint, but still fail closed if a
+    // damaged or hand-built test database returns ambiguous results.
+    if (rows.length !== 1) return [];
+    const row = rows[0]!;
+    return [{
+      id: String(row.id),
+      tenantId: String(row.tenant_id),
+      name: String(row.name),
+      email: String(row.email),
+      role: String(row.role),
+      passwordHash: row.password_hash === null ? null : String(row.password_hash),
+      active: row.active === 1,
+      createdAt: String(row.created_at),
+      identity: mapIdentity({
+        identity_id: row.identity_id, sign_in_id: row.sign_in_id,
+        tenant_id: row.tenant_id, staff_id: row.id, status: row.identity_status,
+        format_version: row.format_version, assigned_at: row.assigned_at,
+        revoked_at: row.revoked_at,
+      }),
+    }];
   }
 
   resolve(identifier: string, tenantId?: string): StaffSignInResolvedStaff[] {
