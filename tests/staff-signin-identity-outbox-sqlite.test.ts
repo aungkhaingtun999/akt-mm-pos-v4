@@ -131,6 +131,18 @@ test("revocation and its sync event are atomic and retain the permanent mapping"
   } finally { db.close(); }
 });
 
+test("outbox refuses payloads with fields outside the strict sync allowlist", () => {
+  const { db, service } = setup();
+  try {
+    service.assignAndEnqueue({
+      operationId: "tamper-check", tenantId: "tenant-a", staffId: "stf_stable_001",
+      signInId: "AKTA000017", assignedAt,
+    });
+    db.prepare("UPDATE operational_outbox SET payload_json = json_set(payload_json, '$.email', 'private@example.test')").run();
+    assert.throws(() => service.listPending(), /unsupported fields/u);
+  } finally { db.close(); }
+});
+
 test("invalid operation IDs and invalid Sign-In IDs fail closed", () => {
   const { db, service } = setup();
   try {
