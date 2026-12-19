@@ -96,7 +96,8 @@ test("duplicate Sign-In ID fails closed and failed assignment leaves no partial 
     repository.assign({ signInId: "AKTA000017", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
     assert.throws(() => repository.assign({ signInId: "AKTA000017", tenantId: "tenant-b", staffId: "stf_stable_002", assignedAt: timestamp }),
       (error: unknown) => error instanceof StaffSignInIdentityConflictError && error.code === "SIGN_IN_ID_ALREADY_USED");
-    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get().count, 1);
+    const mappingCount = db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get() as { count: number };
+    assert.equal(mappingCount.count, 1);
     const resolved = repository.resolve("AKTA000017");
     assert.equal(resolved.length, 1);
     assert.equal(resolved[0]!.id, "stf_stable_001");
