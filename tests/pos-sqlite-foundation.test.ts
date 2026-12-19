@@ -46,6 +46,28 @@ test('refuses to overwrite an existing SQLite file', () => {
   }
 });
 
+test('does not remove a destination file created by another process during the exclusive-create race', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'raced.sqlite');
+  const externalContent = 'created-by-another-process';
+  const originalOpenSync = fs.openSync;
+
+  try {
+    fs.openSync = ((filePath: fs.PathLike, flags: string | number, mode?: fs.Mode) => {
+      if (filePath === file && flags === 'wx') {
+        fs.writeFileSync(file, externalContent);
+      }
+      return originalOpenSync(filePath, flags, mode);
+    }) as typeof fs.openSync;
+
+    assert.throws(() => createFreshPosSqliteDatabase(file), /EEXIST/);
+    assert.equal(fs.readFileSync(file, 'utf8'), externalContent);
+  } finally {
+    fs.openSync = originalOpenSync;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('requires an absolute path and an existing parent directory', () => {
   assert.throws(() => assertSafeFreshSqliteDestination('relative.sqlite'), /absolute/);
   const directory = temporaryDirectory();
