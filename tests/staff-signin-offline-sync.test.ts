@@ -208,6 +208,6 @@ test('returns an idempotent receipt supplied by the authoritative repository', a
     payloadSha256: 'a'.repeat(64),
   };
 
-  const result = await reconcileOfflineStaffReservation(request, serverKeys.publicKey, repository);
+  const result = await reconcileOfflineStaffReservation(request, serverKeys.publicKey, repository, resolverFor(deviceKeys));
   assert.deepEqual(result, repository.result);
 });
