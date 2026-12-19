@@ -513,6 +513,89 @@ test('approval audit event must match tenant, decision, checker and decision tim
   }
 });
 
+test('rejected approval requires its matching rejection audit event', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-reject-checker', 'tenant-a', 'Manager', 'reject-manager@example.invalid',
+              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-rejected-audit', 'tenant-a', 'stf-original', 'pending', '{}',
+              '2026-12-19T01:00:00.000Z')
+    `).run();
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(`
+        UPDATE inventory_approval_requests
+        SET checker_staff_id = 'stf-reject-checker', status = 'rejected',
+            decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-rejected'
+        WHERE id = 'approval-rejected-audit' AND status = 'pending'
+      `).run();
+      db.prepare(`
+        INSERT INTO admin_audit_logs
+          (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+           action, entity_type, entity_id, details_json, created_at)
+        VALUES ('audit-rejected', 'tenant-a', 'stf-reject-checker', 'Manager', 'manager',
+                'inventory.approval.reject', 'inventory_approval_request',
+                'approval-rejected-audit', '{}', '2026-12-19T01:10:00.000Z')
+      `).run();
+      db.exec('COMMIT;');
+    } catch (error) {
+      db.exec('ROLLBACK;');
+      throw error;
+    }
+
+    assert.equal((db.prepare("SELECT status FROM inventory_approval_requests WHERE id = 'approval-rejected-audit'").get() as { status: string }).status, 'rejected');
+    assert.equal((db.prepare("SELECT action FROM admin_audit_logs WHERE id = 'audit-rejected'").get() as { action: string }).action, 'inventory.approval.reject');
+  } finally {
+    db.close();
+  }
+});
+
+test('an unrelated pre-existing audit event cannot be reused for an approval decision', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-reuse-checker', 'tenant-a', 'Manager', 'reuse-manager@example.invalid',
+              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO admin_audit_logs
+        (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+         action, entity_type, entity_id, details_json, created_at)
+      VALUES ('audit-unrelated', 'tenant-a', 'stf-original', 'Cashier A', 'cashier',
+              'inventory.adjust', 'product', 'product-a', '{}', '2026-12-19T01:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-audit-reuse', 'tenant-a', 'stf-original', 'pending', '{}',
+              '2026-12-19T01:05:00.000Z')
+    `).run();
+
+    assert.throws(() => db.prepare(`
+      UPDATE inventory_approval_requests
+      SET checker_staff_id = 'stf-reuse-checker', status = 'approved',
+          decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-unrelated'
+      WHERE id = 'approval-audit-reuse' AND status = 'pending'
+    `).run(), /approval audit event does not match the terminal decision/);
+
+    assert.equal((db.prepare("SELECT status FROM inventory_approval_requests WHERE id = 'approval-audit-reuse'").get() as { status: string }).status, 'pending');
+  } finally {
+    db.close();
+  }
+});
+
 test('only one checker can win a pending approval decision and write its audit event', () => {
   const db = database();
   try {
