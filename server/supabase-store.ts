@@ -26,17 +26,36 @@ export function isPosDatabaseState(value: unknown): value is PosDatabase {
     'creditTransactions', 'itemLedger', 'inventoryApprovalRequests', 'expenses',
     'heldTickets', 'adminAuditLogs', 'rentalInvoices',
   ];
-  const identityMappingsValid = value.staffSignInIdentities === undefined
-    || (Array.isArray(value.staffSignInIdentities) && value.staffSignInIdentities.every((item) =>
-      isRecord(item)
-      && typeof item.signInId === 'string'
-      && typeof item.tenantId === 'string'
-      && typeof item.staffId === 'string'
-      && (item.status === 'active' || item.status === 'revoked')
-      && item.formatVersion === 1
-      && typeof item.assignedAt === 'string'
-      && (item.revokedAt === undefined || typeof item.revokedAt === 'string')
-    ));
+  const identityMappings = value.staffSignInIdentities;
+  let identityMappingsValid = identityMappings === undefined;
+  if (Array.isArray(identityMappings)) {
+    const seenSignInIds = new Set<string>();
+    const seenStaffKeys = new Set<string>();
+    identityMappingsValid = identityMappings.every((item) => {
+      if (!isRecord(item)
+        || typeof item.signInId !== 'string'
+        || !/^[A-Z]{4}[0-9]{6}$/u.test(item.signInId)
+        || typeof item.tenantId !== 'string' || !item.tenantId.trim()
+        || typeof item.staffId !== 'string' || !item.staffId.trim()
+        || (item.status !== 'active' && item.status !== 'revoked')
+        || item.formatVersion !== 1
+        || typeof item.assignedAt !== 'string'
+        || !Number.isFinite(Date.parse(item.assignedAt))
+        || (item.status === 'active' && item.revokedAt !== undefined)
+        || (item.status === 'revoked' && (typeof item.revokedAt !== 'string' || !Number.isFinite(Date.parse(item.revokedAt))))) {
+        return false;
+      }
+      const staffKey = JSON.stringify([item.tenantId, item.staffId]);
+      if (seenSignInIds.has(item.signInId) || seenStaffKeys.has(staffKey)) return false;
+      const matchingStaff = (value.staff as unknown[]).filter((staff) =>
+        isRecord(staff) && staff.id === item.staffId && staff.tenantId === item.tenantId
+      );
+      if (matchingStaff.length !== 1) return false;
+      seenSignInIds.add(item.signInId);
+      seenStaffKeys.add(staffKey);
+      return true;
+    });
+  }
   return collections.every((key) => Array.isArray(value[key]))
     && identityMappingsValid
     && isRecord(value.platformConfig);
