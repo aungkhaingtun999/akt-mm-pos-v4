@@ -490,6 +490,98 @@ test('inactive maker or checker cannot create or decide an approval request', ()
   }
 });
 
+test('approved stock adjustment, ledger and audit roll back together on ledger failure', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCatalog(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-stock-checker', 'tenant-a', 'Stock Manager', 'stock-manager@example.invalid',
+              'checker-hash', 'manager', 1, '{}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_batches
+        (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli,
+         unit_cost_minor, received_at)
+      VALUES ('batch-approved-adjustment', 'tenant-a', 'product-a', 5000, 3000, 1000,
+              '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-stock-adjustment', 'tenant-a', 'stf-original', 'pending',
+              '{"batchId":"batch-approved-adjustment","deltaMilli":1000}',
+              '2026-12-19T01:00:00.000Z')
+    `).run();
+    db.exec(`
+      CREATE TRIGGER reject_stock_adjustment_ledger
+      BEFORE INSERT ON item_ledger_entries
+      WHEN NEW.movement_type = 'adjustment'
+      BEGIN
+        SELECT RAISE(ABORT, 'injected stock adjustment ledger failure');
+      END;
+    `);
+
+    assert.throws(() => {
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const stock = db.prepare(`
+          UPDATE inventory_batches
+          SET remaining_quantity_milli = remaining_quantity_milli + 1000
+          WHERE id = 'batch-approved-adjustment' AND tenant_id = 'tenant-a'
+            AND remaining_quantity_milli + 1000 <= received_quantity_milli
+        `).run();
+        assert.equal(Number(stock.changes), 1);
+        const decision = db.prepare(`
+          UPDATE inventory_approval_requests
+          SET checker_staff_id = 'stf-stock-checker', status = 'approved',
+              decided_at = '2026-12-19T01:10:00.000Z'
+          WHERE id = 'approval-stock-adjustment' AND tenant_id = 'tenant-a'
+            AND status = 'pending' AND maker_staff_id <> 'stf-stock-checker'
+        `).run();
+        assert.equal(Number(decision.changes), 1);
+        db.prepare(`
+          INSERT INTO item_ledger_entries
+            (id, tenant_id, product_id, batch_id, movement_type, quantity_delta_milli,
+             unit_cost_minor, actor_staff_id, actor_name_snapshot, created_at)
+          VALUES ('ledger-stock-adjustment', 'tenant-a', 'product-a',
+                  'batch-approved-adjustment', 'adjustment', 1000, 1000,
+                  'stf-stock-checker', 'Stock Manager', '2026-12-19T01:10:00.000Z')
+        `).run();
+        db.prepare(`
+          INSERT INTO admin_audit_logs
+            (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+             action, entity_type, entity_id, details_json, created_at)
+          VALUES ('audit-stock-adjustment', 'tenant-a', 'stf-stock-checker',
+                  'Stock Manager', 'manager', 'inventory.approval.approve',
+                  'inventory_approval_request', 'approval-stock-adjustment', '{}',
+                  '2026-12-19T01:10:00.000Z')
+        `).run();
+        db.exec('COMMIT;');
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+    }, /injected stock adjustment ledger failure/);
+
+    assert.equal((db.prepare("SELECT remaining_quantity_milli FROM inventory_batches WHERE id = 'batch-approved-adjustment'").get() as { remaining_quantity_milli: number }).remaining_quantity_milli, 3000);
+    const approval = db.prepare(`
+      SELECT status, checker_staff_id, decided_at
+      FROM inventory_approval_requests WHERE id = 'approval-stock-adjustment'
+    `).get() as { status: string; checker_staff_id: string | null; decided_at: string | null };
+    assert.equal(approval.status, 'pending');
+    assert.equal(approval.checker_staff_id, null);
+    assert.equal(approval.decided_at, null);
+    for (const table of ['item_ledger_entries', 'admin_audit_logs']) {
+      assert.equal((db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count, 0, table);
+    }
+  } finally {
+    db.close();
+  }
+});
+
 test('maker-checker approval and audit event roll back together when audit write fails', () => {
   const db = database();
   try {
