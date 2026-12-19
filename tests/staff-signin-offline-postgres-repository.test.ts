@@ -21,8 +21,8 @@ const leasePayload = {
   signingKeyFingerprint: 'b'.repeat(64),
   serialStart: 100,
   serialEnd: 110,
-  issuedAtMs: createdAtMs - 60_000,
-  expiresAtMs: createdAtMs + 86_400_000,
+  issuedAtMs: 1_700_000_000_000,
+  expiresAtMs: 1_900_000_000_000,
   formatVersion: 'staff-signin-id-10char-v1' as const,
   idempotencyKey: 'lease-issue-test',
 };
