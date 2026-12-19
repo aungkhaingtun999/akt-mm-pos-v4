@@ -2,9 +2,6 @@ import {
   createHash,
   createPublicKey,
   createPrivateKey,
-  createSign,
-  createVerify,
-  generateKeyPairSync,
   randomBytes,
   randomUUID,
   sign as cryptoSign,
@@ -363,11 +360,6 @@ export class StaffDeviceLifecycleSqliteRepository {
       if (!device) throw new StaffDeviceLifecycleError("DEVICE_NOT_FOUND", "Device is not registered in this tenant.");
       if (device.status !== "active") throw new StaffDeviceLifecycleError("DEVICE_REVOKED", "Device is revoked.");
 
-      const oldKeyRow = this.db.prepare("SELECT * FROM staff_device_keys WHERE tenant_id = ? AND device_id = ? AND status = 'active'")
-        .get(tenantId, deviceId) as Record<string, unknown> | undefined;
-      if (!oldKeyRow) throw new StaffDeviceLifecycleError("KEY_NOT_ACTIVE", "Device has no active key.");
-      const oldKey = mapKey(oldKeyRow);
-      const oldDer = Buffer.from(oldKey.publicKeySpkiBase64, "base64");
       const oldChallengeRow = this.db.prepare("SELECT * FROM staff_device_lifecycle_challenges WHERE challenge_id = ?")
         .get(requiredText(input.oldChallengeId, "old challenge ID")) as Record<string, unknown> | undefined;
       const newChallengeRow = this.db.prepare("SELECT * FROM staff_device_lifecycle_challenges WHERE challenge_id = ?")
@@ -379,10 +371,17 @@ export class StaffDeviceLifecycleSqliteRepository {
         || oldChallenge.tenantId !== tenantId || newChallenge.tenantId !== tenantId
         || oldChallenge.deviceId !== deviceId || newChallenge.deviceId !== deviceId
         || oldChallenge.requestId !== requestId || newChallenge.requestId !== requestId
-        || oldChallenge.keyFingerprint !== oldKey.fingerprint || newChallenge.keyFingerprint !== newKey.fingerprint
-        || !verifyProof(input.oldProof, oldDer, oldChallenge, input.nowMs)
+        || newChallenge.keyFingerprint !== newKey.fingerprint) {
+        throw new StaffDeviceLifecycleError("PROOF_INVALID", "Both key rotation challenges must be bound to this tenant, device, request, and new key.");
+      }
+      const oldKeyRow = this.db.prepare("SELECT * FROM staff_device_keys WHERE tenant_id = ? AND device_id = ? AND key_fingerprint = ?")
+        .get(tenantId, deviceId, oldChallenge.keyFingerprint) as Record<string, unknown> | undefined;
+      if (!oldKeyRow) throw new StaffDeviceLifecycleError("KEY_NOT_ACTIVE", "The old device key is not registered.");
+      const oldKey = mapKey(oldKeyRow);
+      const oldDer = Buffer.from(oldKey.publicKeySpkiBase64, "base64");
+      if (!verifyProof(input.oldProof, oldDer, oldChallenge, input.nowMs)
         || !verifyProof(input.newProof, newKey.der, newChallenge, input.nowMs)) {
-        throw new StaffDeviceLifecycleError("PROOF_INVALID", "Both old-key and new-key proofs must be valid and bound to this rotation.");
+        throw new StaffDeviceLifecycleError("PROOF_INVALID", "Both old-key and new-key signatures must be valid.");
       }
 
       const requestDigest = digest({ tenantId, deviceId, requestId, oldFingerprint: oldKey.fingerprint, newFingerprint: newKey.fingerprint });
@@ -392,6 +391,10 @@ export class StaffDeviceLifecycleSqliteRepository {
       if (existingRequest) {
         if (existingRequest.request_digest !== requestDigest) throw new StaffDeviceLifecycleError("REQUEST_CONFLICT", "Rotation request ID was reused with different keys.");
         return JSON.parse(existingRequest.result_json) as StaffDeviceRecord;
+      }
+      if (oldKey.status !== "active" || oldKey.fingerprint !== (this.db.prepare("SELECT key_fingerprint FROM staff_device_keys WHERE tenant_id = ? AND device_id = ? AND status = 'active'")
+        .get(tenantId, deviceId) as { key_fingerprint: string } | undefined)?.key_fingerprint) {
+        throw new StaffDeviceLifecycleError("KEY_NOT_ACTIVE", "The old key is no longer the active device key.");
       }
 
       if (!this.consumeChallenge(oldChallenge, input.nowMs) || !this.consumeChallenge(newChallenge, input.nowMs)) {
@@ -431,7 +434,7 @@ export class StaffDeviceLifecycleSqliteRepository {
       const activeKey = this.db.prepare("SELECT * FROM staff_device_keys WHERE tenant_id = ? AND device_id = ? AND status = 'active'")
         .get(tenantId, deviceId) as Record<string, unknown> | undefined;
       const fingerprint = activeKey ? String(activeKey.key_fingerprint) : null;
-      const requestDigest = digest({ tenantId, deviceId, requestId, fingerprint });
+      const requestDigest = digest({ tenantId, deviceId, requestId });
       const prior = this.db.prepare(`SELECT request_digest, result_json FROM staff_device_lifecycle_requests
         WHERE tenant_id = ? AND device_id = ? AND operation = 'revoke' AND request_id = ?`)
         .get(tenantId, deviceId, requestId) as { request_digest: string; result_json: string } | undefined;
