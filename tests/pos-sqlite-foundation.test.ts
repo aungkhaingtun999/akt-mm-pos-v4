@@ -210,6 +210,7 @@ test('SQLite state store saves and reloads a versioned PosDatabase snapshot', ()
     data.staff.push({
       id: 'staff-stable-id', tenantId: 'tenant-1', name: 'Test Staff',
       email: 'staff@example.invalid', role: 'cashier', active: true,
+      createdAt: '2026-12-19T00:00:00.000Z',
       permissions: {
         viewCostPrice: false, applyDiscount: false, processRefund: false,
         manageCatalog: false, closeShift: false, editSettings: false,
