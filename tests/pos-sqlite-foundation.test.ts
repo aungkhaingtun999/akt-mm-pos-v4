@@ -10,6 +10,7 @@ import {
 } from '../server/pos-sqlite-state-store.ts';
 import type { PosDatabase } from '../src/types/pos.ts';
 import {
+  POS_SQLITE_SCHEMA_VERSION,
   assertSafeFreshSqliteDestination,
   createFreshPosSqliteDatabase,
   inspectPosSqliteDatabase,
