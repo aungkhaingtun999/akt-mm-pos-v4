@@ -4,7 +4,7 @@ import {
   createPublicKey,
   sign as cryptoSign,
   verify as cryptoVerify,
-  type KeyObject,
+  KeyObject,
   type PrivateKeyInput,
 } from 'node:crypto';
 
