@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  calculateStaffSignInCheckDigit,
   createStaffSignInId,
+  createStaffSignInIdWithCheckDigit,
+  isStaffSignInCheckDigitValid,
   isValidStaffSignInId,
   normalizeStaffSignInId,
 } from '../server/staff-signin-id.ts';
@@ -48,4 +51,23 @@ test('rejects invalid prefix, discriminator, serial, and supplied check digit', 
 test('supports serial namespace boundaries without allocating serials', () => {
   assert.equal(createStaffSignInId('AKT', 'Z', 1, '0').slice(4, 9), '00001');
   assert.equal(createStaffSignInId('AKT', 'Z', 99_999, '9').slice(4, 9), '99999');
+});
+
+
+test('calculates the approved MOD-10 check digit with A-Z mapped to 1-26', () => {
+  assert.equal(calculateStaffSignInCheckDigit('AKTA00001'), '4');
+  assert.equal(createStaffSignInIdWithCheckDigit('AKT', 'A', 1), 'AKTA000014');
+  assert.equal(isStaffSignInCheckDigitValid('AKTA000014'), true);
+});
+
+test('rejects a changed check digit while preserving structural compatibility helpers', () => {
+  assert.equal(isStaffSignInCheckDigitValid('AKTA000015'), false);
+  assert.equal(isStaffSignInCheckDigitValid('AKTA000017'), false);
+  assert.equal(normalizeStaffSignInId('AKTA000017'), 'AKTA000017');
+});
+
+test('rejects invalid check-digit payload lengths and characters', () => {
+  for (const payload of ['', 'AKTA0000', 'AKTA000001', 'AKT-00001', 'AKT100001']) {
+    assert.throws(() => calculateStaffSignInCheckDigit(payload), /exactly 9 characters/u);
+  }
 });
