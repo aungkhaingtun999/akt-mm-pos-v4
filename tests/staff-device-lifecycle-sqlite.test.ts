@@ -240,6 +240,13 @@ test("reusing a rotation request ID with another new key is rejected", () => {
       newChallengeId: newChallenge.payload.challengeId, newProof: newChallenge.proof,
       newPublicKeySpkiBase64: next.publicKey, actor, nowMs: baseTime + 11,
     });
+    const exactRetry = repository.rotateKey({
+      tenantId: "tenant-a", deviceId: first.result.deviceId, requestId: "rotate-conflict",
+      oldChallengeId: oldChallenge.payload.challengeId, oldProof: oldChallenge.proof,
+      newChallengeId: newChallenge.payload.challengeId, newProof: newChallenge.proof,
+      newPublicKeySpkiBase64: next.publicKey, actor, nowMs: baseTime + 12,
+    });
+    assert.equal(exactRetry.activeKeyFingerprint, newChallenge.payload.keyFingerprint);
     const another = keyPair();
     const newRetryChallenge = issue(repository, { deviceId: first.result.deviceId, operation: "rotate_new", requestId: "rotate-conflict", key: another, at: baseTime + 12 });
     assert.throws(() => repository.rotateKey({
@@ -247,6 +254,6 @@ test("reusing a rotation request ID with another new key is rejected", () => {
       oldChallengeId: oldChallenge.payload.challengeId, oldProof: oldChallenge.proof,
       newChallengeId: newRetryChallenge.payload.challengeId, newProof: newRetryChallenge.proof,
       newPublicKeySpkiBase64: another.publicKey, actor, nowMs: baseTime + 13,
-    }), (error: unknown) => error instanceof StaffDeviceLifecycleError && error.code === "PROOF_INVALID");
+    }), (error: unknown) => error instanceof StaffDeviceLifecycleError && error.code === "REQUEST_CONFLICT");
   } finally { db.close(); }
 });
