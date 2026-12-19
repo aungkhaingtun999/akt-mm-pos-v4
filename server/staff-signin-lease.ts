@@ -4,6 +4,7 @@ import {
   createPublicKey,
   sign as cryptoSign,
   verify as cryptoVerify,
+  type KeyObject,
 } from 'node:crypto';
 
 export interface StaffSignInLeasePayload {
@@ -26,7 +27,7 @@ export interface SignedStaffSignInLease {
   signature: string;
 }
 
-export type StaffLeaseKeyInput = string | Buffer;
+export type StaffLeaseKeyInput = string | Buffer | KeyObject;
 
 const MAX_LEASE_SERIAL = 99_999;
 const MAX_LEASE_SIZE = 1_000;
