@@ -43,7 +43,7 @@ test("identity assignment and allowlisted outbox event commit atomically", () =>
   try {
     const identity = service.assignAndEnqueue({
       operationId: "assign-operation-001", tenantId: "tenant-a",
-      staffId: "stf_stable_001", signInId: "akta000017", assignedAt,
+      staffId: "stf_stable_001", signInId: "akta000014", assignedAt,
     });
     assert.equal(identity.staffId, "stf_stable_001");
     const events = service.listPending();
