@@ -533,6 +533,16 @@ export interface RefundIdempotencyRecord {
   createdAt: string;
 }
 
+export interface StaffSignInIdentityMapping {
+  signInId: string;
+  tenantId: string;
+  staffId: string;
+  status: 'active' | 'revoked';
+  formatVersion: number;
+  assignedAt: string;
+  revokedAt?: string;
+}
+
 export interface PosDatabase {
   tenants: Tenant[];
   locations?: BranchLocation[];
@@ -542,6 +552,8 @@ export interface PosDatabase {
   tables: RestaurantTable[];
   shifts: ShiftSession[];
   staff: StaffMember[];
+  /** Tenant-scoped Sign-In ID mappings; never changes StaffMember.id. */
+  staffSignInIdentities?: StaffSignInIdentityMapping[];
   customers: Customer[];
   creditTransactions: CreditTransaction[];
   itemLedger: ItemLedgerEntry[];
