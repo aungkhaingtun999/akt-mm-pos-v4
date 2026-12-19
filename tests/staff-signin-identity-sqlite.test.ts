@@ -96,7 +96,9 @@ test("repository refuses a same-named identity table without the composite Staff
     db.exec("PRAGMA foreign_keys = ON;");
     db.exec(`
       CREATE TABLE staff_members (
-        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, password_hash TEXT, active INTEGER NOT NULL
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL,
+        email TEXT NOT NULL, role TEXT NOT NULL, password_hash TEXT,
+        active INTEGER NOT NULL, permissions_json TEXT NOT NULL, created_at TEXT NOT NULL
       );
       CREATE TABLE staff_signin_identities (
         identity_id TEXT PRIMARY KEY, sign_in_id TEXT NOT NULL, tenant_id TEXT NOT NULL,
