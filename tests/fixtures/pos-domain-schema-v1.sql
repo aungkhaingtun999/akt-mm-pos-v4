@@ -317,21 +317,8 @@ WHEN OLD.status = 'pending'
     SELECT 1 FROM admin_audit_logs
     WHERE tenant_id = NEW.tenant_id AND id = NEW.decision_audit_id
   )
-  AND NOT EXISTS (
-    SELECT 1 FROM admin_audit_logs
-    WHERE tenant_id = NEW.tenant_id
-      AND id = NEW.decision_audit_id
-      AND entity_type = 'inventory_approval_request'
-      AND entity_id = NEW.id
-      AND actor_staff_id = NEW.checker_staff_id
-      AND created_at = NEW.decided_at
-      AND (
-        (NEW.status = 'approved' AND action = 'inventory.approval.approve')
-        OR (NEW.status = 'rejected' AND action = 'inventory.approval.reject')
-      )
-  )
 BEGIN
-  SELECT RAISE(ABORT, 'approval audit event does not match the terminal decision');
+  SELECT RAISE(ABORT, 'approval audit event must be newly inserted for this decision');
 END;
 
 CREATE TRIGGER admin_audit_logs_approval_decision_link_guard
@@ -355,6 +342,22 @@ WHEN EXISTS (
   )
 BEGIN
   SELECT RAISE(ABORT, 'approval audit event does not match the terminal decision');
+END;
+
+
+CREATE TRIGGER admin_audit_logs_single_approval_decision_guard
+BEFORE INSERT ON admin_audit_logs
+WHEN NEW.entity_type = 'inventory_approval_request'
+  AND NEW.action IN ('inventory.approval.approve', 'inventory.approval.reject')
+  AND EXISTS (
+    SELECT 1 FROM admin_audit_logs
+    WHERE tenant_id = NEW.tenant_id
+      AND entity_type = NEW.entity_type
+      AND entity_id = NEW.entity_id
+      AND action IN ('inventory.approval.approve', 'inventory.approval.reject')
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'duplicate approval decision audit event');
 END;
 
 CREATE TRIGGER admin_audit_logs_no_update
