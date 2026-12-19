@@ -61,8 +61,9 @@ function nonEmpty(value: unknown, max = 256): value is string {
 
 function isCiphertext(value: unknown): value is string {
   if (typeof value !== 'string' || value.length < 32 || value.length > MAX_CIPHERTEXT_LENGTH) return false;
-  // Envelope must be opaque base64url ciphertext, not JSON/plaintext.
-  return /^[A-Za-z0-9_-]+$/u.test(value);
+  // Versioned AES-256-GCM envelope: v1.<12-byte nonce>.<ciphertext>.<16-byte tag>.
+  // Nonce is 16 base64url chars; 128-bit tag is 22 base64url chars.
+  return /^v1\\.[A-Za-z0-9_-]{16}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{22}$/u.test(value);
 }
 
 function validateRequest(request: StaffOfflineSyncRequest): StaffOfflineSyncQuarantineCode | null {
