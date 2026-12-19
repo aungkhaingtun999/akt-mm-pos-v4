@@ -182,6 +182,7 @@ function expectedDeviceProof(payload: StaffDeviceProofPayload) {
     tenantId: payload.tenantId,
     deviceId: payload.deviceId,
     requestId: payload.requestId,
+    devicePublicKeyFingerprint: payload.devicePublicKeyFingerprint,
   };
 }
 
@@ -264,6 +265,7 @@ test('atomically consumes a valid device challenge only once under concurrent re
     tenantId: payload.tenantId,
     deviceId: payload.deviceId,
     requestId: payload.requestId,
+    devicePublicKeyFingerprint: payload.devicePublicKeyFingerprint,
   };
   const store = new OneTimeChallengeStore(expected);
 
@@ -287,6 +289,7 @@ test('does not consume a challenge when device proof verification fails', async 
     tenantId: payload.tenantId,
     deviceId: payload.deviceId,
     requestId: payload.requestId,
+    devicePublicKeyFingerprint: payload.devicePublicKeyFingerprint,
   };
   let consumeCalls = 0;
   const store: StaffDeviceChallengeStore = {
