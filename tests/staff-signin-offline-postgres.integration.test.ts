@@ -195,6 +195,7 @@ test('real PostgreSQL 17: offline receipt concurrency and rollback', {
         leaseId: first.request.leaseId,
         serialNumber: 102,
       });
+      secondRequest.request.lease = first.request.lease;
       const results = await Promise.all([
         repository.reconcile(first),
         repository.reconcile(secondRequest),
