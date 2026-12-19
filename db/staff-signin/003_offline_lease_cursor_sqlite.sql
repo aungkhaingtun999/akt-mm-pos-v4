@@ -22,6 +22,18 @@ CREATE TABLE IF NOT EXISTS staff_signin_offline_leases (
   CHECK (next_serial BETWEEN serial_start AND serial_end + 1)
 );
 
+-- Refuse overlapping lease ranges even if a server-side allocator regresses.
+CREATE TRIGGER IF NOT EXISTS trg_staff_signin_offline_lease_no_overlap
+BEFORE INSERT ON staff_signin_offline_leases
+WHEN EXISTS (
+  SELECT 1 FROM staff_signin_offline_leases existing
+  WHERE NEW.serial_start <= existing.serial_end
+    AND NEW.serial_end >= existing.serial_start
+)
+BEGIN
+  SELECT RAISE(ABORT, 'staff Sign-In lease serial range overlaps an installed lease');
+END;
+
 CREATE INDEX IF NOT EXISTS idx_staff_signin_offline_leases_device
   ON staff_signin_offline_leases (tenant_id, device_id, state);
 
@@ -50,6 +62,7 @@ CREATE TABLE IF NOT EXISTS staff_signin_offline_reservations (
   quarantine_reason TEXT,
   UNIQUE (tenant_id, device_id, request_id),
   UNIQUE (lease_id, serial_number),
+  UNIQUE (serial_number),
   UNIQUE (tenant_id, local_staff_ref),
   CHECK ((state = 'quarantined' AND quarantine_reason IS NOT NULL)
       OR (state <> 'quarantined' AND quarantine_reason IS NULL))
