@@ -33,19 +33,19 @@ function fixtures() {
   ];
   const mappings: StaffSignInIdentityMapping[] = [
     {
-      signInId: 'AKTA000017',
+      signInId: 'AKTA000014',
       tenantId: 'tenant-a',
       staffId: 'stf_original_001',
       status: 'active',
     },
     {
-      signInId: 'AKTB000028',
+      signInId: 'AKTB000021',
       tenantId: 'tenant-b',
       staffId: 'stf_original_002',
       status: 'active',
     },
     {
-      signInId: 'AKTC000039',
+      signInId: 'AKTC000038',
       tenantId: 'tenant-a',
       staffId: 'stf_original_003',
       status: 'active',
@@ -83,27 +83,27 @@ test('tenant scope prevents an otherwise matching email or Sign-In ID crossing t
     staff, mappings, identifier: 'cashier@example.test', tenantId: 'tenant-c',
   }), []);
   assert.deepEqual(resolveStaffLoginCandidates({
-    staff, mappings, identifier: 'AKTA000017', tenantId: 'tenant-b',
+    staff, mappings, identifier: 'AKTA000014', tenantId: 'tenant-b',
   }), []);
 });
 
 test('duplicate Sign-In ID mappings fail closed instead of choosing an arbitrary account', () => {
   const { staff, mappings } = fixtures();
   const duplicate = [...mappings, {
-    signInId: 'AKTA000017',
+    signInId: 'AKTA000014',
     tenantId: 'tenant-a',
     staffId: 'stf_original_003',
     status: 'active' as const,
   }];
   assert.deepEqual(resolveStaffLoginCandidates({
-    staff, mappings: duplicate, identifier: 'AKTA000017',
+    staff, mappings: duplicate, identifier: 'AKTA000014',
   }), []);
 });
 
 test('mapping with a missing staff record or mismatched tenant fails closed', () => {
   const { staff, mappings } = fixtures();
   const orphaned = [{
-    signInId: 'AKTD000041',
+    signInId: 'AKTD000045',
     tenantId: 'tenant-a',
     staffId: 'stf_missing',
     status: 'active' as const,
@@ -115,7 +115,7 @@ test('mapping with a missing staff record or mismatched tenant fails closed', ()
     status: 'active' as const,
   }];
   assert.deepEqual(resolveStaffLoginCandidates({
-    staff, mappings: orphaned, identifier: 'AKTD000041',
+    staff, mappings: orphaned, identifier: 'AKTD000045',
   }), []);
   assert.deepEqual(resolveStaffLoginCandidates({
     staff, mappings: mismatched, identifier: 'AKTE000052',
@@ -126,17 +126,17 @@ test('revoked Sign-In ID mappings cannot resolve a staff account', () => {
   const { staff, mappings } = fixtures();
   const revoked = mappings.map((mapping) => ({
     ...mapping,
-    status: mapping.signInId === 'AKTA000017' ? 'revoked' as const : mapping.status,
+    status: mapping.signInId === 'AKTA000014' ? 'revoked' as const : mapping.status,
   }));
   assert.deepEqual(resolveStaffLoginCandidates({
-    staff, mappings: revoked, identifier: 'AKTA000017',
+    staff, mappings: revoked, identifier: 'AKTA000014',
   }), []);
 });
 
 test('disabled staff still resolves to its original identity so the existing active-account guard can reject login', () => {
   const { staff, mappings } = fixtures();
   const result = resolveStaffLoginCandidates({
-    staff, mappings, identifier: 'AKTC000039', tenantId: 'tenant-a',
+    staff, mappings, identifier: 'AKTC000038', tenantId: 'tenant-a',
   });
   assert.equal(result.length, 1);
   assert.equal(result[0].id, 'stf_original_003');
@@ -158,7 +158,7 @@ test('resolution does not mutate staff IDs, password hashes, or identity mapping
   const mappingsBefore = structuredClone(mappings);
 
   resolveStaffLoginCandidates({
-    staff, mappings, identifier: 'AKTA000017', tenantId: 'tenant-a',
+    staff, mappings, identifier: 'AKTA000014', tenantId: 'tenant-a',
   });
   resolveStaffLoginCandidates({
     staff, mappings, identifier: 'cashier@example.test', tenantId: 'tenant-a',
