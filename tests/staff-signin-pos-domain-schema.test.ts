@@ -495,7 +495,7 @@ test('approval audit event must match tenant, decision, checker and decision tim
         VALUES ('audit-wrong-link', 'tenant-a', 'stf-original', 'Cashier A', 'cashier',
                 'inventory.approval.approve', 'inventory_approval_request',
                 'approval-wrong-audit', '{}', '2026-12-19T01:10:00.000Z')
-      `).run(), /approval audit event does not match the terminal decision/);
+      `).run(), /approval audit event must be newly inserted for this decision/);
     } finally {
       db.exec('ROLLBACK;');
     }
