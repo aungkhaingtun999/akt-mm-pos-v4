@@ -392,6 +392,60 @@ test('approval requests allow one pending decision and reject terminal-state rew
   }
 });
 
+test('only one checker can win a pending approval decision and write its audit event', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    for (const [id, name, email] of [
+      ['stf-checker-a', 'Manager A', 'manager-a@example.invalid'],
+      ['stf-checker-b', 'Manager B', 'manager-b@example.invalid'],
+    ]) {
+      db.prepare(`
+        INSERT INTO staff_members
+          (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+        VALUES (?, 'tenant-a', ?, ?, 'checker-hash', 'manager', 1, '{}', '2026-12-19T00:00:00.000Z')
+      `).run(id, name, email);
+    }
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-single-winner', 'tenant-a', 'stf-original', 'pending',
+              '{"reason":"stock correction"}', '2026-12-19T01:00:00.000Z')
+    `).run();
+
+    const decide = db.prepare(`
+      UPDATE inventory_approval_requests
+      SET checker_staff_id = ?, status = 'approved', decided_at = ?
+      WHERE id = 'approval-single-winner' AND tenant_id = 'tenant-a'
+        AND status = 'pending' AND maker_staff_id <> ?
+    `);
+    const first = decide.run('stf-checker-a', '2026-12-19T01:10:00.000Z', 'stf-checker-a');
+    const second = decide.run('stf-checker-b', '2026-12-19T01:11:00.000Z', 'stf-checker-b');
+    assert.equal(Number(first.changes), 1);
+    assert.equal(Number(second.changes), 0);
+
+    db.prepare(`
+      INSERT INTO admin_audit_logs
+        (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+         action, entity_type, entity_id, details_json, created_at)
+      VALUES ('audit-single-winner', 'tenant-a', 'stf-checker-a', 'Manager A', 'manager',
+              'inventory.approval.approve', 'inventory_approval_request',
+              'approval-single-winner', '{}', '2026-12-19T01:10:00.000Z')
+    `).run();
+
+    const saved = db.prepare(`
+      SELECT checker_staff_id, status, decided_at
+      FROM inventory_approval_requests WHERE id = 'approval-single-winner'
+    `).get() as { checker_staff_id: string | null; status: string; decided_at: string | null };
+    assert.equal(saved.checker_staff_id, 'stf-checker-a');
+    assert.equal(saved.status, 'approved');
+    assert.equal(saved.decided_at, '2026-12-19T01:10:00.000Z');
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM admin_audit_logs WHERE entity_id = 'approval-single-winner'").get() as { count: number }).count, 1);
+  } finally {
+    db.close();
+  }
+});
+
 test('maker-checker approval and audit event roll back together when audit write fails', () => {
   const db = database();
   try {
