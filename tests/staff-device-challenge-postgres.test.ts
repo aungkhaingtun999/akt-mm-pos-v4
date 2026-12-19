@@ -14,6 +14,7 @@ const challenge: StaffDeviceChallengeConsumption = {
   tenantId: 'tenant-test-a',
   deviceId: 'device-installation-a',
   requestId: 'staff-create-request-001',
+  devicePublicKeyFingerprint: 'a'.repeat(64),
   consumedAtMs: 1_800_000_060_000,
 };
 
@@ -40,7 +41,7 @@ test('PostgreSQL adapter uses one conditional UPDATE with every binding and pers
   assert.match(statement, /expires_at > \$7::timestamptz/u);
   assert.match(statement, /consumed_at IS NULL/u);
   assert.match(statement, /RETURNING challenge_id/u);
-  assert.equal(values.length, 7);
+  assert.equal(values.length, 8);
   assert.deepEqual(values.slice(0, 6), [
     challenge.challengeId,
     challenge.nonce,
@@ -48,8 +49,9 @@ test('PostgreSQL adapter uses one conditional UPDATE with every binding and pers
     challenge.tenantId,
     challenge.deviceId,
     challenge.requestId,
+    challenge.devicePublicKeyFingerprint,
   ]);
-  assert.equal(values[6], new Date(challenge.consumedAtMs).toISOString());
+  assert.equal(values[7], new Date(challenge.consumedAtMs).toISOString());
 });
 
 test('PostgreSQL adapter rejects an already consumed, expired, or mismatched challenge result', async () => {
