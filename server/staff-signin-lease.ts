@@ -88,7 +88,9 @@ function canonicalLeasePayload(payload: StaffSignInLeasePayload): Buffer {
 }
 
 export function getStaffLeasePublicKeyFingerprint(publicKeyInput: StaffLeaseKeyInput): string {
-  const publicKey = createPublicKey(publicKeyInput);
+  const publicKey = publicKeyInput instanceof KeyObject && publicKeyInput.type === 'public'
+    ? publicKeyInput
+    : createPublicKey(publicKeyInput);
   if (publicKey.asymmetricKeyType !== 'ed25519') {
     throw new TypeError('Staff lease public key must use Ed25519.');
   }
