@@ -180,6 +180,7 @@ test("failed rotation rolls back old-key revocation, new key insert, challenge c
     const next = keyPair();
     const oldChallenge = issue(repository, { deviceId: first.result.deviceId, operation: "rotate_old", requestId: "rotate-rollback", key: first.key, at: baseTime + 10 });
     const newChallenge = issue(repository, { deviceId: first.result.deviceId, operation: "rotate_new", requestId: "rotate-rollback", key: next, at: baseTime + 10 });
+    const consumedBefore = db.prepare("SELECT COUNT(*) AS count FROM staff_device_lifecycle_challenges WHERE consumed_at_ms IS NOT NULL").get() as { count: number };
     db.exec("CREATE TRIGGER reject_device_audit BEFORE INSERT ON staff_device_audit_events WHEN NEW.operation = 'rotate' BEGIN SELECT RAISE(ABORT, 'forced audit failure'); END;");
     assert.throws(() => repository.rotateKey({
       tenantId: "tenant-a", deviceId: first.result.deviceId, requestId: "rotate-rollback",
@@ -190,7 +191,6 @@ test("failed rotation rolls back old-key revocation, new key insert, challenge c
     assert.equal(repository.getActiveKey("tenant-a", first.result.deviceId)?.fingerprint, first.result.activeKeyFingerprint);
     const revoked = db.prepare("SELECT COUNT(*) AS count FROM staff_device_keys WHERE status = 'revoked'").get() as { count: number };
     assert.equal(revoked.count, 0);
-    const consumedBefore = 1; // The successful device registration above already consumed one challenge.
     const consumed = db.prepare("SELECT COUNT(*) AS count FROM staff_device_lifecycle_challenges WHERE consumed_at_ms IS NOT NULL").get() as { count: number };
     assert.equal(consumed.count, consumedBefore);
     db.exec("DROP TRIGGER reject_device_audit;");
