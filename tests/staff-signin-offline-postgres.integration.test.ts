@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { PostgresStaffDeviceChallengeStore } from '../server/staff-device-challenge-postgres.ts';
 import {
   PostgresStaffOfflineSyncRepository,
   type StaffOfflinePgConnection,
@@ -147,6 +148,12 @@ test('real PostgreSQL 17: offline receipt concurrency and rollback', {
       'utf8',
     );
     await pool.query(migration);
+    const challengeMigration = await readFile(
+      new URL('../db/staff-signin/001_staff_device_challenges.sql', import.meta.url),
+      'utf8',
+    );
+    await pool.query(challengeMigration);
+    const challengeStore = new PostgresStaffDeviceChallengeStore(provider);
 
     async function seed(serialNumber: number) {
       const tenantId = `pg-it-${randomUUID()}`;
@@ -251,6 +258,71 @@ test('real PostgreSQL 17: offline receipt concurrency and rollback', {
         [first.request.tenantId, first.request.localStaffRef],
       );
       assert.equal(Number(receipts.rows[0]?.count), 1);
+    });
+
+    await t.test('device challenge is consumed exactly once under concurrent replay', async () => {
+      const now = Date.now();
+      const challengeId = randomUUID();
+      const leaseId = randomUUID();
+      const tenantId = `pg-challenge-${randomUUID()}`;
+      const deviceId = `device-${randomUUID()}`;
+      const requestId = randomUUID();
+      const nonce = randomUUID().replace(/-/gu, '');
+      await pool.query(
+        `INSERT INTO public.staff_device_challenges
+          (challenge_id, nonce, lease_id, tenant_id, device_id, request_id, issued_at, expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [challengeId, nonce, leaseId, tenantId, deviceId, requestId,
+          new Date(now - 1_000).toISOString(), new Date(now + 60_000).toISOString()],
+      );
+
+      const consumption = {
+        challengeId, nonce, leaseId, tenantId, deviceId, requestId, consumedAtMs: now,
+      };
+      const results = await Promise.all(
+        Array.from({ length: 12 }, () => challengeStore.consumeOnce(consumption)),
+      );
+      assert.equal(results.filter(Boolean).length, 1);
+      assert.equal(results.filter((value) => !value).length, 11);
+
+      const persisted = await pool.query<{ consumed_at: string | null }>(
+        'SELECT consumed_at::text AS consumed_at FROM public.staff_device_challenges WHERE challenge_id = $1',
+        [challengeId],
+      );
+      assert.ok(persisted.rows[0]?.consumed_at);
+
+      assert.equal(
+        await challengeStore.consumeOnce({ ...consumption, requestId: randomUUID() }),
+        false,
+      );
+
+      const expiredId = randomUUID();
+      const expiredNow = Date.now();
+      await pool.query(
+        `INSERT INTO public.staff_device_challenges
+          (challenge_id, nonce, lease_id, tenant_id, device_id, request_id, issued_at, expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [expiredId, randomUUID().replace(/-/gu, ''), randomUUID(), tenantId, deviceId,
+          randomUUID(), new Date(expiredNow - 120_000).toISOString(),
+          new Date(expiredNow - 60_000).toISOString()],
+      );
+      const expired = await pool.query<{
+        nonce: string; lease_id: string; tenant_id: string; device_id: string; request_id: string;
+      }>(
+        `SELECT nonce, lease_id, tenant_id, device_id, request_id
+           FROM public.staff_device_challenges WHERE challenge_id = $1`,
+        [expiredId],
+      );
+      const row = expired.rows[0]!;
+      assert.equal(await challengeStore.consumeOnce({
+        challengeId: expiredId,
+        nonce: row.nonce,
+        leaseId: row.lease_id,
+        tenantId: row.tenant_id,
+        deviceId: row.device_id,
+        requestId: row.request_id,
+        consumedAtMs: expiredNow,
+      }), false);
     });
 
     await t.test('failed receipt insert rolls back the serial claim conversion', async () => {
