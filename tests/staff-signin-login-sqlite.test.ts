@@ -29,7 +29,7 @@ function setup() {
     "cashier", "$argon2id$existing-hash", 1, permissions, assignedAt);
   const repository = new StaffSignInIdentitySqliteRepository(db);
   repository.assign({
-    signInId: "AKTA000017", tenantId: "tenant-a", staffId: "staff-original-id-001", assignedAt,
+    signInId: "AKTA000014", tenantId: "tenant-a", staffId: "staff-original-id-001", assignedAt,
   });
   return { db, repository };
 }
@@ -62,7 +62,7 @@ test("wrong password fails and never returns an authenticated user", () => {
   const { db, repository } = setup();
   try {
     const result = authenticateStaffBySignInId({
-      repository, signInId: "AKTA000017", password: "wrong-password", tenantId: "tenant-a",
+      repository, signInId: "AKTA000014", password: "wrong-password", tenantId: "tenant-a",
       verifyPassword: verify,
     });
     assert.deepEqual(result, { ok: false, reason: "INVALID_CREDENTIALS" });
@@ -87,7 +87,7 @@ test("revoked identity is rejected even when the staff password remains valid", 
   try {
     repository.revoke({ tenantId: "tenant-a", staffId: "staff-original-id-001", revokedAt: assignedAt });
     const result = authenticateStaffBySignInId({
-      repository, signInId: "AKTA000017", password: "correct-password", tenantId: "tenant-a",
+      repository, signInId: "AKTA000014", password: "correct-password", tenantId: "tenant-a",
       verifyPassword: verify,
     });
     assert.deepEqual(result, { ok: false, reason: "IDENTITY_NOT_FOUND" });
@@ -99,7 +99,7 @@ test("inactive staff is rejected after a previously active identity is disabled"
   try {
     db.prepare("UPDATE staff_members SET active = 0 WHERE id = ?").run("staff-original-id-001");
     const result = authenticateStaffBySignInId({
-      repository, signInId: "AKTA000017", password: "correct-password", tenantId: "tenant-a",
+      repository, signInId: "AKTA000014", password: "correct-password", tenantId: "tenant-a",
       verifyPassword: verify,
     });
     assert.deepEqual(result, { ok: false, reason: "STAFF_INACTIVE" });
@@ -110,11 +110,11 @@ test("tenant mismatch and missing tenant context fail closed", () => {
   const { db, repository } = setup();
   try {
     const wrongTenant = authenticateStaffBySignInId({
-      repository, signInId: "AKTA000017", password: "correct-password", tenantId: "tenant-b",
+      repository, signInId: "AKTA000014", password: "correct-password", tenantId: "tenant-b",
       verifyPassword: verify,
     });
     const blankTenant = authenticateStaffBySignInId({
-      repository, signInId: "AKTA000017", password: "correct-password", tenantId: " ",
+      repository, signInId: "AKTA000014", password: "correct-password", tenantId: " ",
       verifyPassword: verify,
     });
     assert.deepEqual(wrongTenant, { ok: false, reason: "IDENTITY_NOT_FOUND" });
