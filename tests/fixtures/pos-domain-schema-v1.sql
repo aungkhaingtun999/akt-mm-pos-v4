@@ -1,0 +1,205 @@
+-- TEST-ONLY normalized POS domain schema v1.
+-- Fresh disposable SQLite fixture only. Never apply to customer, production, Render,
+-- Neon main, Supabase, or any database containing legacy/customer data.
+-- Monetary truth uses INTEGER minor units; quantities use INTEGER milli-units.
+-- No SKU/barcode uniqueness rule is imposed pending product/restock policy approval.
+
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE tenants (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'closed')),
+  created_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE staff_members (
+  id TEXT PRIMARY KEY NOT NULL,
+  tenant_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL,
+  password_hash TEXT,
+  role TEXT NOT NULL CHECK (role IN ('store_owner', 'manager', 'cashier')),
+  active INTEGER NOT NULL CHECK (active IN (0, 1)),
+  permissions_json TEXT NOT NULL CHECK (json_valid(permissions_json) AND json_type(permissions_json) = 'object'),
+  created_at TEXT NOT NULL,
+  UNIQUE (tenant_id, id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) STRICT;
+
+CREATE UNIQUE INDEX staff_members_tenant_email_unique
+  ON staff_members (tenant_id, lower(trim(email)));
+
+CREATE TRIGGER staff_members_identity_immutable
+BEFORE UPDATE OF id, tenant_id ON staff_members
+WHEN OLD.id <> NEW.id OR OLD.tenant_id <> NEW.tenant_id
+BEGIN
+  SELECT RAISE(ABORT, 'internal staff identity and tenant binding are immutable');
+END;
+
+CREATE TRIGGER staff_members_no_delete
+BEFORE DELETE ON staff_members
+BEGIN
+  SELECT RAISE(ABORT, 'staff records are retained; deactivate instead of deleting');
+END;
+
+CREATE TABLE staff_signin_identities (
+  identity_id TEXT PRIMARY KEY NOT NULL,
+  sign_in_id TEXT NOT NULL UNIQUE CHECK (
+    length(sign_in_id) = 10
+    AND sign_in_id GLOB '[A-Z][A-Z][A-Z][A-Z][0-9][0-9][0-9][0-9][0-9][0-9]'
+  ),
+  tenant_id TEXT NOT NULL,
+  staff_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
+  format_version INTEGER NOT NULL CHECK (format_version = 1),
+  assigned_at TEXT NOT NULL,
+  revoked_at TEXT,
+  UNIQUE (tenant_id, staff_id),
+  FOREIGN KEY (tenant_id, staff_id) REFERENCES staff_members (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  CHECK ((status = 'active' AND revoked_at IS NULL) OR (status = 'revoked' AND revoked_at IS NOT NULL))
+) STRICT;
+
+CREATE TRIGGER staff_signin_identity_no_delete
+BEFORE DELETE ON staff_signin_identities
+BEGIN
+  SELECT RAISE(ABORT, 'Sign-In identity mappings are permanent; revoke instead of deleting');
+END;
+
+CREATE TRIGGER staff_signin_identity_immutable
+BEFORE UPDATE ON staff_signin_identities
+WHEN OLD.identity_id <> NEW.identity_id
+  OR OLD.sign_in_id <> NEW.sign_in_id
+  OR OLD.tenant_id <> NEW.tenant_id
+  OR OLD.staff_id <> NEW.staff_id
+  OR OLD.format_version <> NEW.format_version
+  OR OLD.assigned_at <> NEW.assigned_at
+  OR OLD.status <> 'active'
+  OR NEW.status <> 'revoked'
+  OR NEW.revoked_at IS NULL
+BEGIN
+  SELECT RAISE(ABORT, 'Sign-In identity keys are immutable; only active-to-revoked is allowed');
+END;
+
+CREATE TABLE products (
+  id TEXT PRIMARY KEY NOT NULL,
+  tenant_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  sku TEXT,
+  barcode TEXT,
+  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  created_at TEXT NOT NULL,
+  UNIQUE (tenant_id, id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) STRICT;
+
+CREATE TABLE product_variants (
+  id TEXT PRIMARY KEY NOT NULL,
+  tenant_id TEXT NOT NULL,
+  product_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  sku TEXT,
+  barcode TEXT,
+  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  UNIQUE (tenant_id, product_id, id),
+  FOREIGN KEY (tenant_id, product_id) REFERENCES products (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT
+) STRICT;
+
+CREATE TABLE orders (
+  id TEXT PRIMARY KEY NOT NULL,
+  tenant_id TEXT NOT NULL,
+  order_number TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('draft', 'paid', 'partially_refunded', 'refunded', 'voided')),
+  cashier_staff_id TEXT NOT NULL,
+  subtotal_minor INTEGER NOT NULL CHECK (subtotal_minor >= 0),
+  discount_minor INTEGER NOT NULL DEFAULT 0 CHECK (discount_minor >= 0),
+  tax_minor INTEGER NOT NULL DEFAULT 0 CHECK (tax_minor >= 0),
+  total_minor INTEGER NOT NULL CHECK (total_minor >= 0),
+  created_at TEXT NOT NULL,
+  UNIQUE (tenant_id, id),
+  UNIQUE (tenant_id, order_number),
+  FOREIGN KEY (tenant_id, cashier_staff_id) REFERENCES staff_members (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT
+) STRICT;
+
+CREATE TABLE order_lines (
+  id TEXT PRIMARY KEY NOT NULL,
+  tenant_id TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  product_id TEXT NOT NULL,
+  variant_id TEXT,
+  product_name_snapshot TEXT NOT NULL,
+  variant_name_snapshot TEXT,
+  quantity_milli INTEGER NOT NULL CHECK (quantity_milli > 0),
+  unit_price_minor INTEGER NOT NULL CHECK (unit_price_minor >= 0),
+  unit_cost_minor INTEGER NOT NULL CHECK (unit_cost_minor >= 0),
+  line_total_minor INTEGER NOT NULL CHECK (line_total_minor >= 0),
+  UNIQUE (tenant_id, id),
+  UNIQUE (tenant_id, order_id, id),
+  FOREIGN KEY (tenant_id, order_id) REFERENCES orders (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, product_id) REFERENCES products (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, product_id, variant_id) REFERENCES product_variants (tenant_id, product_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT
+) STRICT;
+
+CREATE TABLE inventory_batches (
+  id TEXT PRIMARY KEY NOT NULL,
+  tenant_id TEXT NOT NULL,
+  product_id TEXT NOT NULL,
+  variant_id TEXT,
+  received_quantity_milli INTEGER NOT NULL CHECK (received_quantity_milli > 0),
+  remaining_quantity_milli INTEGER NOT NULL CHECK (
+    remaining_quantity_milli >= 0 AND remaining_quantity_milli <= received_quantity_milli
+  ),
+  unit_cost_minor INTEGER NOT NULL CHECK (unit_cost_minor >= 0),
+  received_at TEXT NOT NULL,
+  UNIQUE (tenant_id, id),
+  FOREIGN KEY (tenant_id, product_id) REFERENCES products (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, product_id, variant_id) REFERENCES product_variants (tenant_id, product_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT
+) STRICT;
+
+CREATE TABLE inventory_batch_allocations (
+  id TEXT PRIMARY KEY NOT NULL,
+  tenant_id TEXT NOT NULL,
+  order_line_id TEXT NOT NULL,
+  batch_id TEXT NOT NULL,
+  quantity_milli INTEGER NOT NULL CHECK (quantity_milli > 0),
+  unit_cost_minor INTEGER NOT NULL CHECK (unit_cost_minor >= 0),
+  extended_cost_minor INTEGER NOT NULL CHECK (extended_cost_minor >= 0),
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (tenant_id, order_line_id) REFERENCES order_lines (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, batch_id) REFERENCES inventory_batches (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT
+) STRICT;
+
+CREATE TABLE item_ledger_entries (
+  id TEXT PRIMARY KEY NOT NULL,
+  tenant_id TEXT NOT NULL,
+  product_id TEXT NOT NULL,
+  batch_id TEXT,
+  order_id TEXT,
+  order_line_id TEXT,
+  movement_type TEXT NOT NULL CHECK (movement_type IN ('receipt', 'sale', 'refund', 'adjustment', 'transfer')),
+  quantity_delta_milli INTEGER NOT NULL CHECK (quantity_delta_milli <> 0),
+  unit_cost_minor INTEGER CHECK (unit_cost_minor IS NULL OR unit_cost_minor >= 0),
+  actor_staff_id TEXT,
+  actor_name_snapshot TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (tenant_id, product_id) REFERENCES products (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, batch_id) REFERENCES inventory_batches (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, order_id) REFERENCES orders (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, order_line_id) REFERENCES order_lines (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, actor_staff_id) REFERENCES staff_members (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT
+) STRICT;

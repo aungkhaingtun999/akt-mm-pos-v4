@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+
+const schema = readFileSync(new URL('./fixtures/pos-domain-schema-v1.sql', import.meta.url), 'utf8');
+
+function database(): DatabaseSync {
+  const db = new DatabaseSync(':memory:', { enableForeignKeyConstraints: true });
+  db.exec('PRAGMA foreign_keys = ON;');
+  db.exec(schema);
+  return db;
+}
+
+function seedTenantAndStaff(db: DatabaseSync, tenantId = 'tenant-a', staffId = 'stf-original'): void {
+  db.prepare('INSERT INTO tenants (id, name, created_at) VALUES (?, ?, ?)').run(tenantId, 'Tenant A', '2026-12-19T00:00:00.000Z');
+  db.prepare(`
+    INSERT INTO staff_members
+      (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+    VALUES (?, ?, 'Cashier A', 'cashier@example.invalid', 'hash-byte-for-byte', 'cashier', 1, '{}', '2026-12-19T00:00:00.000Z')
+  `).run(staffId, tenantId);
+}
+
+function seedCatalog(db: DatabaseSync, tenantId = 'tenant-a'): void {
+  db.prepare('INSERT INTO products (id, tenant_id, name, created_at) VALUES (?, ?, ?, ?)').run('product-a', tenantId, 'Tea', '2026-12-19T00:00:00.000Z');
+  db.prepare('INSERT INTO product_variants (id, tenant_id, product_id, name) VALUES (?, ?, ?, ?)').run('variant-a', tenantId, 'product-a', 'Large');
+}
+
+function seedOrder(db: DatabaseSync, tenantId = 'tenant-a', orderId = 'order-a'): void {
+  db.prepare(`
+    INSERT INTO orders
+      (id, tenant_id, order_number, status, cashier_staff_id, subtotal_minor, total_minor, created_at)
+    VALUES (?, ?, ?, 'paid', 'stf-original', 2500, 2500, '2026-12-19T00:00:00.000Z')
+  `).run(orderId, tenantId, orderId);
+}
+
+test('test-only normalized schema creates tenant-safe core domain tables', () => {
+  const db = database();
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>;
+    for (const expected of [
+      'tenants', 'staff_members', 'staff_signin_identities', 'products',
+      'product_variants', 'orders', 'order_lines', 'inventory_batches',
+      'inventory_batch_allocations', 'item_ledger_entries',
+    ]) assert.ok(tables.some((row) => row.name === expected), `missing table: ${expected}`);
+    assert.equal((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('composite tenant foreign keys reject cross-tenant staff and order references', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare('INSERT INTO tenants (id, name, created_at) VALUES (?, ?, ?)').run('tenant-b', 'Tenant B', '2026-12-19T00:00:00.000Z');
+    assert.throws(() => db.prepare(`
+      INSERT INTO orders
+        (id, tenant_id, order_number, status, cashier_staff_id, subtotal_minor, total_minor, created_at)
+      VALUES ('bad-order', 'tenant-b', 'B-1', 'paid', 'stf-original', 100, 100, '2026-12-19T00:00:00.000Z')
+    `).run(), /FOREIGN KEY constraint failed/);
+    assert.equal((db.prepare('SELECT COUNT(*) AS count FROM orders').get() as { count: number }).count, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test('Sign-In ID mapping and revocation preserve internal Staff ID, password hash and order history', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedOrder(db);
+    db.prepare(`
+      INSERT INTO staff_signin_identities
+        (identity_id, sign_in_id, tenant_id, staff_id, format_version, assigned_at)
+      VALUES ('identity-1', 'ABCX000011', 'tenant-a', 'stf-original', 1, '2026-12-19T00:00:00.000Z')
+    `).run();
+
+    const before = db.prepare('SELECT id, password_hash FROM staff_members WHERE id = ?').get('stf-original') as { id: string; password_hash: string };
+    db.prepare("UPDATE staff_signin_identities SET status = 'revoked', revoked_at = ? WHERE identity_id = ?")
+      .run('2026-12-19T01:00:00.000Z', 'identity-1');
+
+    const after = db.prepare('SELECT id, password_hash FROM staff_members WHERE id = ?').get('stf-original') as { id: string; password_hash: string };
+    const order = db.prepare('SELECT cashier_staff_id FROM orders WHERE id = ?').get('order-a') as { cashier_staff_id: string };
+    assert.deepEqual(after, before);
+    assert.equal(after.id, 'stf-original');
+    assert.equal(after.password_hash, 'hash-byte-for-byte');
+    assert.equal(order.cashier_staff_id, 'stf-original');
+    assert.throws(() => db.prepare("UPDATE staff_members SET id = 'new-id' WHERE id = 'stf-original'").run(), /immutable/);
+    assert.throws(() => db.prepare("DELETE FROM staff_members WHERE id = 'stf-original'").run(), /deactivate/);
+  } finally {
+    db.close();
+  }
+});
+
+test('product variants, orders, batches and allocations cannot cross tenant boundaries', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCatalog(db);
+    seedOrder(db);
+    db.prepare(`
+      INSERT INTO order_lines
+        (id, tenant_id, order_id, product_id, variant_id, product_name_snapshot,
+         variant_name_snapshot, quantity_milli, unit_price_minor, unit_cost_minor, line_total_minor)
+      VALUES ('line-a', 'tenant-a', 'order-a', 'product-a', 'variant-a', 'Tea',
+              'Large', 1000, 2500, 1000, 2500)
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_batches
+        (id, tenant_id, product_id, variant_id, received_quantity_milli,
+         remaining_quantity_milli, unit_cost_minor, received_at)
+      VALUES ('batch-a', 'tenant-a', 'product-a', 'variant-a', 5000, 4000, 1000, '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_batch_allocations
+        (id, tenant_id, order_line_id, batch_id, quantity_milli, unit_cost_minor, extended_cost_minor, created_at)
+      VALUES ('allocation-a', 'tenant-a', 'line-a', 'batch-a', 1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
+    `).run();
+
+    db.prepare('INSERT INTO tenants (id, name, created_at) VALUES (?, ?, ?)').run('tenant-b', 'Tenant B', '2026-12-19T00:00:00.000Z');
+    assert.throws(() => db.prepare(`
+      INSERT INTO inventory_batch_allocations
+        (id, tenant_id, order_line_id, batch_id, quantity_milli, unit_cost_minor, extended_cost_minor, created_at)
+      VALUES ('bad-allocation', 'tenant-b', 'line-a', 'batch-a', 1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
+    `).run(), /FOREIGN KEY constraint failed/);
+    assert.equal((db.prepare('SELECT COUNT(*) AS count FROM inventory_batch_allocations').get() as { count: number }).count, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('money and quantity columns reject floating point values', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCatalog(db);
+    seedOrder(db);
+    assert.throws(() => db.prepare(`
+      INSERT INTO order_lines
+        (id, tenant_id, order_id, product_id, product_name_snapshot, quantity_milli,
+         unit_price_minor, unit_cost_minor, line_total_minor)
+      VALUES ('fractional-line', 'tenant-a', 'order-a', 'product-a', 'Tea', 1000, 12.5, 10, 12)
+    `).run(), /cannot store REAL value in INTEGER column|cannot store REAL/);
+    assert.throws(() => db.prepare(`
+      INSERT INTO order_lines
+        (id, tenant_id, order_id, product_id, product_name_snapshot, quantity_milli,
+         unit_price_minor, unit_cost_minor, line_total_minor)
+      VALUES ('fractional-qty', 'tenant-a', 'order-a', 'product-a', 'Tea', 1.5, 12, 10, 12)
+    `).run(), /cannot store REAL value in INTEGER column|cannot store REAL/);
+  } finally {
+    db.close();
+  }
+});
+
+test('checkout domain rows roll back atomically when the ledger write fails', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCatalog(db);
+    db.exec(`
+      CREATE TRIGGER reject_test_ledger_insert
+      BEFORE INSERT ON item_ledger_entries
+      BEGIN
+        SELECT RAISE(ABORT, 'injected ledger failure');
+      END;
+    `);
+
+    assert.throws(() => {
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        seedOrder(db);
+        db.prepare(`
+          INSERT INTO order_lines
+            (id, tenant_id, order_id, product_id, product_name_snapshot, quantity_milli,
+             unit_price_minor, unit_cost_minor, line_total_minor)
+          VALUES ('line-rollback', 'tenant-a', 'order-a', 'product-a', 'Tea', 1000, 2500, 1000, 2500)
+        `).run();
+        db.prepare(`
+          INSERT INTO inventory_batches
+            (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli, unit_cost_minor, received_at)
+          VALUES ('batch-rollback', 'tenant-a', 'product-a', 5000, 4000, 1000, '2026-12-19T00:00:00.000Z')
+        `).run();
+        db.prepare(`
+          INSERT INTO inventory_batch_allocations
+            (id, tenant_id, order_line_id, batch_id, quantity_milli, unit_cost_minor, extended_cost_minor, created_at)
+          VALUES ('allocation-rollback', 'tenant-a', 'line-rollback', 'batch-rollback', 1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
+        `).run();
+        db.prepare(`
+          INSERT INTO item_ledger_entries
+            (id, tenant_id, product_id, batch_id, order_id, order_line_id, movement_type,
+             quantity_delta_milli, unit_cost_minor, actor_staff_id, actor_name_snapshot, created_at)
+          VALUES ('ledger-rollback', 'tenant-a', 'product-a', 'batch-rollback', 'order-a',
+                  'line-rollback', 'sale', -1000, 1000, 'stf-original', 'Cashier A', '2026-12-19T00:00:00.000Z')
+        `).run();
+        db.exec('COMMIT;');
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+    }, /injected ledger failure/);
+
+    for (const table of ['orders', 'order_lines', 'inventory_batches', 'inventory_batch_allocations', 'item_ledger_entries']) {
+      assert.equal((db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count, 0, table);
+    }
+  } finally {
+    db.close();
+  }
+});
