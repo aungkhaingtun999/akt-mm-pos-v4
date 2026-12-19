@@ -158,20 +158,17 @@ export class PostgresStaffOfflineSyncRepository implements StaffOfflineSyncRepos
           || lease.signed_lease_sha256.trim() !== leaseDigest) {
           return { status: 'quarantined', reasonCode: 'LEASE_INVALID' };
         }
-        if (lease.revoked_at !== null) {
-          return { status: 'quarantined', reasonCode: 'LEASE_REVOKED' };
-        }
         if (!lease.issued_at_valid) {
           return { status: 'quarantined', reasonCode: 'LEASE_INVALID' };
-        }
-        if (!lease.lease_current) {
-          return { status: 'quarantined', reasonCode: 'LEASE_EXPIRED' };
         }
         if (request.serialNumber < Number(lease.serial_start)
           || request.serialNumber > Number(lease.serial_end)) {
           return { status: 'quarantined', reasonCode: 'SERIAL_OUTSIDE_LEASE' };
         }
 
+        // A receipt accepted while the lease was valid remains immutable
+        // evidence. Exact retries may retrieve it after later expiry/revocation;
+        // those lease states must still block any NEW receipt.
         const existing = await tx.query<ReceiptRow>(
           `
             SELECT receipt_id, tenant_id, device_id, request_id, reservation_id,
@@ -194,6 +191,13 @@ export class PostgresStaffOfflineSyncRepository implements StaffOfflineSyncRepos
             receiptId: row.receipt_id,
             payloadSha256,
           };
+        }
+
+        if (lease.revoked_at !== null) {
+          return { status: 'quarantined', reasonCode: 'LEASE_REVOKED' };
+        }
+        if (!lease.lease_current) {
+          return { status: 'quarantined', reasonCode: 'LEASE_EXPIRED' };
         }
 
         // The lease issuer must pre-claim every serial in its range as
