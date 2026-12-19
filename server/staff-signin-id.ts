@@ -14,8 +14,8 @@ const SIGN_IN_ID_PATTERN = /^[A-Z]{4}[0-9]{6}$/u;
 const PAYLOAD_PATTERN = /^[A-Z]{4}[0-9]{5}$/u;
 
 /**
- * Compose the agreed structure using a check digit supplied by a separately
- * approved algorithm. No checksum is inferred or validated here.
+ * Compose the agreed structure and calculate its approved MOD-10 digit.
+ * If a caller supplies a digit for compatibility, it must match the calculation.
  */
 export function createStaffSignInId(
   phoneticPrefix: string,
@@ -48,14 +48,14 @@ export function createStaffSignInId(
   return `${payload}${checkDigit}`;
 }
 
-/** Normalize and validate structure only; checksum validation is intentionally deferred. */
+/** Normalize and validate the ten-character structure; use isStaffSignInCheckDigitValid for MOD-10 verification. */
 export function normalizeStaffSignInId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toUpperCase();
   return SIGN_IN_ID_PATTERN.test(normalized) ? normalized : null;
 }
 
-/** Validate the agreed 10-character structure only, not the unapproved checksum. */
+/** Validate the agreed 10-character structure only; this helper is retained for compatibility. */
 export function isValidStaffSignInId(value: unknown): value is string {
   return normalizeStaffSignInId(value) !== null;
 }
