@@ -154,3 +154,17 @@ test("invalid operation IDs and invalid Sign-In IDs fail closed", () => {
     assert.throws(() => service.listPending(501), /1 to 500/u);
   } finally { db.close(); }
 });
+
+
+test("outbox assignment rejects a structurally valid but checksum-invalid Sign-In ID", () => {
+  const { db, service } = setup();
+  try {
+    assert.throws(() => service.assignAndEnqueue({
+      operationId: "bad-check-digit", tenantId: "tenant-a",
+      staffId: "stf_stable_001", signInId: "AKTA000017", assignedAt,
+    }), /MOD-10 check digit is invalid/u);
+    assert.equal(service.listPending().length, 0);
+    const count = db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get() as { count: number };
+    assert.equal(count.count, 0);
+  } finally { db.close(); }
+});
