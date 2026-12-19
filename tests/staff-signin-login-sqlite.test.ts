@@ -41,7 +41,7 @@ test("Sign-In ID login returns existing StaffMember.id and never exposes passwor
   const { db, repository } = setup();
   try {
     const result = authenticateStaffBySignInId({
-      repository, signInId: "akta000017", password: "correct-password", tenantId: "tenant-a",
+      repository, signInId: "akta000014", password: "correct-password", tenantId: "tenant-a",
       verifyPassword: verify,
     });
     assert.equal(result.ok, true);
