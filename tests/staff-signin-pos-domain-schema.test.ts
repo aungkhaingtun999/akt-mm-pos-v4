@@ -307,9 +307,9 @@ test('staff ID assignment and Sign-In ID revocation preserve shifts, maker-check
       session: db.prepare('SELECT subject_staff_id FROM staff_auth_sessions WHERE id = ?').get('session-1'),
     };
     assert.deepEqual(after, before);
-    assert.equal(after.staff.id, 'stf-original');
-    assert.equal(after.staff.tenant_id, 'tenant-a');
-    assert.equal(after.staff.password_hash, 'hash-byte-for-byte');
+    assert.equal(after.staff?.id, 'stf-original');
+    assert.equal(after.staff?.tenant_id, 'tenant-a');
+    assert.equal(after.staff?.password_hash, 'hash-byte-for-byte');
     assert.deepEqual(after.shift, { cashier_staff_id: 'stf-original' });
     assert.deepEqual(after.approval, { maker_staff_id: 'stf-original', checker_staff_id: 'stf-checker' });
     assert.deepEqual(after.audit, { actor_staff_id: 'stf-original', actor_name_snapshot: 'Cashier A' });
