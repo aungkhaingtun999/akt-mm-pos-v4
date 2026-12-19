@@ -52,7 +52,7 @@ The payload must use the versioned AES-256-GCM envelope shape `v1.<12-byte nonce
 
 ## Verification
 
-- Seven synthetic contract tests were added for valid receipt delegation, serial range rejection, lease/device mismatch, forged device proof rejection, plaintext-like payload rejection, repository failure retry behavior, and idempotent receipt propagation.
+- Eight synthetic contract tests were added for valid receipt delegation, serial range rejection, lease/device mismatch, forged device proof rejection, ciphertext substitution rejection, plaintext-like payload rejection, repository failure retry behavior, and idempotent receipt propagation.
 - The test command was updated but has not been executed in a checked-out environment.
 - Typecheck, full build, actual PostgreSQL concurrency, encrypted-payload round trip, and app integration are not verified.
 
