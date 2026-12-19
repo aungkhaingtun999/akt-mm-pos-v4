@@ -250,7 +250,7 @@ test('staff ID assignment and Sign-In ID revocation preserve shifts, maker-check
       INSERT INTO staff_members
         (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
       VALUES ('stf-checker', 'tenant-a', 'Manager B', 'manager@example.invalid', 'checker-hash',
-              'manager', 1, '{}', '2026-12-19T00:00:00.000Z')
+              'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
     `).run();
     db.prepare(`
       INSERT INTO shift_sessions
@@ -346,7 +346,7 @@ test('approval requests allow one pending decision and reject terminal-state rew
       INSERT INTO staff_members
         (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
       VALUES ('stf-checker', 'tenant-a', 'Manager B', 'manager@example.invalid', 'checker-hash',
-              'manager', 1, '{}', '2026-12-19T00:00:00.000Z')
+              'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
     `).run();
     db.prepare(`
       INSERT INTO inventory_approval_requests
@@ -403,7 +403,7 @@ test('only one checker can win a pending approval decision and write its audit e
       db.prepare(`
         INSERT INTO staff_members
           (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
-        VALUES (?, 'tenant-a', ?, ?, 'checker-hash', 'manager', 1, '{}', '2026-12-19T00:00:00.000Z')
+        VALUES (?, 'tenant-a', ?, ?, 'checker-hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
       `).run(id, name, email);
     }
     db.prepare(`
@@ -495,7 +495,7 @@ test('approved stock adjustment commits its stock, approval, ledger and audit ro
   try {
     seedTenantAndStaff(db);
     seedCatalog(db);
-    db.prepare("INSERT INTO staff_members (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at) VALUES ('checker-ok', 'tenant-a', 'Manager', 'manager-ok@example.invalid', 'hash', 'manager', 1, '{}', '2026-12-19T00:00:00.000Z')").run();
+    db.prepare("INSERT INTO staff_members (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at) VALUES ('checker-ok', 'tenant-a', 'Manager', 'manager-ok@example.invalid', 'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')").run();
     db.prepare("INSERT INTO inventory_batches (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli, unit_cost_minor, received_at) VALUES ('batch-ok', 'tenant-a', 'product-a', 5000, 3000, 1000, '2026-12-19T00:00:00.000Z')").run();
     db.prepare("INSERT INTO inventory_approval_requests (id, tenant_id, maker_staff_id, status, request_payload_json, created_at) VALUES ('approval-ok', 'tenant-a', 'stf-original', 'pending', '{}', '2026-12-19T01:00:00.000Z')").run();
 
@@ -531,7 +531,7 @@ test('approved stock adjustment, ledger and audit roll back together on ledger f
       INSERT INTO staff_members
         (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
       VALUES ('stf-stock-checker', 'tenant-a', 'Stock Manager', 'stock-manager@example.invalid',
-              'checker-hash', 'manager', 1, '{}', '2026-12-19T00:00:00.000Z')
+              'checker-hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
     `).run();
     db.prepare(`
       INSERT INTO inventory_batches
@@ -622,7 +622,7 @@ test('maker-checker approval and audit event roll back together when audit write
       INSERT INTO staff_members
         (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
       VALUES ('stf-checker', 'tenant-a', 'Manager B', 'manager@example.invalid', 'checker-hash',
-              'manager', 1, '{}', '2026-12-19T00:00:00.000Z')
+              'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
     `).run();
     db.prepare(`
       INSERT INTO inventory_approval_requests
