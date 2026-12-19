@@ -28,7 +28,7 @@ The pure service:
 5. verifies the Ed25519 signature using the pinned server public key;
 6. hashes the ciphertext and delegates the atomic idempotency/uniqueness decision to a repository.
 
-The repository contract requires a single authoritative database transaction with unique constraints for request, reservation, global serial and tenant/local-staff reference. Exact retries return the original receipt; mismatched retries return a quarantine conflict. Do not implement this with a process-local map or mutex.
+The repository contract requires a single authoritative database transaction with unique constraints for request, reservation, global serial and tenant/local-staff reference. It must also verify that the lease exists in the authoritative lease registry and apply its revocation / late-sync policy. Exact retries return the original receipt; mismatched retries return a quarantine conflict. Do not implement this with a process-local map or mutex.
 
 ## Deliberately not creating a StaffMember
 
@@ -47,11 +47,12 @@ The payload must use the versioned AES-256-GCM envelope shape `v1.<12-byte nonce
 - A signed lease proves server authorization of a serial range, not that a particular serial was consumed before expiry. Stronger proof requires a trusted device monotonic counter / hardware-backed key policy or a deliberately chosen server reconciliation policy.
 - Lease revocation cannot reach a disconnected device. The authoritative repository must check server-side lease status and apply a documented late-sync/revocation policy.
 - Ciphertext is treated as an opaque, versioned AES-256-GCM envelope. This module checks its shape only; it does not authenticate the GCM tag, encrypt/decrypt, validate the plaintext schema, or manage encryption keys. The repository/decryption boundary must authenticate the tag before trusting any plaintext.
-- No real PostgreSQL repository exists yet. All global uniqueness, revocation checks and idempotency guarantees depend on the future database transaction and constraints.
+- The device proof binds request ID, reservation ID, lease, tenant, device fingerprint, serial, local staff reference, ciphertext digest and timestamp. The public key must come from the authoritative registered-device store, not from the request.
+- No real PostgreSQL repository or registered-device resolver exists yet. All global uniqueness, revocation checks and idempotency guarantees depend on the future database transaction and constraints.
 
 ## Verification
 
-- Six synthetic contract tests were added for valid receipt delegation, serial range rejection, lease/device mismatch, plaintext-like payload rejection, repository failure retry behavior, and idempotent receipt propagation.
+- Seven synthetic contract tests were added for valid receipt delegation, serial range rejection, lease/device mismatch, forged device proof rejection, plaintext-like payload rejection, repository failure retry behavior, and idempotent receipt propagation.
 - The test command was updated but has not been executed in a checked-out environment.
 - Typecheck, full build, actual PostgreSQL concurrency, encrypted-payload round trip, and app integration are not verified.
 
