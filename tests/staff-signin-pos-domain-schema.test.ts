@@ -513,6 +513,127 @@ test('approval audit event must match tenant, decision, checker and decision tim
   }
 });
 
+test('approval audit rejects wrong tenant, action, entity and decision timestamp', () => {
+  const scenarios = [
+    {
+      name: 'wrong tenant',
+      auditTenant: 'tenant-b',
+      auditActor: 'stf-checker-b',
+      action: 'inventory.approval.approve',
+      entityType: 'inventory_approval_request',
+      entityId: 'approval-audit-mismatch',
+      createdAt: '2026-12-19T01:10:00.000Z',
+      expected: /FOREIGN KEY constraint failed/,
+    },
+    {
+      name: 'wrong action',
+      auditTenant: 'tenant-a',
+      auditActor: 'stf-audit-checker',
+      action: 'inventory.approval.reject',
+      entityType: 'inventory_approval_request',
+      entityId: 'approval-audit-mismatch',
+      createdAt: '2026-12-19T01:10:00.000Z',
+      expected: /approval audit event does not match the terminal decision/,
+    },
+    {
+      name: 'wrong entity type',
+      auditTenant: 'tenant-a',
+      auditActor: 'stf-audit-checker',
+      action: 'inventory.approval.approve',
+      entityType: 'product',
+      entityId: 'approval-audit-mismatch',
+      createdAt: '2026-12-19T01:10:00.000Z',
+      expected: /approval audit event does not match the terminal decision/,
+    },
+    {
+      name: 'wrong entity ID',
+      auditTenant: 'tenant-a',
+      auditActor: 'stf-audit-checker',
+      action: 'inventory.approval.approve',
+      entityType: 'inventory_approval_request',
+      entityId: 'some-other-approval',
+      createdAt: '2026-12-19T01:10:00.000Z',
+      expected: /approval audit event does not match the terminal decision/,
+    },
+    {
+      name: 'wrong decision timestamp',
+      auditTenant: 'tenant-a',
+      auditActor: 'stf-audit-checker',
+      action: 'inventory.approval.approve',
+      entityType: 'inventory_approval_request',
+      entityId: 'approval-audit-mismatch',
+      createdAt: '2026-12-19T01:11:00.000Z',
+      expected: /approval audit event does not match the terminal decision/,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    const db = database();
+    try {
+      seedTenantAndStaff(db);
+      db.prepare(`
+        INSERT INTO staff_members
+          (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+        VALUES ('stf-audit-checker', 'tenant-a', 'Manager', 'audit-manager@example.invalid',
+                'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+      `).run();
+      if (scenario.auditTenant === 'tenant-b') {
+        db.prepare("INSERT INTO tenants (id, name, created_at) VALUES ('tenant-b', 'Tenant B', '2026-12-19T00:00:00.000Z')").run();
+        db.prepare(`
+          INSERT INTO staff_members
+            (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+          VALUES ('stf-checker-b', 'tenant-b', 'Manager B', 'manager-b@example.invalid',
+                  'hash-b', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+        `).run();
+      }
+      db.prepare(`
+        INSERT INTO inventory_approval_requests
+          (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+        VALUES ('approval-audit-mismatch', 'tenant-a', 'stf-original', 'pending', '{}',
+                '2026-12-19T01:00:00.000Z')
+      `).run();
+
+      assert.throws(() => {
+        db.exec('BEGIN IMMEDIATE;');
+        try {
+          db.prepare(`
+            UPDATE inventory_approval_requests
+            SET checker_staff_id = 'stf-audit-checker', status = 'approved',
+                decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-mismatch'
+            WHERE id = 'approval-audit-mismatch' AND status = 'pending'
+          `).run();
+          db.prepare(`
+            INSERT INTO admin_audit_logs
+              (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+               action, entity_type, entity_id, details_json, created_at)
+            VALUES ('audit-mismatch', ?, ?, 'Manager', 'manager', ?, ?, ?, '{}', ?)
+          `).run(
+            scenario.auditTenant,
+            scenario.auditActor,
+            scenario.action,
+            scenario.entityType,
+            scenario.entityId,
+            scenario.createdAt,
+          );
+          db.exec('COMMIT;');
+        } catch (error) {
+          db.exec('ROLLBACK;');
+          throw error;
+        }
+      }, scenario.expected, scenario.name);
+
+      assert.equal(
+        (db.prepare("SELECT status FROM inventory_approval_requests WHERE id = 'approval-audit-mismatch'").get() as { status: string }).status,
+        'pending',
+        scenario.name,
+      );
+      assert.equal((db.prepare("SELECT COUNT(*) AS count FROM admin_audit_logs WHERE id = 'audit-mismatch'").get() as { count: number }).count, 0, scenario.name);
+    } finally {
+      db.close();
+    }
+  }
+});
+
 test('rejected approval requires its matching rejection audit event', () => {
   const db = database();
   try {
