@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import {
   verifyStaffSignInLease,
   type SignedStaffSignInLease,
+  type SignedStaffOfflineReservationProof,
+  verifyStaffOfflineReservationProof,
 } from './staff-signin-lease.ts';
 
 export interface StaffOfflineSyncRequest {
@@ -12,6 +14,7 @@ export interface StaffOfflineSyncRequest {
   deviceId: string;
   devicePublicKeyFingerprint: string;
   lease: SignedStaffSignInLease;
+  deviceProof: SignedStaffOfflineReservationProof;
   serialNumber: number;
   localStaffRef: string;
   /** Authenticated ciphertext only; plaintext staff data and password hashes are forbidden. */
@@ -34,6 +37,11 @@ export type StaffOfflineSyncQuarantineCode =
   | 'STAFF_REFERENCE_CONFLICT'
   | 'PAYLOAD_INVALID'
   | 'SERIAL_ALREADY_CLAIMED';
+
+export interface StaffOfflineDeviceKeyResolver {
+  /** Return only the currently registered public key for this exact device binding. */
+  resolve(input: { tenantId: string; deviceId: string; fingerprint: string }): Promise<string | Buffer | null>;
+}
 
 export interface StaffOfflineSyncRepository {
   /**
@@ -104,6 +112,7 @@ export async function reconcileOfflineStaffReservation(
   request: StaffOfflineSyncRequest,
   pinnedServerPublicKey: string | Buffer,
   repository: StaffOfflineSyncRepository,
+  deviceKeys: StaffOfflineDeviceKeyResolver,
 ): Promise<StaffOfflineSyncDecision> {
   const invalid = validateRequest(request);
   if (invalid) return { status: 'quarantined', reasonCode: invalid };
@@ -124,6 +133,31 @@ export async function reconcileOfflineStaffReservation(
   const payloadSha256 = createHash('sha256')
     .update(request.pendingStaffPayloadCiphertext, 'utf8')
     .digest('hex');
+
+  const registeredDeviceKey = await deviceKeys.resolve({
+    tenantId: request.tenantId,
+    deviceId: request.deviceId,
+    fingerprint: request.devicePublicKeyFingerprint,
+  });
+  if (!registeredDeviceKey) {
+    return { status: 'quarantined', reasonCode: 'DEVICE_BINDING_MISMATCH' };
+  }
+  const proofExpected = {
+    version: 1 as const,
+    requestId: request.requestId,
+    reservationId: request.reservationId,
+    leaseId: request.leaseId,
+    tenantId: request.tenantId,
+    deviceId: request.deviceId,
+    devicePublicKeyFingerprint: request.devicePublicKeyFingerprint,
+    serialNumber: request.serialNumber,
+    localStaffRef: request.localStaffRef,
+    payloadSha256,
+    createdAtMs: request.createdAtMs,
+  };
+  if (!verifyStaffOfflineReservationProof(request.deviceProof, registeredDeviceKey, proofExpected)) {
+    return { status: 'quarantined', reasonCode: 'DEVICE_BINDING_MISMATCH' };
+  }
 
   try {
     return await repository.reconcile({ request, payloadSha256 });
