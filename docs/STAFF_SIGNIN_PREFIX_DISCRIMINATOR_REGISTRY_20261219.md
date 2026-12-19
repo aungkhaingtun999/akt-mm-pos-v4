@@ -29,7 +29,7 @@ Assignments are permanent in this draft. Deactivating a staff member does not fr
 - Confirm that discriminator uniqueness is intended globally per phonetic prefix, not separately per tenant. This draft uses global uniqueness because the Sign-In ID serial namespace is global.
 - Confirm that the existing tenant/staff key pair is the desired stable identity binding. It does not replace or modify the internal staff ID.
 - Review who is authorized to append prefix approval/rejection events. This draft defines the event table but deliberately does not add an approval API or grant policies.
-- PostgreSQL integration and concurrent transaction tests remain outstanding. The advisory-lock implementation has not been executed against PostgreSQL.
+- PostgreSQL integration and concurrent transaction tests remain outstanding. Both the review-event writer and allocator use the same prefix lock, preventing a review-status change from racing through an allocation. The advisory-lock implementation has not been executed against PostgreSQL.
 - The proposed MOD-10 check digit remains unconfirmed and is not part of this registry allocator.
 
 ## Not production-ready
