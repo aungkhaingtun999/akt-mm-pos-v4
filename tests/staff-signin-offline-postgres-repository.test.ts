@@ -89,6 +89,7 @@ class FakePgProvider implements StaffOfflinePgTransactionProvider {
   rolledBack = false;
   committed = false;
   mode: 'accept' | 'claim-conflict' | 'existing-exact' | 'existing-mismatch'
+    | 'existing-exact-expired' | 'existing-exact-revoked'
     | 'lease-expired' | 'lease-revoked' | 'lease-unknown' = 'accept';
 
   async transaction<T>(work: (connection: StaffOfflinePgConnection) => Promise<T>): Promise<T> {
@@ -107,13 +108,17 @@ class FakePgProvider implements StaffOfflinePgTransactionProvider {
               issued_at: new Date(leasePayload.issuedAtMs).toISOString(),
               expires_at: new Date(leasePayload.expiresAtMs).toISOString(),
               signed_lease_sha256: leaseDigest,
-              revoked_at: this.mode === 'lease-revoked' ? new Date().toISOString() : null,
+              revoked_at: this.mode === 'lease-revoked' || this.mode === 'existing-exact-revoked'
+                ? new Date().toISOString() : null,
               issued_at_valid: true,
-              lease_current: this.mode !== 'lease-expired',
+              lease_current: this.mode !== 'lease-expired' && this.mode !== 'existing-exact-expired',
             }] as unknown as Row[] };
           }
           if (sql.includes('FROM public.staff_signin_offline_sync_receipts')) {
-            if (this.mode === 'existing-exact') return { rows: [receiptRow() as unknown as Row] };
+            if (this.mode === 'existing-exact' || this.mode === 'existing-exact-expired'
+              || this.mode === 'existing-exact-revoked') {
+              return { rows: [receiptRow() as unknown as Row] };
+            }
             if (this.mode === 'existing-mismatch') {
               return { rows: [receiptRow({ payload_sha256: 'f'.repeat(64) }) as unknown as Row] };
             }
@@ -169,6 +174,30 @@ test('Postgres repository commits an accepted receipt after serial claim', async
 test('Postgres repository returns the original receipt for an exact retry', async () => {
   const db = new FakePgProvider();
   db.mode = 'existing-exact';
+  const repo = new PostgresStaffOfflineSyncRepository(db);
+  const result = await repo.reconcile({ request, payloadSha256 });
+  assert.deepEqual(result, {
+    status: 'already_received',
+    receiptId: 'receipt-001',
+    payloadSha256,
+  });
+});
+
+test('Postgres repository returns exact prior receipt after lease expiry', async () => {
+  const db = new FakePgProvider();
+  db.mode = 'existing-exact-expired';
+  const repo = new PostgresStaffOfflineSyncRepository(db);
+  const result = await repo.reconcile({ request, payloadSha256 });
+  assert.deepEqual(result, {
+    status: 'already_received',
+    receiptId: 'receipt-001',
+    payloadSha256,
+  });
+});
+
+test('Postgres repository returns exact prior receipt after lease revocation', async () => {
+  const db = new FakePgProvider();
+  db.mode = 'existing-exact-revoked';
   const repo = new PostgresStaffOfflineSyncRepository(db);
   const result = await repo.reconcile({ request, payloadSha256 });
   assert.deepEqual(result, {
