@@ -1,6 +1,6 @@
 # Staff Sign-In ID — Implementation Design (2026-12-19)
 
-Status: Stage 1 implemented — pure ID composition/validation helpers and unit tests. Stage 2 allocator/lease architecture documented separately; no allocator runtime or database schema has been implemented. No live data, credentials, login integration, database, or deployment changed.
+Status: Approved MOD-10 calculation/generation/verification implemented and covered by tests. Checksum enforcement is wired into the isolated login resolvers, SQLite test-stage assignment/outbox services, and Supabase snapshot validation. Admin assignment API/UI and authoritative serial allocator/lease runtime remain unimplemented. No live data, credentials, production database, or deployment changed.
 
 ## Scope and invariants
 
@@ -58,10 +58,10 @@ See [STAFF_SIGNIN_ID_SERIAL_LEASE_DESIGN_20261219.md](./STAFF_SIGNIN_ID_SERIAL_L
 
 ## Safe implementation sequence
 
-1. Implement and test the approved pure format/normalization/check-digit helpers (MOD-10 calculation/generation/verification completed on the isolated branch; CI validation pending).
+1. Implement and test the approved pure format/normalization/check-digit helpers and enforce checksum validation at login resolution, test-stage assignment/outbox, and cloud snapshot validation (implemented on the isolated branch; latest CI validation pending).
 2. Review and approve the allocator database/service and device-key security model before writing DDL or runtime allocation code.
 3. Add an optional `signInId?: string` field to the type and persistence model only after allocator design approval. Missing values remain valid for legacy records.
-4. Add a separate lookup path that accepts either email or Sign-In ID. Resolve exactly one active staff record; reject ambiguous matches. Keep the email path backward compatible.
+4. Add a separate lookup path that accepts either email or Sign-In ID. Resolve exactly one active staff record; reject ambiguous matches and checksum-invalid IDs. Keep the email path backward compatible. Feature-branch resolver wiring exists; route-level integration tests remain required.
 5. After lookup, verify the same existing `passwordHash`; construct `AuthUser.id` from the matched `StaffMember.id`, never from Sign-In ID.
 6. Add staff creation and administrative display/assignment in a separate workflow. Do not silently regenerate an assigned ID when name changes.
 7. Build a dry-run mapping report keyed only by `(tenantId, StaffMember.id)`; do not infer mappings by duplicate names or email.
