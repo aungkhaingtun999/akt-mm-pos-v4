@@ -68,6 +68,31 @@ function assertOutboxSchema(db: DatabaseSync): void {
   }
 }
 
+function parseAllowlistedPayload(value: unknown, aggregateId: string): StaffSignInIdentityOutboxEvent["payload"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Staff Sign-In outbox payload is invalid.");
+  }
+  const record = value as Record<string, unknown>;
+  const allowed = ["eventVersion", "identityId", "signInId", "tenantId", "staffId", "status", "formatVersion", "assignedAt", "revokedAt"];
+  if (Object.keys(record).length !== allowed.length || Object.keys(record).some((key) => !allowed.includes(key))) {
+    throw new Error("Staff Sign-In outbox payload contains unsupported fields; refusing to dispatch.");
+  }
+  if (record.eventVersion !== 1 || typeof record.identityId !== "string" || record.identityId !== aggregateId
+    || typeof record.signInId !== "string" || normalizeStaffSignInId(record.signInId) !== record.signInId
+    || typeof record.tenantId !== "string" || !record.tenantId.trim()
+    || typeof record.staffId !== "string" || !record.staffId.trim()
+    || (record.status !== "active" && record.status !== "revoked")
+    || record.formatVersion !== 1
+    || typeof record.assignedAt !== "string" || !Number.isFinite(Date.parse(record.assignedAt))) {
+    throw new Error("Staff Sign-In outbox payload failed validation; refusing to dispatch.");
+  }
+  if ((record.status === "active" && record.revokedAt !== null)
+    || (record.status === "revoked" && (typeof record.revokedAt !== "string" || !Number.isFinite(Date.parse(record.revokedAt))))) {
+    throw new Error("Staff Sign-In outbox revocation state is invalid; refusing to dispatch.");
+  }
+  return record as StaffSignInIdentityOutboxEvent["payload"];
+}
+
 function validateOperationId(value: string): string {
   const operationId = typeof value === "string" ? value.trim() : "";
   if (!operationId || operationId.length > 128 || /[\u0000-\u001f\u007f]/u.test(operationId)) {
@@ -174,13 +199,14 @@ export class StaffSignInIdentityOutboxSqliteService {
     return rows.map((row) => {
       let payload: unknown;
       try { payload = JSON.parse(String(row.payload_json)); } catch { throw new Error("Staff Sign-In outbox payload is corrupt; refusing to dispatch."); }
-      if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Staff Sign-In outbox payload is invalid.");
+      const aggregateId = String(row.aggregate_id);
+      const validatedPayload = parseAllowlistedPayload(payload, aggregateId);
       return {
         outboxId: String(row.outbox_id),
         requestId: String(row.request_id),
         eventType: "staff_signin_identity.changed",
-        aggregateId: String(row.aggregate_id),
-        payload: payload as StaffSignInIdentityOutboxEvent["payload"],
+        aggregateId,
+        payload: validatedPayload,
         createdAt: String(row.created_at),
       };
     });
