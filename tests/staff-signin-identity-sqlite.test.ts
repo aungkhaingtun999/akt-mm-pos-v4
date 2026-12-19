@@ -231,7 +231,7 @@ test("synthetic StaffMember schema prevents changing internal ID or tenant bindi
     const original = db.prepare(
       "SELECT id, tenant_id, password_hash FROM staff_members WHERE id = ?",
     ).get("stf_stable_001") as { id: string; tenant_id: string; password_hash: string };
-    assert.deepEqual(original, {
+    assert.deepEqual({ ...original }, {
       id: "stf_stable_001",
       tenant_id: "tenant-a",
       password_hash: "$argon2id$fixture-hash-A",
