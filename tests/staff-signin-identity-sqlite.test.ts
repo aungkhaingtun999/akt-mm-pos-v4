@@ -35,9 +35,9 @@ function createRepository() {
   const insert = db.prepare(
     "INSERT INTO staff_members (id, tenant_id, name, email, role, password_hash, active, permissions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
-  insert.run("stf_stable_001", "tenant-a", "Fixture Cashier", "cashier@example.test", "cashier", "$argon2id$fixture-hash-A", 1, "2026-01-01T00:00:00.000Z");
-  insert.run("stf_stable_002", "tenant-b", "Other Tenant", "cashier@example.test", "cashier", "$argon2id$fixture-hash-B", 1, "2026-01-01T00:00:00.000Z");
-  insert.run("stf_disabled_003", "tenant-a", "Disabled Cashier", "disabled@example.test", "cashier", "$argon2id$fixture-hash-C", 0, "2026-01-01T00:00:00.000Z");
+  insert.run("stf_stable_001", "tenant-a", "Fixture Cashier", "cashier@example.test", "cashier", "$argon2id$fixture-hash-A", 1, defaultPermissions, "2026-01-01T00:00:00.000Z");
+  insert.run("stf_stable_002", "tenant-b", "Other Tenant", "cashier@example.test", "cashier", "$argon2id$fixture-hash-B", 1, defaultPermissions, "2026-01-01T00:00:00.000Z");
+  insert.run("stf_disabled_003", "tenant-a", "Disabled Cashier", "disabled@example.test", "cashier", "$argon2id$fixture-hash-C", 0, defaultPermissions, "2026-01-01T00:00:00.000Z");
   return { db, repository };
 }
 
