@@ -49,8 +49,10 @@ device clock or application server clock. The device-created timestamp is
 stored as evidence and compared to the signed lease's issuance boundary, but
 is not treated as proof of trusted time.
 
-This adapter currently fails closed when a lease has expired by the time sync
-arrives, even if the device claims it reserved the serial before expiry. That
+This adapter currently returns a distinct `LEASE_EXPIRED` quarantine decision
+when a lease has expired by the time sync arrives, even if the device claims it
+reserved the serial before expiry. It also distinguishes unknown and revoked
+leases with separate error codes. That
 is a conservative temporary behavior, not a final product policy. The owner
 must explicitly approve the late-sync/post-revocation policy before production
 use.
