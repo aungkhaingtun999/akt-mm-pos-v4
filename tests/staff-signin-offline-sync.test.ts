@@ -132,6 +132,7 @@ test('rejects a different lease ID or device binding before repository writes', 
     { ...original, deviceId: 'other-device' },
     serverKeys.publicKey,
     repository,
+    resolverFor(deviceKeys),
   );
   assert.deepEqual(wrongDevice, { status: 'quarantined', reasonCode: 'DEVICE_BINDING_MISMATCH' });
   assert.equal(repository.calls, 0);
@@ -143,7 +144,7 @@ test('rejects plaintext-like or malformed pending payloads', async () => {
   const request = { ...makeRequest(serverKeys, deviceKeys), pendingStaffPayloadCiphertext: '{"name":"test"}' };
   const repository = new RecordingRepository();
 
-  const result = await reconcileOfflineStaffReservation(request, serverKeys.publicKey, repository);
+  const result = await reconcileOfflineStaffReservation(request, serverKeys.publicKey, repository, resolverFor(deviceKeys));
   assert.deepEqual(result, { status: 'quarantined', reasonCode: 'PAYLOAD_INVALID' });
   assert.equal(repository.calls, 0);
 });
