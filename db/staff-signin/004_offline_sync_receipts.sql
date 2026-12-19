@@ -93,8 +93,11 @@ REVOKE UPDATE, DELETE, TRUNCATE ON public.staff_signin_offline_sync_receipts
 -- 2. Compare any existing (tenant_id, device_id, request_id) row against
 --    every immutable request field. Exact match => return its receipt_id;
 --    any mismatch => quarantine REQUEST_ID_CONFLICT.
--- 3. Insert the receipt. Let the unique constraints arbitrate concurrent
---    request, reservation, global serial and tenant/local_staff_ref races.
+-- 3. Insert the serial into staff_signin_global_serial_claims using
+--    claim_kind='offline_reservation' and claim_ref='offline:' || reservation_id;
+--    online allocation must use this same table with claim_kind='online_staff'.
+--    Then insert the receipt. Unique constraints arbitrate concurrent request,
+--    reservation, global serial and tenant/local_staff_ref races.
 -- 4. On unique violation, read the conflicting row in a fresh statement:
 --    exact same reservation/content => return original receipt;
 --    otherwise quarantine the corresponding conflict. Never reassign serial.
