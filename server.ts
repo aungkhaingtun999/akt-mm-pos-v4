@@ -1534,12 +1534,27 @@ export async function startServer() {
       identifier,
       tenantId: body.storeId,
     });
+    // When an identifier resolves to exactly one staff account, share a
+    // staff-ID lockout key across email and Sign-In ID to prevent alias hopping.
+    const accountRateKey = candidates.length === 1
+      ? `${req.ip || 'local'}::staff::${candidates[0]!.id}`
+      : null;
+    if (accountRateKey) {
+      const accountLock = checkLoginLockout(accountRateKey);
+      if (accountLock.locked) {
+        res.status(429).json({ error: `Too many failed sign-in attempts. Try again in ${accountLock.retryAfterSec} seconds.` });
+        return;
+      }
+    }
     const matched = candidates.find((s) => verifyPassword(password, s.passwordHash));
     if (!matched) {
       const fail = recordFailedLogin(rateKey);
-      res.status(fail.locked ? 429 : 401).json({
-        error: fail.locked ? `Too many failed attempts. Locked for ${fail.retryAfterSec} seconds.` :
-          `Invalid Sign-In ID/email or password (${fail.remainingAttempts} attempts left).`,
+      const accountFail = accountRateKey ? recordFailedLogin(accountRateKey) : fail;
+      const locked = fail.locked || accountFail.locked;
+      const retryAfterSec = Math.max(fail.retryAfterSec, accountFail.retryAfterSec);
+      res.status(locked ? 429 : 401).json({
+        error: locked ? `Too many failed attempts. Locked for ${retryAfterSec} seconds.` :
+          `Invalid Sign-In ID/email or password (${Math.min(fail.remainingAttempts, accountFail.remainingAttempts)} attempts left).`,
       });
       return;
     }
@@ -1548,6 +1563,7 @@ export async function startServer() {
       return;
     }
     clearFailedLogins(rateKey);
+    if (accountRateKey) clearFailedLogins(accountRateKey);
     const user: AuthUser = {
       id: matched.id,
       role: matched.role,
