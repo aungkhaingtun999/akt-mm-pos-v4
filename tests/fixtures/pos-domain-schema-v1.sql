@@ -311,7 +311,8 @@ CREATE TABLE admin_audit_logs (
 
 CREATE TRIGGER inventory_approval_request_existing_audit_guard
 BEFORE UPDATE ON inventory_approval_requests
-WHEN NEW.status IN ('approved', 'rejected')
+WHEN OLD.status = 'pending'
+  AND NEW.status IN ('approved', 'rejected')
   AND EXISTS (
     SELECT 1 FROM admin_audit_logs
     WHERE tenant_id = NEW.tenant_id AND id = NEW.decision_audit_id
