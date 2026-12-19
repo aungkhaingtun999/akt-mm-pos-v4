@@ -29,6 +29,7 @@ test('Supabase snapshots accept valid additive Sign-In ID mappings', () => {
   };
   const staff = [{ id: 'stf_original_001', tenantId: 'tenant-a' }];
   assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [mapping] })), true);
+  assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [{ ...mapping, signInId: 'AKTA000017' }] })), false);
 });
 
 test('Supabase snapshots fail closed for malformed Sign-In ID mapping collections', () => {
