@@ -128,9 +128,11 @@ export class PostgresStaffOfflineSyncRepository implements StaffOfflineSyncRepos
                    signed_lease_sha256, revoked_at
               FROM public.staff_signin_authoritative_leases
              WHERE lease_id = $1
+               AND issued_at <= $2::timestamptz
+               AND expires_at > transaction_timestamp()
              FOR UPDATE
           `,
-          [request.leaseId],
+          [request.leaseId, new Date(request.lease.payload.issuedAtMs).toISOString()],
         );
         const lease = leaseResult.rows[0];
         if (!lease || lease.tenant_id !== request.tenantId
@@ -139,9 +141,7 @@ export class PostgresStaffOfflineSyncRepository implements StaffOfflineSyncRepos
           || request.serialNumber < Number(lease.serial_start)
           || request.serialNumber > Number(lease.serial_end)
           || lease.signed_lease_sha256.trim() !== leaseDigest
-          || lease.revoked_at !== null
-          || asMillis(lease.issued_at) > request.createdAtMs
-          || asMillis(lease.expires_at) <= Date.now()) {
+          || lease.revoked_at !== null) {
           return { status: 'quarantined', reasonCode: 'LEASE_REVOKED_OR_UNKNOWN' };
         }
 
