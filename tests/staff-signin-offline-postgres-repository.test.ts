@@ -88,13 +88,15 @@ function receiptRow(overrides: Record<string, unknown> = {}) {
 class FakePgProvider implements StaffOfflinePgTransactionProvider {
   rolledBack = false;
   committed = false;
-  mode: 'accept' | 'claim-conflict' | 'existing-exact' | 'existing-mismatch' = 'accept';
+  mode: 'accept' | 'claim-conflict' | 'existing-exact' | 'existing-mismatch'
+    | 'lease-expired' | 'lease-revoked' | 'lease-unknown' = 'accept';
 
   async transaction<T>(work: (connection: StaffOfflinePgConnection) => Promise<T>): Promise<T> {
     try {
       const value = await work({
         query: async <Row>(sql: string): Promise<StaffOfflinePgResult<Row>> => {
           if (sql.includes('FROM public.staff_signin_authoritative_leases')) {
+            if (this.mode === 'lease-unknown') return { rows: [] };
             return { rows: [{
               lease_id: request.leaseId,
               tenant_id: request.tenantId,
@@ -105,7 +107,9 @@ class FakePgProvider implements StaffOfflinePgTransactionProvider {
               issued_at: new Date(leasePayload.issuedAtMs).toISOString(),
               expires_at: new Date(leasePayload.expiresAtMs).toISOString(),
               signed_lease_sha256: leaseDigest,
-              revoked_at: null,
+              revoked_at: this.mode === 'lease-revoked' ? new Date().toISOString() : null,
+              issued_at_valid: true,
+              lease_current: this.mode !== 'lease-expired',
             }] as unknown as Row[] };
           }
           if (sql.includes('FROM public.staff_signin_offline_sync_receipts')) {
@@ -206,4 +210,28 @@ test('Postgres repository rejects a caller-supplied digest that differs from cip
     /digest does not match/,
   );
   assert.equal(db.committed, false);
+});
+
+test('Postgres repository quarantines an expired lease distinctly', async () => {
+  const db = new FakePgProvider();
+  db.mode = 'lease-expired';
+  const repo = new PostgresStaffOfflineSyncRepository(db);
+  const result = await repo.reconcile({ request, payloadSha256 });
+  assert.deepEqual(result, { status: 'quarantined', reasonCode: 'LEASE_EXPIRED' });
+});
+
+test('Postgres repository quarantines a revoked lease distinctly', async () => {
+  const db = new FakePgProvider();
+  db.mode = 'lease-revoked';
+  const repo = new PostgresStaffOfflineSyncRepository(db);
+  const result = await repo.reconcile({ request, payloadSha256 });
+  assert.deepEqual(result, { status: 'quarantined', reasonCode: 'LEASE_REVOKED' });
+});
+
+test('Postgres repository quarantines an unknown lease distinctly', async () => {
+  const db = new FakePgProvider();
+  db.mode = 'lease-unknown';
+  const repo = new PostgresStaffOfflineSyncRepository(db);
+  const result = await repo.reconcile({ request, payloadSha256 });
+  assert.deepEqual(result, { status: 'quarantined', reasonCode: 'LEASE_UNKNOWN' });
 });
