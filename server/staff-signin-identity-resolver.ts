@@ -38,6 +38,7 @@ export function resolveStaffLoginCandidates<T extends StaffLoginIdentityRecord>(
 
   const signInId = normalizeStaffSignInId(identifier);
   if (signInId) {
+    if (!isStaffSignInCheckDigitValid(signInId)) return [];
     const mappings = input.mappings.filter((mapping) =>
       mapping.signInId === signInId
       && mapping.status === 'active'
