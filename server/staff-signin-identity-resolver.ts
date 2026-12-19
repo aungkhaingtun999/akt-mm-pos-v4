@@ -30,9 +30,9 @@ export interface ResolveStaffLoginCandidatesInput {
  * alter staff records. Callers must keep password verification and session
  * subjects tied to the returned existing staff.id.
  */
-export function resolveStaffLoginCandidates(
-  input: ResolveStaffLoginCandidatesInput,
-): StaffLoginIdentityRecord[] {
+export function resolveStaffLoginCandidates<T extends StaffLoginIdentityRecord>(
+  input: Omit<ResolveStaffLoginCandidatesInput, 'staff'> & { staff: readonly T[] },
+): T[] {
   const identifier = input.identifier.trim();
   if (!identifier) return [];
 
