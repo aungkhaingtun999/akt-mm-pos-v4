@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "audit:legacy-stock": "node --experimental-strip-types tools/audit-legacy-stock.ts",
     "build:camera-preview": "vite build --config vite.camera-preview.config.ts",
-    "test:staff-signin": "node --experimental-strip-types --test tests/staff-signin-id.test.ts tests/staff-signin-lease.test.ts tests/staff-device-challenge-postgres.test.ts tests/staff-signin-offline-sync.test.ts"
+    "test:staff-signin": "node --experimental-strip-types --test tests/staff-signin-id.test.ts tests/staff-signin-lease.test.ts tests/staff-device-challenge-postgres.test.ts tests/staff-signin-offline-sync.test.ts tests/staff-signin-offline-postgres-repository.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
