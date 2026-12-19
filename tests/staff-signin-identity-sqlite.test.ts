@@ -253,3 +253,156 @@ test("synthetic StaffMember schema enforces case-insensitive email uniqueness pe
     assert.equal(Number(sameEmailOtherTenant.changes), 1);
   } finally { db.close(); }
 });
+
+
+test("synthetic POS history foreign keys remain bound to the original staff ID after Sign-In ID assignment and revocation", () => {
+  const { db, repository } = createRepository();
+  try {
+    db.exec(`
+      CREATE TABLE orders (
+        id TEXT PRIMARY KEY NOT NULL,
+        tenant_id TEXT NOT NULL,
+        cashier_id TEXT,
+        refunded_by TEXT,
+        cashier_name_snapshot TEXT NOT NULL,
+        FOREIGN KEY (tenant_id, cashier_id) REFERENCES staff_members (tenant_id, id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+        FOREIGN KEY (tenant_id, refunded_by) REFERENCES staff_members (tenant_id, id) ON UPDATE RESTRICT ON DELETE RESTRICT
+      ) STRICT;
+      CREATE TABLE refund_events (
+        id TEXT PRIMARY KEY NOT NULL,
+        tenant_id TEXT NOT NULL,
+        order_id TEXT NOT NULL,
+        refunded_by TEXT NOT NULL,
+        refunded_by_name_snapshot TEXT NOT NULL,
+        FOREIGN KEY (tenant_id, refunded_by) REFERENCES staff_members (tenant_id, id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+        FOREIGN KEY (order_id) REFERENCES orders (id) ON UPDATE RESTRICT ON DELETE RESTRICT
+      ) STRICT;
+      CREATE TABLE shifts (
+        id TEXT PRIMARY KEY NOT NULL,
+        tenant_id TEXT NOT NULL,
+        cashier_id TEXT,
+        cashier_name_snapshot TEXT NOT NULL,
+        FOREIGN KEY (tenant_id, cashier_id) REFERENCES staff_members (tenant_id, id) ON UPDATE RESTRICT ON DELETE RESTRICT
+      ) STRICT;
+      CREATE TABLE credit_transactions (
+        id TEXT PRIMARY KEY NOT NULL,
+        tenant_id TEXT NOT NULL,
+        recorded_by_staff_id TEXT,
+        recorded_by_name_snapshot TEXT NOT NULL,
+        FOREIGN KEY (tenant_id, recorded_by_staff_id) REFERENCES staff_members (tenant_id, id) ON UPDATE RESTRICT ON DELETE RESTRICT
+      ) STRICT;
+      CREATE TABLE item_ledger (
+        id TEXT PRIMARY KEY NOT NULL,
+        tenant_id TEXT NOT NULL,
+        actor_staff_id TEXT,
+        actor_name_snapshot TEXT NOT NULL,
+        FOREIGN KEY (tenant_id, actor_staff_id) REFERENCES staff_members (tenant_id, id) ON UPDATE RESTRICT ON DELETE RESTRICT
+      ) STRICT;
+      CREATE TABLE expenses (
+        id TEXT PRIMARY KEY NOT NULL,
+        tenant_id TEXT NOT NULL,
+        recorded_by_staff_id TEXT,
+        recorded_by_name_snapshot TEXT NOT NULL,
+        FOREIGN KEY (tenant_id, recorded_by_staff_id) REFERENCES staff_members (tenant_id, id) ON UPDATE RESTRICT ON DELETE RESTRICT
+      ) STRICT;
+      CREATE TABLE inventory_approval_requests (
+        id TEXT PRIMARY KEY NOT NULL,
+        tenant_id TEXT NOT NULL,
+        maker_id TEXT NOT NULL,
+        checker_id TEXT,
+        maker_name_snapshot TEXT NOT NULL,
+        checker_name_snapshot TEXT,
+        FOREIGN KEY (tenant_id, maker_id) REFERENCES staff_members (tenant_id, id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+        FOREIGN KEY (tenant_id, checker_id) REFERENCES staff_members (tenant_id, id) ON UPDATE RESTRICT ON DELETE RESTRICT
+      ) STRICT;
+      CREATE TABLE admin_audit_logs (
+        id TEXT PRIMARY KEY NOT NULL,
+        tenant_id TEXT,
+        actor_staff_id TEXT,
+        actor_name_snapshot TEXT NOT NULL,
+        actor_role_snapshot TEXT NOT NULL,
+        FOREIGN KEY (tenant_id, actor_staff_id) REFERENCES staff_members (tenant_id, id) ON UPDATE RESTRICT ON DELETE RESTRICT
+      ) STRICT;
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY NOT NULL,
+        tenant_id TEXT NOT NULL,
+        subject_staff_id TEXT NOT NULL,
+        FOREIGN KEY (tenant_id, subject_staff_id) REFERENCES staff_members (tenant_id, id) ON UPDATE RESTRICT ON DELETE RESTRICT
+      ) STRICT;
+    `);
+
+    db.exec(`
+      INSERT INTO orders VALUES ('ord-history-1', 'tenant-a', 'stf_stable_001', 'stf_stable_001', 'Fixture Cashier');
+      INSERT INTO refund_events VALUES ('ref-history-1', 'tenant-a', 'ord-history-1', 'stf_stable_001', 'Fixture Cashier');
+      INSERT INTO shifts VALUES ('shift-history-1', 'tenant-a', 'stf_stable_001', 'Fixture Cashier');
+      INSERT INTO credit_transactions VALUES ('credit-history-1', 'tenant-a', 'stf_stable_001', 'Fixture Cashier');
+      INSERT INTO item_ledger VALUES ('ledger-history-1', 'tenant-a', 'stf_stable_001', 'Fixture Cashier');
+      INSERT INTO expenses VALUES ('expense-history-1', 'tenant-a', 'stf_stable_001', 'Fixture Cashier');
+      INSERT INTO inventory_approval_requests VALUES ('approval-history-1', 'tenant-a', 'stf_stable_001', 'stf_stable_001', 'Fixture Cashier', 'Fixture Cashier');
+      INSERT INTO admin_audit_logs VALUES ('audit-history-1', 'tenant-a', 'stf_stable_001', 'Fixture Cashier', 'cashier');
+      INSERT INTO sessions VALUES ('session-history-1', 'tenant-a', 'stf_stable_001');
+    `);
+
+    const historyTables = [
+      "orders",
+      "refund_events",
+      "shifts",
+      "credit_transactions",
+      "item_ledger",
+      "expenses",
+      "inventory_approval_requests",
+      "admin_audit_logs",
+      "sessions",
+    ];
+    const before = historyTables.map((table) => ({
+      table,
+      row: db.prepare(`SELECT * FROM ${table} ORDER BY id`).get(),
+    }));
+
+    const staffBefore = db.prepare(
+      "SELECT id, tenant_id, password_hash FROM staff_members WHERE id = ?",
+    ).get("stf_stable_001") as { id: string; tenant_id: string; password_hash: string };
+    repository.assign({
+      signInId: "AKTA000017",
+      tenantId: "tenant-a",
+      staffId: "stf_stable_001",
+      assignedAt: timestamp,
+    });
+    repository.revoke({
+      tenantId: "tenant-a",
+      staffId: "stf_stable_001",
+      revokedAt: "2026-12-19T02:00:00.000Z",
+    });
+
+    const after = historyTables.map((table) => ({
+      table,
+      row: db.prepare(`SELECT * FROM ${table} ORDER BY id`).get(),
+    }));
+    assert.deepEqual(after, before);
+
+    const staffAfter = db.prepare(
+      "SELECT id, tenant_id, password_hash FROM staff_members WHERE id = ?",
+    ).get("stf_stable_001") as { id: string; tenant_id: string; password_hash: string };
+    assert.deepEqual({ ...staffAfter }, { ...staffBefore });
+
+    assert.throws(() => db.prepare(
+      "UPDATE staff_members SET id = 'stf_new_internal_id' WHERE id = 'stf_stable_001'",
+    ).run(), /immutable/u);
+    assert.throws(() => db.prepare(
+      "DELETE FROM staff_members WHERE id = 'stf_stable_001' AND tenant_id = 'tenant-a'",
+    ).run(), /FOREIGN KEY constraint failed/u);
+
+    assert.throws(() => db.prepare(
+      "INSERT INTO orders (id, tenant_id, cashier_id, refunded_by, cashier_name_snapshot) VALUES (?, ?, ?, ?, ?)",
+    ).run("ord-cross-tenant", "tenant-b", "stf_stable_001", null, "Fixture Cashier"),
+      /FOREIGN KEY constraint failed/u);
+
+    const session = db.prepare(
+      "SELECT subject_staff_id FROM sessions WHERE id = ?",
+    ).get("session-history-1") as { subject_staff_id: string };
+    assert.equal(session.subject_staff_id, "stf_stable_001");
+    assert.equal(repository.resolve("AKTA000017", "tenant-a").length, 0);
+    assert.equal(repository.resolve("cashier@example.test", "tenant-a")[0]!.id, "stf_stable_001");
+    assert.equal(Number((db.prepare("PRAGMA foreign_key_check").all() as unknown[]).length), 0);
+  } finally { db.close(); }
+});
