@@ -95,10 +95,13 @@ export function createFreshPosSqliteDatabase(destinationPath: string): DatabaseS
   const safePath = assertSafeFreshSqliteDestination(destinationPath);
   let fileDescriptor: number | undefined;
   let db: DatabaseSync | undefined;
+  let ownsDestinationFile = false;
 
   try {
     // Exclusive file creation prevents accidental overwrite and narrows races.
+    // Cleanup is permitted only after this process successfully creates the file.
     fileDescriptor = fs.openSync(safePath, 'wx', 0o600);
+    ownsDestinationFile = true;
     fs.closeSync(fileDescriptor);
     fileDescriptor = undefined;
 
@@ -154,8 +157,10 @@ export function createFreshPosSqliteDatabase(destinationPath: string): DatabaseS
     if (fileDescriptor !== undefined) {
       try { fs.closeSync(fileDescriptor); } catch { /* best-effort cleanup */ }
     }
-    for (const suffix of ['', '-wal', '-shm']) {
-      try { fs.rmSync(safePath + suffix, { force: true }); } catch { /* best-effort cleanup */ }
+    if (ownsDestinationFile) {
+      for (const suffix of ['', '-wal', '-shm']) {
+        try { fs.rmSync(safePath + suffix, { force: true }); } catch { /* best-effort cleanup */ }
+      }
     }
     throw error;
   }
