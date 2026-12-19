@@ -287,7 +287,7 @@ export class StaffSignInIdentitySqliteRepository {
 
     if (signInId) {
       const rows = this.db.prepare(
-        "SELECT s.id, s.tenant_id, s.name, s.email, s.role, s.password_hash, s.active, s.created_at, i.identity_id, i.sign_in_id, i.status AS identity_status, i.format_version, i.assigned_at, i.revoked_at FROM staff_members s JOIN staff_signin_identities i ON i.tenant_id = s.tenant_id AND i.staff_id = s.id WHERE i.sign_in_id = ? AND i.status = 'active' AND (? IS NULL OR s.tenant_id = ?) ORDER BY s.id",
+        "SELECT s.id, s.tenant_id, s.name, s.email, s.role, s.password_hash, s.active, s.permissions_json, s.created_at, i.identity_id, i.sign_in_id, i.status AS identity_status, i.format_version, i.assigned_at, i.revoked_at FROM staff_members s JOIN staff_signin_identities i ON i.tenant_id = s.tenant_id AND i.staff_id = s.id WHERE i.sign_in_id = ? AND i.status = 'active' AND (? IS NULL OR s.tenant_id = ?) ORDER BY s.id",
       ).all(signInId, tenant, tenant) as Array<Record<string, unknown>>;
       return rows.map((row) => ({
         id: String(row.id),
