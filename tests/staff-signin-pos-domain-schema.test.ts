@@ -265,8 +265,17 @@ test('staff ID assignment and Sign-In ID revocation preserve shifts, maker-check
     `).run();
     db.prepare(`
       UPDATE inventory_approval_requests
-      SET checker_staff_id = 'stf-checker', status = 'approved', decided_at = '2026-12-19T01:15:00.000Z'
+      SET checker_staff_id = 'stf-checker', status = 'approved',
+          decided_at = '2026-12-19T01:15:00.000Z', decision_audit_id = 'audit-approval-1'
       WHERE id = 'approval-1'
+    `).run();
+    db.prepare(`
+      INSERT INTO admin_audit_logs
+        (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+         action, entity_type, entity_id, details_json, created_at)
+      VALUES ('audit-approval-1', 'tenant-a', 'stf-checker', 'Manager B', 'manager',
+              'inventory.approval.approve', 'inventory_approval_request', 'approval-1', '{}',
+              '2026-12-19T01:15:00.000Z')
     `).run();
     db.prepare(`
       INSERT INTO admin_audit_logs
@@ -355,12 +364,27 @@ test('approval requests allow one pending decision and reject terminal-state rew
               '{"sku":"SKU-1"}', '2026-12-19T01:00:00.000Z')
     `).run();
 
-    db.prepare(`
-      UPDATE inventory_approval_requests
-      SET checker_staff_id = 'stf-checker', status = 'approved',
-          decided_at = '2026-12-19T01:10:00.000Z'
-      WHERE id = 'approval-terminal' AND tenant_id = 'tenant-a' AND status = 'pending'
-    `).run();
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(`
+        UPDATE inventory_approval_requests
+        SET checker_staff_id = 'stf-checker', status = 'approved',
+            decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-approval-terminal'
+        WHERE id = 'approval-terminal' AND tenant_id = 'tenant-a' AND status = 'pending'
+      `).run();
+      db.prepare(`
+        INSERT INTO admin_audit_logs
+          (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+           action, entity_type, entity_id, details_json, created_at)
+        VALUES ('audit-approval-terminal', 'tenant-a', 'stf-checker', 'Manager B', 'manager',
+                'inventory.approval.approve', 'inventory_approval_request',
+                'approval-terminal', '{}', '2026-12-19T01:10:00.000Z')
+      `).run();
+      db.exec('COMMIT;');
+    } catch (error) {
+      db.exec('ROLLBACK;');
+      throw error;
+    }
 
     assert.throws(() => db.prepare(`
       UPDATE inventory_approval_requests
@@ -413,25 +437,32 @@ test('only one checker can win a pending approval decision and write its audit e
               '{"reason":"stock correction"}', '2026-12-19T01:00:00.000Z')
     `).run();
 
-    const decide = db.prepare(`
-      UPDATE inventory_approval_requests
-      SET checker_staff_id = ?, status = 'approved', decided_at = ?
-      WHERE id = 'approval-single-winner' AND tenant_id = 'tenant-a'
-        AND status = 'pending' AND maker_staff_id <> ?
-    `);
-    const first = decide.run('stf-checker-a', '2026-12-19T01:10:00.000Z', 'stf-checker-a');
-    const second = decide.run('stf-checker-b', '2026-12-19T01:11:00.000Z', 'stf-checker-b');
-    assert.equal(Number(first.changes), 1);
-    assert.equal(Number(second.changes), 0);
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const decide = db.prepare(`
+        UPDATE inventory_approval_requests
+        SET checker_staff_id = ?, status = 'approved', decided_at = ?, decision_audit_id = ?
+        WHERE id = 'approval-single-winner' AND tenant_id = 'tenant-a'
+          AND status = 'pending' AND maker_staff_id <> ?
+      `);
+      const first = decide.run('stf-checker-a', '2026-12-19T01:10:00.000Z', 'audit-single-winner', 'stf-checker-a');
+      const second = decide.run('stf-checker-b', '2026-12-19T01:11:00.000Z', 'audit-single-winner-b', 'stf-checker-b');
+      assert.equal(Number(first.changes), 1);
+      assert.equal(Number(second.changes), 0);
 
-    db.prepare(`
+      db.prepare(`
       INSERT INTO admin_audit_logs
         (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
          action, entity_type, entity_id, details_json, created_at)
       VALUES ('audit-single-winner', 'tenant-a', 'stf-checker-a', 'Manager A', 'manager',
               'inventory.approval.approve', 'inventory_approval_request',
               'approval-single-winner', '{}', '2026-12-19T01:10:00.000Z')
-    `).run();
+      `).run();
+      db.exec('COMMIT;');
+    } catch (error) {
+      db.exec('ROLLBACK;');
+      throw error;
+    }
 
     const saved = db.prepare(`
       SELECT checker_staff_id, status, decided_at
@@ -453,7 +484,7 @@ test('active staff without Checker permission cannot decide an approval request'
     db.prepare("INSERT INTO staff_members (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at) VALUES ('active-no-checker', 'tenant-a', 'Cashier B', 'cashier-b@example.invalid', 'hash', 'cashier', 1, '{}', '2026-12-19T00:00:00.000Z')").run();
     db.prepare("INSERT INTO inventory_approval_requests (id, tenant_id, maker_staff_id, status, request_payload_json, created_at) VALUES ('approval-no-checker-permission', 'tenant-a', 'stf-original', 'pending', '{}', '2026-12-19T01:00:00.000Z')").run();
 
-    assert.throws(() => db.prepare("UPDATE inventory_approval_requests SET checker_staff_id = 'active-no-checker', status = 'approved', decided_at = '2026-12-19T02:00:00.000Z' WHERE id = 'approval-no-checker-permission' AND status = 'pending'").run(), /approveCatalogChanges permission/);
+    assert.throws(() => db.prepare("UPDATE inventory_approval_requests SET checker_staff_id = 'active-no-checker', status = 'approved', decided_at = '2026-12-19T02:00:00.000Z', decision_audit_id = 'audit-no-checker' WHERE id = 'approval-no-checker-permission' AND status = 'pending'").run(), /approveCatalogChanges permission/);
     const approval = db.prepare("SELECT status, checker_staff_id, decided_at FROM inventory_approval_requests WHERE id = 'approval-no-checker-permission'").get() as { status: string; checker_staff_id: string | null; decided_at: string | null };
     assert.equal(approval.status, 'pending');
     assert.equal(approval.checker_staff_id, null);
@@ -515,7 +546,7 @@ test('inactive maker or checker cannot create or decide an approval request', ()
     assert.throws(() => db.prepare(`
       UPDATE inventory_approval_requests
       SET checker_staff_id = 'stf-inactive-checker', status = 'approved',
-          decided_at = '2026-12-19T01:10:00.000Z'
+          decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-inactive-checker'
       WHERE id = 'approval-inactive-checker' AND tenant_id = 'tenant-a' AND status = 'pending'
     `).run(), /approval checker must be active and hold approveCatalogChanges permission in the same tenant/);
 
@@ -544,7 +575,7 @@ test('approved stock adjustment commits its stock, approval, ledger and audit ro
     try {
       const stock = db.prepare("UPDATE inventory_batches SET remaining_quantity_milli = remaining_quantity_milli + 1000 WHERE id = 'batch-ok' AND tenant_id = 'tenant-a' AND remaining_quantity_milli + 1000 <= received_quantity_milli").run();
       assert.equal(Number(stock.changes), 1);
-      const decision = db.prepare("UPDATE inventory_approval_requests SET checker_staff_id = 'checker-ok', status = 'approved', decided_at = '2026-12-19T01:10:00.000Z' WHERE id = 'approval-ok' AND tenant_id = 'tenant-a' AND status = 'pending' AND maker_staff_id <> 'checker-ok'").run();
+      const decision = db.prepare("UPDATE inventory_approval_requests SET checker_staff_id = 'checker-ok', status = 'approved', decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-ok' WHERE id = 'approval-ok' AND tenant_id = 'tenant-a' AND status = 'pending' AND maker_staff_id <> 'checker-ok'").run();
       assert.equal(Number(decision.changes), 1);
       db.prepare("INSERT INTO item_ledger_entries (id, tenant_id, product_id, batch_id, movement_type, quantity_delta_milli, unit_cost_minor, actor_staff_id, actor_name_snapshot, created_at) VALUES ('ledger-ok', 'tenant-a', 'product-a', 'batch-ok', 'adjustment', 1000, 1000, 'checker-ok', 'Manager', '2026-12-19T01:10:00.000Z')").run();
       db.prepare("INSERT INTO admin_audit_logs (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot, action, entity_type, entity_id, details_json, created_at) VALUES ('audit-ok', 'tenant-a', 'checker-ok', 'Manager', 'manager', 'inventory.approval.approve', 'inventory_approval_request', 'approval-ok', '{}', '2026-12-19T01:10:00.000Z')").run();
@@ -610,7 +641,7 @@ test('approved stock adjustment, ledger and audit roll back together on ledger f
         const decision = db.prepare(`
           UPDATE inventory_approval_requests
           SET checker_staff_id = 'stf-stock-checker', status = 'approved',
-              decided_at = '2026-12-19T01:10:00.000Z'
+              decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-stock-adjustment'
           WHERE id = 'approval-stock-adjustment' AND tenant_id = 'tenant-a'
             AND status = 'pending' AND maker_staff_id <> 'stf-stock-checker'
         `).run();
@@ -686,7 +717,7 @@ test('maker-checker approval and audit event roll back together when audit write
         const decision = db.prepare(`
           UPDATE inventory_approval_requests
           SET checker_staff_id = 'stf-checker', status = 'approved',
-              decided_at = '2026-12-19T01:10:00.000Z'
+              decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-approval-rollback'
           WHERE id = 'approval-audit-rollback' AND tenant_id = 'tenant-a'
             AND status = 'pending' AND maker_staff_id <> 'stf-checker'
         `).run();
