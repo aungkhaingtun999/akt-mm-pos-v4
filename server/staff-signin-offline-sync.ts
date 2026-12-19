@@ -7,6 +7,7 @@ import {
 export interface StaffOfflineSyncRequest {
   requestId: string;
   reservationId: string;
+  leaseId: string;
   tenantId: string;
   deviceId: string;
   devicePublicKeyFingerprint: string;
@@ -66,7 +67,7 @@ function isCiphertext(value: unknown): value is string {
 
 function validateRequest(request: StaffOfflineSyncRequest): StaffOfflineSyncQuarantineCode | null {
   if (!nonEmpty(request.requestId) || !nonEmpty(request.reservationId)
-    || !nonEmpty(request.tenantId) || !nonEmpty(request.deviceId)
+    || !nonEmpty(request.leaseId) || !nonEmpty(request.tenantId) || !nonEmpty(request.deviceId)
     || !nonEmpty(request.localStaffRef) || !/^[a-f0-9]{64}$/u.test(request.devicePublicKeyFingerprint)
     || !isCiphertext(request.pendingStaffPayloadCiphertext)
     || !Number.isSafeInteger(request.createdAtMs) || request.createdAtMs < 0) {
@@ -77,7 +78,8 @@ function validateRequest(request: StaffOfflineSyncRequest): StaffOfflineSyncQuar
     return 'SERIAL_OUTSIDE_LEASE';
   }
   const payload = request.lease?.payload;
-  if (!payload || payload.tenantId !== request.tenantId || payload.deviceId !== request.deviceId
+  if (!payload || payload.leaseId !== request.leaseId
+    || payload.tenantId !== request.tenantId || payload.deviceId !== request.deviceId
     || payload.devicePublicKeyFingerprint !== request.devicePublicKeyFingerprint) {
     return 'DEVICE_BINDING_MISMATCH';
   }
