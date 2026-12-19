@@ -164,6 +164,10 @@ export class StaffSignInIdentityOutboxSqliteService {
       }
 
       const mapped = mapIdentity(identity);
+      const priorOperation = this.db.prepare("SELECT event_type, aggregate_type, aggregate_id, payload_json FROM operational_outbox WHERE request_id = ?").get(requestId) as Record<string, unknown> | undefined;
+      if (priorOperation && mapped.assignedAt !== input.assignedAt) {
+        throw new StaffSignInIdentityConflictError("INVALID_INPUT", "The operation ID was already used for a different identity event.");
+      }
       this.enqueue(mapped, requestId);
       return mapped;
     });
