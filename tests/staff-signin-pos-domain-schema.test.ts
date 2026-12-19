@@ -503,7 +503,7 @@ test('inactive maker or checker cannot create or decide an approval request', ()
         (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
       VALUES ('approval-inactive-maker', 'tenant-a', 'stf-inactive-checker', 'pending',
               '{}', '2026-12-19T01:00:00.000Z')
-    `).run(), /approval maker must be an active staff member/);
+    `).run(), /approval maker must be active and hold requestCatalogChanges permission in the same tenant/);
 
     db.prepare(`
       INSERT INTO inventory_approval_requests
