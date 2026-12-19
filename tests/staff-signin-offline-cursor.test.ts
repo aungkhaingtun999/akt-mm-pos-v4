@@ -87,6 +87,37 @@ test('offline cursor uses node:sqlite BEGIN IMMEDIATE and returns the same seria
   }
 });
 
+test('offline cursor recovers an exact committed retry after device clock rollback but blocks new allocation', () => {
+  const f = fixture();
+  try {
+    const input = reservation(f, { nowMs: NOW + 2_000 });
+    const first = reserveOfflineStaffSerial(f.adapter, input, f.serverPublicKey);
+    const retry = reserveOfflineStaffSerial(f.adapter, {
+      ...input,
+      nowMs: NOW + 1_000,
+    }, f.serverPublicKey);
+    assert.deepEqual(retry, first);
+
+    assert.throws(
+      () => reserveOfflineStaffSerial(f.adapter, reservation(f, {
+        requestId: 'request-after-clock-rollback',
+        reservationId: 'reservation-after-clock-rollback',
+        localStaffRef: 'local-staff-after-clock-rollback',
+        nowMs: NOW + 1_000,
+      }), f.serverPublicKey),
+      /Device clock moved backwards/u,
+    );
+    assert.equal(Number(f.db.prepare('SELECT next_serial FROM staff_signin_offline_leases').get()?.next_serial), 12);
+    assert.equal(Number(f.db.prepare('SELECT COUNT(*) AS count FROM staff_signin_offline_reservations').get()?.count), 1);
+    assert.equal(
+      Number(f.db.prepare('SELECT max_observed_at_ms FROM staff_signin_device_clock_guard').get()?.max_observed_at_ms),
+      NOW + 2_000,
+    );
+  } finally {
+    f.db.close();
+  }
+});
+
 test('offline cursor rolls back serial advancement when reservation insert fails', () => {
   const f = fixture();
   try {
