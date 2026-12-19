@@ -17,7 +17,7 @@ function seedTenantAndStaff(db: DatabaseSync, tenantId = 'tenant-a', staffId = '
   db.prepare(`
     INSERT INTO staff_members
       (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
-    VALUES (?, ?, 'Cashier A', 'cashier@example.invalid', 'hash-byte-for-byte', 'cashier', 1, '{}', '2026-12-19T00:00:00.000Z')
+    VALUES (?, ?, 'Cashier A', 'cashier@example.invalid', 'hash-byte-for-byte', 'cashier', 1, '{"requestCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
   `).run(staffId, tenantId);
 }
 
@@ -458,6 +458,30 @@ test('active staff without Checker permission cannot decide an approval request'
     assert.equal(approval.status, 'pending');
     assert.equal(approval.checker_staff_id, null);
     assert.equal(approval.decided_at, null);
+  } finally {
+    db.close();
+  }
+});
+
+test('active staff without Maker permission cannot create an approval request', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('active-no-maker', 'tenant-a', 'Cashier B', 'cashier-b@example.invalid',
+              'hash', 'cashier', 1, '{}', '2026-12-19T00:00:00.000Z')
+    `).run();
+
+    assert.throws(() => db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-no-maker-permission', 'tenant-a', 'active-no-maker', 'pending',
+              '{}', '2026-12-19T01:00:00.000Z')
+    `).run(), /requestCatalogChanges permission/);
+
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM inventory_approval_requests WHERE id = 'approval-no-maker-permission'").get() as { count: number }).count, 0);
   } finally {
     db.close();
   }
