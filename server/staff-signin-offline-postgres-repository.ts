@@ -183,15 +183,26 @@ export class PostgresStaffOfflineSyncRepository implements StaffOfflineSyncRepos
           };
         }
 
+        // The lease issuer must pre-claim every serial in its range as
+        // offline_lease in this same global namespace. Convert only the exact
+        // pre-reserved slot; never allocate a new serial during sync.
         const claim = await tx.query<ClaimRow>(
           `
-            INSERT INTO public.staff_signin_global_serial_claims
-              (serial_number, claim_kind, claim_ref, tenant_id)
-            VALUES ($1, 'offline_reservation', $2, $3)
-            ON CONFLICT DO NOTHING
+            UPDATE public.staff_signin_global_serial_claims
+               SET claim_kind = 'offline_reservation',
+                   claim_ref = $2
+             WHERE serial_number = $1
+               AND claim_kind = 'offline_lease'
+               AND claim_ref = $3
+               AND tenant_id = $4
             RETURNING serial_number, claim_kind, claim_ref, tenant_id
           `,
-          [request.serialNumber, `offline:${request.reservationId}`, request.tenantId],
+          [
+            request.serialNumber,
+            `offline:${request.reservationId}`,
+            `lease:${request.leaseId}:${request.serialNumber}`,
+            request.tenantId,
+          ],
         );
         if (claim.rows.length !== 1) throw new RollbackForConflict();
 
