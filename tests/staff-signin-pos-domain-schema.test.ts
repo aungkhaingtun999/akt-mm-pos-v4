@@ -263,20 +263,27 @@ test('staff ID assignment and Sign-In ID revocation preserve shifts, maker-check
       VALUES ('approval-1', 'tenant-a', 'stf-original', 'pending', '{"reason":"stock correction"}',
               '2026-12-19T01:10:00.000Z')
     `).run();
-    db.prepare(`
-      UPDATE inventory_approval_requests
-      SET checker_staff_id = 'stf-checker', status = 'approved',
-          decided_at = '2026-12-19T01:15:00.000Z', decision_audit_id = 'audit-approval-1'
-      WHERE id = 'approval-1'
-    `).run();
-    db.prepare(`
-      INSERT INTO admin_audit_logs
-        (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
-         action, entity_type, entity_id, details_json, created_at)
-      VALUES ('audit-approval-1', 'tenant-a', 'stf-checker', 'Manager B', 'manager',
-              'inventory.approval.approve', 'inventory_approval_request', 'approval-1', '{}',
-              '2026-12-19T01:15:00.000Z')
-    `).run();
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(`
+        UPDATE inventory_approval_requests
+        SET checker_staff_id = 'stf-checker', status = 'approved',
+            decided_at = '2026-12-19T01:15:00.000Z', decision_audit_id = 'audit-approval-1'
+        WHERE id = 'approval-1'
+      `).run();
+      db.prepare(`
+        INSERT INTO admin_audit_logs
+          (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+           action, entity_type, entity_id, details_json, created_at)
+        VALUES ('audit-approval-1', 'tenant-a', 'stf-checker', 'Manager B', 'manager',
+                'inventory.approval.approve', 'inventory_approval_request', 'approval-1', '{}',
+                '2026-12-19T01:15:00.000Z')
+      `).run();
+      db.exec('COMMIT;');
+    } catch (error) {
+      db.exec('ROLLBACK;');
+      throw error;
+    }
     db.prepare(`
       INSERT INTO admin_audit_logs
         (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
