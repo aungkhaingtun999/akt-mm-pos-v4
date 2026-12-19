@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "audit:legacy-stock": "node --experimental-strip-types tools/audit-legacy-stock.ts",
     "build:camera-preview": "vite build --config vite.camera-preview.config.ts",
-    "test:staff-signin": "node --experimental-strip-types --test tests/staff-signin-id.test.ts tests/staff-signin-lease.test.ts tests/staff-device-challenge-postgres.test.ts tests/staff-signin-offline-sync.test.ts tests/staff-signin-offline-postgres-repository.test.ts tests/staff-signin-offline-cursor.test.ts tests/staff-signin-identity-resolver.test.ts tests/staff-signin-identity-preservation.test.ts tests/staff-signin-identity-sqlite.test.ts tests/staff-signin-login-sqlite.test.ts tests/staff-signin-sqlite-backup-restore.test.ts tests/staff-signin-pos-domain-schema.test.ts tests/inventory-approval-guard.test.ts",
+    "test:staff-signin": "node --experimental-strip-types --test tests/staff-signin-id.test.ts tests/staff-signin-lease.test.ts tests/staff-device-challenge-postgres.test.ts tests/staff-signin-offline-sync.test.ts tests/staff-signin-offline-postgres-repository.test.ts tests/staff-signin-offline-cursor.test.ts tests/staff-signin-identity-resolver.test.ts tests/staff-signin-identity-preservation.test.ts tests/staff-signin-identity-sqlite.test.ts tests/staff-signin-login-sqlite.test.ts tests/staff-signin-sqlite-backup-restore.test.ts tests/staff-signin-pos-domain-schema.test.ts tests/staff-signin-supabase-bridge.test.ts tests/inventory-approval-guard.test.ts",
     "test:sqlite-domain": "node --experimental-strip-types --test tests/staff-signin-pos-domain-schema.test.ts"
   },
   "dependencies": {
