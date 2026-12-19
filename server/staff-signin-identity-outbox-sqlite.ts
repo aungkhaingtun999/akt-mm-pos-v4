@@ -70,7 +70,7 @@ function assertOutboxSchema(db: DatabaseSync): void {
 
 function validateOperationId(value: string): string {
   const operationId = typeof value === "string" ? value.trim() : "";
-  if (!operationId || operationId.length > 128 || /[\\u0000-\\u001f\\u007f]/u.test(operationId)) {
+  if (!operationId || operationId.length > 128 || /[\u0000-\u001f\u007f]/u.test(operationId)) {
     throw new StaffSignInIdentityConflictError("INVALID_INPUT", "A stable, non-empty operation ID (maximum 128 characters) is required.");
   }
   return `staff-signin:${operationId}`;
