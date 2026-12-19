@@ -42,6 +42,7 @@ test('Supabase snapshots fail closed for malformed Sign-In ID mapping collection
   assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [mapping, mapping] })), false);
   assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [mapping, { ...mapping, signInId: 'AKTB000018' }] })), false);
   assert.equal(isPosDatabaseState(state({ staff: [], staffSignInIdentities: [mapping] })), false);
+  assert.equal(isPosDatabaseState(state({ staff: undefined, staffSignInIdentities: [mapping] })), false);
   assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [{ ...mapping, status: 'revoked' }] })), false);
   assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [{ ...mapping, status: 'revoked', revokedAt: '2026-12-19T01:00:00.000Z' }] })), true);
 });
