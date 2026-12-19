@@ -110,7 +110,11 @@ function exactReceiptMatch(row: ReceiptRow, request: StaffOfflineSyncRequest, pa
  * and must guarantee real BEGIN/COMMIT/ROLLBACK semantics.
  */
 export class PostgresStaffOfflineSyncRepository implements StaffOfflineSyncRepository {
-  constructor(private readonly database: StaffOfflinePgTransactionProvider) {}
+  private readonly database: StaffOfflinePgTransactionProvider;
+
+  constructor(database: StaffOfflinePgTransactionProvider) {
+    this.database = database;
+  }
 
   async reconcile(input: {
     request: StaffOfflineSyncRequest;
