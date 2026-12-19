@@ -505,8 +505,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <form onSubmit={handleLogin} className="space-y-3.5 text-xs">
                 {mode === 'staff' ? (
                   <div>
-                    <label className="mb-1 block font-medium text-slate-700">Staff or Owner Email</label>
-                    <input autoFocus required type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                    <label className="mb-1 block font-medium text-slate-700">Staff Sign-In ID or Email</label>
+                    <input autoFocus required type="text" autoCapitalize="characters" value={email} onChange={(e) => setEmail(e.target.value)}
                       placeholder="owner@store.mm"
                       className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-slate-900 focus:border-blue-600 focus:outline-none" />
                   </div>
