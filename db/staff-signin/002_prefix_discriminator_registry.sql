@@ -95,7 +95,7 @@ BEGIN
 
   FOR v_letter IN
     SELECT chr(code_point)
-      FROM generate_series(ascii('A'), ascii('Z')) AS code_point
+      FROM generate_series(ascii('A'), ascii('Z')) AS letters(code_point)
   LOOP
     INSERT INTO staff_signin_discriminator_assignments (
       phonetic_prefix, discriminator, tenant_id, staff_id
