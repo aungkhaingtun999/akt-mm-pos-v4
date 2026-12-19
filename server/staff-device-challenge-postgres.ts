@@ -39,15 +39,16 @@ export class PostgresStaffDeviceChallengeStore implements StaffDeviceChallengeSt
     const result = await this.database.query<{ challenge_id: string }>(
       `
         UPDATE staff_device_challenges
-           SET consumed_at = $7::timestamptz
+           SET consumed_at = $8::timestamptz
          WHERE challenge_id = $1::uuid
            AND nonce = $2
            AND lease_id = $3::uuid
            AND tenant_id = $4
            AND device_id = $5
            AND request_id = $6
-           AND issued_at <= $7::timestamptz
-           AND expires_at > $7::timestamptz
+           AND device_public_key_fingerprint = $7
+           AND issued_at <= $8::timestamptz
+           AND expires_at > $8::timestamptz
            AND consumed_at IS NULL
         RETURNING challenge_id
       `,
@@ -58,6 +59,7 @@ export class PostgresStaffDeviceChallengeStore implements StaffDeviceChallengeSt
         challenge.tenantId,
         challenge.deviceId,
         challenge.requestId,
+        challenge.devicePublicKeyFingerprint,
         consumedAt.toISOString(),
       ],
     );
