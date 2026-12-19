@@ -215,6 +215,44 @@ test('real PostgreSQL 17: offline receipt concurrency and rollback', {
       assert.equal(Number(count.rows[0]?.count), 1);
     });
 
+    await t.test('same tenant staff reference cannot be attached to a second serial', async () => {
+      const first = await seed(104);
+      await pool.query(
+        `INSERT INTO public.staff_signin_global_serial_claims
+          (serial_number, claim_kind, claim_ref, tenant_id)
+         VALUES (105,'offline_lease',$1,$2)`,
+        [`lease:${first.request.leaseId}:105`, first.request.tenantId],
+      );
+      const second = makeRequest({
+        tenantId: first.request.tenantId,
+        deviceId: first.request.deviceId,
+        leaseId: first.request.leaseId,
+        serialNumber: 105,
+      });
+      second.request.lease = first.request.lease;
+      second.request.localStaffRef = first.request.localStaffRef;
+      second.request.deviceProof.payload.localStaffRef = first.request.localStaffRef;
+
+      const accepted = await repository.reconcile(first);
+      assert.equal(accepted.status, 'accepted_for_review');
+      const conflict = await repository.reconcile(second);
+      assert.deepEqual(conflict, {
+        status: 'quarantined',
+        reasonCode: 'STAFF_REFERENCE_CONFLICT',
+      });
+
+      const claim = await pool.query<{ claim_kind: string; claim_ref: string }>(
+        'SELECT claim_kind, claim_ref FROM public.staff_signin_global_serial_claims WHERE serial_number = 105',
+      );
+      assert.equal(claim.rows[0]?.claim_kind, 'offline_lease');
+      assert.equal(claim.rows[0]?.claim_ref, `lease:${first.request.leaseId}:105`);
+      const receipts = await pool.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM public.staff_signin_offline_sync_receipts WHERE tenant_id = $1 AND local_staff_ref = $2',
+        [first.request.tenantId, first.request.localStaffRef],
+      );
+      assert.equal(Number(receipts.rows[0]?.count), 1);
+    });
+
     await t.test('failed receipt insert rolls back the serial claim conversion', async () => {
       const invalid = makeRequest({
         tenantId: `pg-it-${randomUUID()}`,
