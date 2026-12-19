@@ -24,7 +24,11 @@ interface PgPoolLike {
 interface PgModule { Pool: new (options: { connectionString: string; max?: number }) => PgPoolLike }
 
 class RealPostgresProvider implements StaffOfflinePgTransactionProvider {
-  constructor(private readonly pool: PgPoolLike) {}
+  private readonly pool: PgPoolLike;
+
+  constructor(pool: PgPoolLike) {
+    this.pool = pool;
+  }
 
   async query<Row>(sql: string, values?: readonly unknown[]): Promise<StaffOfflinePgResult<Row>> {
     const result = await this.pool.query<Row>(sql, values);
