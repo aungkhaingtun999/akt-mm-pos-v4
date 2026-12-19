@@ -423,6 +423,96 @@ test('approval requests allow one pending decision and reject terminal-state rew
   }
 });
 
+test('approval decision cannot commit without its linked audit event', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-audit-checker', 'tenant-a', 'Manager', 'audit-manager@example.invalid',
+              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-missing-audit', 'tenant-a', 'stf-original', 'pending', '{}',
+              '2026-12-19T01:00:00.000Z')
+    `).run();
+
+    db.exec('BEGIN IMMEDIATE;');
+    db.prepare(`
+      UPDATE inventory_approval_requests
+      SET checker_staff_id = 'stf-audit-checker', status = 'approved',
+          decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-not-written'
+      WHERE id = 'approval-missing-audit' AND status = 'pending'
+    `).run();
+    assert.throws(() => db.exec('COMMIT;'), /FOREIGN KEY constraint failed/);
+    db.exec('ROLLBACK;');
+
+    const saved = db.prepare(`
+      SELECT status, checker_staff_id, decided_at, decision_audit_id
+      FROM inventory_approval_requests WHERE id = 'approval-missing-audit'
+    `).get() as { status: string; checker_staff_id: string | null; decided_at: string | null; decision_audit_id: string | null };
+    assert.equal(saved.status, 'pending');
+    assert.equal(saved.checker_staff_id, null);
+    assert.equal(saved.decided_at, null);
+    assert.equal(saved.decision_audit_id, null);
+  } finally {
+    db.close();
+  }
+});
+
+test('approval audit event must match tenant, decision, checker and decision timestamp', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-audit-checker', 'tenant-a', 'Manager', 'audit-manager@example.invalid',
+              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-wrong-audit', 'tenant-a', 'stf-original', 'pending', '{}',
+              '2026-12-19T01:00:00.000Z')
+    `).run();
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(`
+        UPDATE inventory_approval_requests
+        SET checker_staff_id = 'stf-audit-checker', status = 'approved',
+            decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-wrong-link'
+        WHERE id = 'approval-wrong-audit' AND status = 'pending'
+      `).run();
+      assert.throws(() => db.prepare(`
+        INSERT INTO admin_audit_logs
+          (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+           action, entity_type, entity_id, details_json, created_at)
+        VALUES ('audit-wrong-link', 'tenant-a', 'stf-original', 'Cashier A', 'cashier',
+                'inventory.approval.approve', 'inventory_approval_request',
+                'approval-wrong-audit', '{}', '2026-12-19T01:10:00.000Z')
+      `).run(), /approval audit event does not match the terminal decision/);
+    } finally {
+      db.exec('ROLLBACK;');
+    }
+
+    const saved = db.prepare(`
+      SELECT status, checker_staff_id, decision_audit_id
+      FROM inventory_approval_requests WHERE id = 'approval-wrong-audit'
+    `).get() as { status: string; checker_staff_id: string | null; decision_audit_id: string | null };
+    assert.equal(saved.status, 'pending');
+    assert.equal(saved.checker_staff_id, null);
+    assert.equal(saved.decision_audit_id, null);
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM admin_audit_logs WHERE id = 'audit-wrong-link'").get() as { count: number }).count, 0);
+  } finally {
+    db.close();
+  }
+});
+
 test('only one checker can win a pending approval decision and write its audit event', () => {
   const db = database();
   try {
