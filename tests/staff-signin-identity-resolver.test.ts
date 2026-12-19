@@ -169,3 +169,11 @@ test('resolution does not mutate staff IDs, password hashes, or identity mapping
   assert.equal(staff[0].id, 'stf_original_001');
   assert.equal(staff[0].passwordHash, '$argon2id$synthetic-existing-hash-A');
 });
+
+
+test('structurally valid IDs with an invalid MOD-10 digit never resolve', () => {
+  const { staff, mappings } = fixtures();
+  assert.deepEqual(resolveStaffLoginCandidates({
+    staff, mappings, identifier: 'AKTA000017', tenantId: 'tenant-a',
+  }), []);
+});
