@@ -166,7 +166,7 @@ export class StaffSignInIdentitySqliteRepository {
     const formatVersion = input.formatVersion ?? 1;
 
     if (!signInId) {
-      throw new StaffSignInIdentityConflictError("INVALID_SIGN_IN_ID", "Sign-In ID structure is invalid.");
+      throw new StaffSignInIdentityConflictError("INVALID_SIGN_IN_ID", "Sign-In ID structure or MOD-10 check digit is invalid.");
     }
     if (!tenantId || !staffId || formatVersion !== 1 || !Number.isFinite(Date.parse(input.assignedAt))) {
       throw new StaffSignInIdentityConflictError("INVALID_INPUT", "Tenant, staff, format version, and assignment timestamp are required.");
