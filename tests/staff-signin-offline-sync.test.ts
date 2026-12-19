@@ -138,6 +138,23 @@ test('rejects a different lease ID or device binding before repository writes', 
   assert.equal(repository.calls, 0);
 });
 
+test('rejects a forged device reservation signature before repository writes', async () => {
+  const serverKeys = makeKeys();
+  const deviceKeys = makeKeys();
+  const original = makeRequest(serverKeys, deviceKeys);
+  const request = {
+    ...original,
+    deviceProof: { ...original.deviceProof, signature: 'A'.repeat(86) },
+  };
+  const repository = new RecordingRepository();
+
+  const result = await reconcileOfflineStaffReservation(
+    request, serverKeys.publicKey, repository, resolverFor(deviceKeys),
+  );
+  assert.deepEqual(result, { status: 'quarantined', reasonCode: 'DEVICE_BINDING_MISMATCH' });
+  assert.equal(repository.calls, 0);
+});
+
 test('rejects plaintext-like or malformed pending payloads', async () => {
   const serverKeys = makeKeys();
   const deviceKeys = makeKeys();
