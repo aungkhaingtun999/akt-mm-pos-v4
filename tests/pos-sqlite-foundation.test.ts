@@ -19,6 +19,32 @@ function temporaryDirectory(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'akt-mm-pos-sqlite-'));
 }
 
+test('does not delete a competing file created between safety check and exclusive open', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'raced-destination.sqlite');
+  const originalOpenSync = fs.openSync;
+  let competingProcessCreatedFile = false;
+  const patchedFs = fs as unknown as {
+    openSync: (target: string, flags: string, mode?: number) => number;
+  };
+  try {
+    patchedFs.openSync = (target, flags, mode) => {
+      if (!competingProcessCreatedFile && target === file && flags === 'wx') {
+        competingProcessCreatedFile = true;
+        fs.writeFileSync(file, 'owned-by-competing-process', { encoding: 'utf8', flag: 'wx' });
+      }
+      return originalOpenSync(target, flags, mode);
+    };
+
+    assert.throws(() => createFreshPosSqliteDatabase(file), /EEXIST|already exists/i);
+    assert.equal(competingProcessCreatedFile, true);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'owned-by-competing-process');
+  } finally {
+    patchedFs.openSync = originalOpenSync;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('creates a fresh empty SQLite foundation with verified durability settings', () => {
   const directory = temporaryDirectory();
   const file = path.join(directory, 'fresh-pos.sqlite');
