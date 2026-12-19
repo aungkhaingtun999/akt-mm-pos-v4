@@ -51,7 +51,7 @@ test("identity assignment and allowlisted outbox event commit atomically", () =>
     assert.equal(events[0]!.requestId, "staff-signin:assign-operation-001");
     assert.equal(events[0]!.eventType, "staff_signin_identity.changed");
     assert.deepEqual(events[0]!.payload, {
-      eventVersion: 1, identityId: identity.identityId, signInId: "AKTA000017",
+      eventVersion: 1, identityId: identity.identityId, signInId: "AKTA000014",
       tenantId: "tenant-a", staffId: "stf_stable_001", status: "active",
       formatVersion: 1, assignedAt, revokedAt: null,
     });
@@ -68,7 +68,7 @@ test("identity assignment and allowlisted outbox event commit atomically", () =>
 test("repeating the same operation ID is idempotent and does not duplicate its event", () => {
   const { db, service } = setup();
   try {
-    const input = { operationId: "same-operation", tenantId: "tenant-a", staffId: "stf_stable_001", signInId: "AKTA000017", assignedAt };
+    const input = { operationId: "same-operation", tenantId: "tenant-a", staffId: "stf_stable_001", signInId: "AKTA000014", assignedAt };
     const first = service.assignAndEnqueue(input);
     const retry = service.assignAndEnqueue(input);
     assert.equal(retry.identityId, first.identityId);
@@ -81,10 +81,10 @@ test("repeating the same operation ID is idempotent and does not duplicate its e
 test("reusing an operation ID for a different payload fails without partial writes", () => {
   const { db, service } = setup();
   try {
-    service.assignAndEnqueue({ operationId: "operation-reused", tenantId: "tenant-a", staffId: "stf_stable_001", signInId: "AKTA000017", assignedAt });
+    service.assignAndEnqueue({ operationId: "operation-reused", tenantId: "tenant-a", staffId: "stf_stable_001", signInId: "AKTA000014", assignedAt });
     assert.throws(() => service.assignAndEnqueue({
       operationId: "operation-reused", tenantId: "tenant-a", staffId: "stf_stable_001",
-      signInId: "AKTA000017", assignedAt: "2026-12-19T01:00:00.000Z",
+      signInId: "AKTA000014", assignedAt: "2026-12-19T01:00:00.000Z",
     }), /operation ID was already used/u);
     assert.equal(service.listPending().length, 1);
     const mapping = db.prepare("SELECT assigned_at FROM staff_signin_identities WHERE staff_id = ?").get("stf_stable_001") as { assigned_at: string };
@@ -98,7 +98,7 @@ test("outbox insert failure rolls back the identity mapping in the same transact
     db.exec("CREATE TRIGGER reject_signin_outbox BEFORE INSERT ON operational_outbox BEGIN SELECT RAISE(ABORT, 'simulated outbox failure'); END;");
     assert.throws(() => service.assignAndEnqueue({
       operationId: "rollback-operation", tenantId: "tenant-a", staffId: "stf_stable_001",
-      signInId: "AKTA000017", assignedAt,
+      signInId: "AKTA000014", assignedAt,
     }), /simulated outbox failure/u);
     const identities = db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get() as { count: number };
     const events = db.prepare("SELECT COUNT(*) AS count FROM operational_outbox").get() as { count: number };
@@ -112,7 +112,7 @@ test("revocation and its sync event are atomic and retain the permanent mapping"
   try {
     const assigned = service.assignAndEnqueue({
       operationId: "assign-before-revoke", tenantId: "tenant-a", staffId: "stf_stable_001",
-      signInId: "AKTA000017", assignedAt,
+      signInId: "AKTA000014", assignedAt,
     });
     const revokedAt = "2026-12-19T02:00:00.000Z";
     const revoked = service.revokeAndEnqueue({
@@ -136,7 +136,7 @@ test("outbox refuses payloads with fields outside the strict sync allowlist", ()
   try {
     service.assignAndEnqueue({
       operationId: "tamper-check", tenantId: "tenant-a", staffId: "stf_stable_001",
-      signInId: "AKTA000017", assignedAt,
+      signInId: "AKTA000014", assignedAt,
     });
     db.prepare("UPDATE operational_outbox SET payload_json = json_set(payload_json, '$.email', 'private@example.test')").run();
     assert.throws(() => service.listPending(), /unsupported fields/u);
