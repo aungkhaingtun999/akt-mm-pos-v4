@@ -22,7 +22,11 @@ export interface StaffChallengeQueryable {
  * The expiry check uses the persisted expires_at value, not caller input.
  */
 export class PostgresStaffDeviceChallengeStore implements StaffDeviceChallengeStore {
-  constructor(private readonly database: StaffChallengeQueryable) {}
+  private readonly database: StaffChallengeQueryable;
+
+  constructor(database: StaffChallengeQueryable) {
+    this.database = database;
+  }
 
   async consumeOnce(challenge: StaffDeviceChallengeConsumption): Promise<boolean> {
     if (!Number.isSafeInteger(challenge.consumedAtMs) || challenge.consumedAtMs < 0) {
