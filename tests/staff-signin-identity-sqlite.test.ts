@@ -47,7 +47,7 @@ test("assigns mapping to an existing staff row without changing primary ID or pa
   const { db, repository } = createRepository();
   try {
     const before = db.prepare("SELECT * FROM staff_members WHERE id = ?").get("stf_stable_001");
-    const mapping = repository.assign({ signInId: "akta000017", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
+    const mapping = repository.assign({ signInId: "akta000014", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
     const after = db.prepare("SELECT * FROM staff_members WHERE id = ?").get("stf_stable_001");
     assert.ok(before);
     assert.ok(after);
@@ -65,7 +65,7 @@ test("email and Sign-In ID resolve to the same internal staff ID and password ha
   try {
     repository.assign({ signInId: "AKTA000014", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
     const email = repository.resolve(" CASHIER@EXAMPLE.TEST ", "tenant-a");
-    const signIn = repository.resolve("akta000017", "tenant-a");
+    const signIn = repository.resolve("akta000014", "tenant-a");
     assert.equal(email.length, 1);
     assert.equal(signIn.length, 1);
     assert.equal(email[0]!.id, "stf_stable_001");
@@ -79,7 +79,7 @@ test("strict Sign-In ID resolver accepts only a mapped ID and never email fallba
   const { db, repository } = createRepository();
   try {
     repository.assign({ signInId: "AKTA000014", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
-    const resolved = repository.resolveBySignInId(" akta000017 ", "tenant-a");
+    const resolved = repository.resolveBySignInId(" akta000014 ", "tenant-a");
     assert.equal(resolved.length, 1);
     assert.equal(resolved[0]!.id, "stf_stable_001");
     assert.equal(resolved[0]!.identity?.signInId, "AKTA000014");
