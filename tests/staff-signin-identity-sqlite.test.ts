@@ -75,6 +75,39 @@ test("email and Sign-In ID resolve to the same internal staff ID and password ha
   } finally { db.close(); }
 });
 
+test("strict Sign-In ID resolver accepts only a mapped ID and never email fallback", () => {
+  const { db, repository } = createRepository();
+  try {
+    repository.assign({ signInId: "AKTA000017", tenantId: "tenant-a", staffId: "stf_stable_001", assignedAt: timestamp });
+    const resolved = repository.resolveBySignInId(" akta000017 ", "tenant-a");
+    assert.equal(resolved.length, 1);
+    assert.equal(resolved[0]!.id, "stf_stable_001");
+    assert.equal(resolved[0]!.identity?.signInId, "AKTA000017");
+    assert.deepEqual(repository.resolveBySignInId("cashier@example.test", "tenant-a"), []);
+    assert.deepEqual(repository.resolveBySignInId("AKTA00001", "tenant-a"), []);
+    assert.deepEqual(repository.resolveBySignInId("AKTA000017", "tenant-b"), []);
+    assert.deepEqual(repository.resolveBySignInId("AKTA000017", " "), []);
+  } finally { db.close(); }
+});
+
+test("repository refuses a same-named identity table without the composite Staff foreign key", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+    db.exec(`
+      CREATE TABLE staff_members (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, password_hash TEXT, active INTEGER NOT NULL
+      );
+      CREATE TABLE staff_signin_identities (
+        identity_id TEXT PRIMARY KEY, sign_in_id TEXT NOT NULL, tenant_id TEXT NOT NULL,
+        staff_id TEXT NOT NULL, status TEXT NOT NULL, format_version INTEGER NOT NULL,
+        assigned_at TEXT NOT NULL, revoked_at TEXT
+      );
+    `);
+    assert.throws(() => new StaffSignInIdentitySqliteRepository(db), /tenant_id and staff_id/u);
+  } finally { db.close(); }
+});
+
 test("tenant scoping prevents cross-tenant resolution", () => {
   const { db, repository } = createRepository();
   try {
