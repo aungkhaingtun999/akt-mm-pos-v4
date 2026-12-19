@@ -309,10 +309,36 @@ CREATE TABLE admin_audit_logs (
     ON UPDATE RESTRICT ON DELETE RESTRICT
 ) STRICT;
 
+CREATE TRIGGER inventory_approval_request_existing_audit_guard
+BEFORE UPDATE ON inventory_approval_requests
+WHEN NEW.status IN ('approved', 'rejected')
+  AND EXISTS (
+    SELECT 1 FROM admin_audit_logs
+    WHERE tenant_id = NEW.tenant_id AND id = NEW.decision_audit_id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM admin_audit_logs
+    WHERE tenant_id = NEW.tenant_id
+      AND id = NEW.decision_audit_id
+      AND entity_type = 'inventory_approval_request'
+      AND entity_id = NEW.id
+      AND actor_staff_id = NEW.checker_staff_id
+      AND created_at = NEW.decided_at
+      AND (
+        (NEW.status = 'approved' AND action = 'inventory.approval.approve')
+        OR (NEW.status = 'rejected' AND action = 'inventory.approval.reject')
+      )
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'approval audit event does not match the terminal decision');
+END;
+
 CREATE TRIGGER admin_audit_logs_approval_decision_link_guard
 BEFORE INSERT ON admin_audit_logs
-WHEN NEW.entity_type = 'inventory_approval_request'
-  AND NEW.action IN ('inventory.approval.approve', 'inventory.approval.reject')
+WHEN EXISTS (
+    SELECT 1 FROM inventory_approval_requests
+    WHERE tenant_id = NEW.tenant_id AND decision_audit_id = NEW.id
+  )
   AND NOT EXISTS (
     SELECT 1 FROM inventory_approval_requests
     WHERE tenant_id = NEW.tenant_id
@@ -320,6 +346,7 @@ WHEN NEW.entity_type = 'inventory_approval_request'
       AND decision_audit_id = NEW.id
       AND checker_staff_id = NEW.actor_staff_id
       AND decided_at = NEW.created_at
+      AND NEW.entity_type = 'inventory_approval_request'
       AND (
         (status = 'approved' AND NEW.action = 'inventory.approval.approve')
         OR (status = 'rejected' AND NEW.action = 'inventory.approval.reject')
