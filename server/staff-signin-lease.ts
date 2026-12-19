@@ -287,3 +287,95 @@ export async function verifyAndConsumeStaffDeviceProof(
     return false;
   }
 }
+
+
+export interface StaffOfflineReservationProofPayload {
+  version: 1;
+  requestId: string;
+  reservationId: string;
+  leaseId: string;
+  tenantId: string;
+  deviceId: string;
+  devicePublicKeyFingerprint: string;
+  serialNumber: number;
+  localStaffRef: string;
+  payloadSha256: string;
+  createdAtMs: number;
+}
+
+export interface SignedStaffOfflineReservationProof {
+  payload: StaffOfflineReservationProofPayload;
+  signature: string;
+}
+
+function canonicalOfflineReservationProof(payload: StaffOfflineReservationProofPayload): Buffer {
+  return Buffer.from(JSON.stringify([
+    payload.version,
+    payload.requestId,
+    payload.reservationId,
+    payload.leaseId,
+    payload.tenantId,
+    payload.deviceId,
+    payload.devicePublicKeyFingerprint,
+    payload.serialNumber,
+    payload.localStaffRef,
+    payload.payloadSha256,
+    payload.createdAtMs,
+  ]), 'utf8');
+}
+
+/** Device signs the exact reservation and encrypted payload digest before sync. */
+export function signStaffOfflineReservationProof(
+  payload: StaffOfflineReservationProofPayload,
+  devicePrivateKeyInput: StaffLeaseKeyInput,
+): SignedStaffOfflineReservationProof {
+  if (!payload || payload.version !== 1
+    || !FINGERPRINT_PATTERN.test(payload.devicePublicKeyFingerprint)
+    || !FINGERPRINT_PATTERN.test(payload.payloadSha256)
+    || !Number.isSafeInteger(payload.serialNumber)
+    || payload.serialNumber < 1 || payload.serialNumber > MAX_LEASE_SERIAL
+    || !Number.isSafeInteger(payload.createdAtMs) || payload.createdAtMs < 0) {
+    throw new TypeError('Invalid offline reservation proof payload.');
+  }
+  for (const [field, value] of Object.entries({
+    requestId: payload.requestId,
+    reservationId: payload.reservationId,
+    leaseId: payload.leaseId,
+    tenantId: payload.tenantId,
+    deviceId: payload.deviceId,
+    localStaffRef: payload.localStaffRef,
+  })) requiredText(value, field);
+  const privateKey = createPrivateKey(devicePrivateKeyInput);
+  if (privateKey.asymmetricKeyType !== 'ed25519') {
+    throw new TypeError('Offline reservation proof key must use Ed25519.');
+  }
+  return {
+    payload: { ...payload },
+    signature: cryptoSign(null, canonicalOfflineReservationProof(payload), privateKey).toString('base64url'),
+  };
+}
+
+/** Server verifies a registered device key against every reservation binding. */
+export function verifyStaffOfflineReservationProof(
+  envelope: SignedStaffOfflineReservationProof,
+  devicePublicKeyInput: StaffLeaseKeyInput,
+  expected: StaffOfflineReservationProofPayload,
+): boolean {
+  try {
+    if (!envelope || typeof envelope.signature !== 'string'
+      || !/^[A-Za-z0-9_-]{80,100}$/u.test(envelope.signature)) return false;
+    const payload = envelope.payload;
+    if (!payload || payload.version !== 1) return false;
+    if (JSON.stringify(canonicalOfflineReservationProof(payload)) !== JSON.stringify(canonicalOfflineReservationProof(expected))) {
+      return false;
+    }
+    const publicKey = createPublicKey(devicePublicKeyInput);
+    if (publicKey.asymmetricKeyType !== 'ed25519'
+      || getStaffLeasePublicKeyFingerprint(publicKey) !== payload.devicePublicKeyFingerprint) return false;
+    const signature = Buffer.from(envelope.signature, 'base64url');
+    if (signature.toString('base64url') !== envelope.signature) return false;
+    return cryptoVerify(null, canonicalOfflineReservationProof(payload), publicKey, signature);
+  } catch {
+    return false;
+  }
+}
