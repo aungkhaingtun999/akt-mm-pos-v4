@@ -20,7 +20,7 @@ test('legacy Supabase snapshots without Sign-In ID mappings remain readable', ()
 
 test('Supabase snapshots accept valid additive Sign-In ID mappings', () => {
   const mapping = {
-    signInId: 'AKTA000017',
+    signInId: 'AKTA000014',
     tenantId: 'tenant-a',
     staffId: 'stf_original_001',
     status: 'active',
@@ -36,11 +36,11 @@ test('Supabase snapshots fail closed for malformed Sign-In ID mapping collection
   assert.equal(isPosDatabaseState(state({ staffSignInIdentities: [{ signInId: 'bad' }] })), false);
   const staff = [{ id: 'stf_original_001', tenantId: 'tenant-a' }];
   const mapping = {
-    signInId: 'AKTA000017', tenantId: 'tenant-a', staffId: 'stf_original_001',
+    signInId: 'AKTA000014', tenantId: 'tenant-a', staffId: 'stf_original_001',
     status: 'active', formatVersion: 1, assignedAt: '2026-12-19T00:00:00.000Z',
   };
   assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [mapping, mapping] })), false);
-  assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [mapping, { ...mapping, signInId: 'AKTB000018' }] })), false);
+  assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [mapping, { ...mapping, signInId: 'AKTB000013' }] })), false);
   assert.equal(isPosDatabaseState(state({ staff: [], staffSignInIdentities: [mapping] })), false);
   assert.equal(isPosDatabaseState(state({ staff: undefined, staffSignInIdentities: [mapping] })), false);
   assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [{ ...mapping, status: 'revoked' }] })), false);
@@ -63,7 +63,7 @@ test('cloud Sign-In ID resolution preserves original staff id and rejects revoke
     createdAt: '2026-01-01T00:00:00.000Z',
   }];
   const active = [{
-    signInId: 'AKTA000017', tenantId: 'tenant-a',
+    signInId: 'AKTA000014', tenantId: 'tenant-a',
     staffId: 'stf_original_001', status: 'active' as const,
   }];
   const resolved = resolveStaffLoginCandidates({
@@ -75,10 +75,10 @@ test('cloud Sign-In ID resolution preserves original staff id and rejects revoke
 
   assert.deepEqual(resolveStaffLoginCandidates({
     staff, mappings: [{ ...active[0], status: 'revoked' }],
-    identifier: 'AKTA000017', tenantId: 'tenant-a',
+    identifier: 'AKTA000014', tenantId: 'tenant-a',
   }), []);
   assert.deepEqual(resolveStaffLoginCandidates({
-    staff, mappings: active, identifier: 'AKTA000017', tenantId: 'tenant-b',
+    staff, mappings: active, identifier: 'AKTA000014', tenantId: 'tenant-b',
   }), []);
   assert.deepEqual(resolveStaffLoginCandidates({
     staff, mappings: active, identifier: 'AKTA000017X', tenantId: 'tenant-a',
