@@ -246,6 +246,22 @@ CREATE TABLE inventory_approval_requests (
   )
 ) STRICT;
 
+CREATE TRIGGER inventory_approval_request_transition_guard
+BEFORE UPDATE ON inventory_approval_requests
+WHEN OLD.status <> 'pending'
+  OR NEW.id <> OLD.id
+  OR NEW.tenant_id <> OLD.tenant_id
+  OR NEW.maker_staff_id <> OLD.maker_staff_id
+  OR NEW.request_payload_json <> OLD.request_payload_json
+  OR NEW.created_at <> OLD.created_at
+  OR (NEW.status = 'pending' AND (
+    NEW.checker_staff_id IS NOT OLD.checker_staff_id
+    OR NEW.decided_at IS NOT OLD.decided_at
+  ))
+BEGIN
+  SELECT RAISE(ABORT, 'approval requests are immutable after decision; only pending decisions are allowed');
+END;
+
 CREATE TABLE admin_audit_logs (
   id TEXT PRIMARY KEY NOT NULL,
   tenant_id TEXT NOT NULL,
