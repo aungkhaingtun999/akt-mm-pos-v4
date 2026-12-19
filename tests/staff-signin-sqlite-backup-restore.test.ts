@@ -113,11 +113,22 @@ test("synthetic SQLite backup and restore preserves staff identity, Sign-In mapp
     // Restore into a second, previously absent disposable file without overwriting.
     fs.copyFileSync(backupPath, restoredPath, fs.constants.COPYFILE_EXCL);
     assert.ok(fs.statSync(restoredPath).size > 0);
+
+    // VACUUM INTO produces a portable standalone DELETE-journal image.
+    // Restore then re-enables the operational WAL durability settings.
+    assert.throws(
+      () => source!.exec(`VACUUM INTO ${sqlString(backupPath)};`),
+      /already exists|file exists|cannot open/iu,
+    );
+
     source.close();
     source = undefined;
 
     restored = new DatabaseSync(restoredPath, { enableForeignKeyConstraints: true });
     restored.exec("PRAGMA foreign_keys = ON;");
+    restored.exec("PRAGMA journal_mode = WAL;");
+    restored.exec("PRAGMA synchronous = FULL;");
+    restored.exec("PRAGMA busy_timeout = 5000;");
     const restoredHealth = inspectPosSqliteDatabase(restored);
     assert.deepEqual(restoredHealth, sourceHealth);
 
@@ -155,11 +166,6 @@ test("synthetic SQLite backup and restore preserves staff identity, Sign-In mapp
       "SELECT COUNT(*) AS count FROM staff_signin_identities",
     ).get() as { count: number }).count), 1);
 
-    // Existing backup files must not be silently overwritten by a second backup attempt.
-    assert.throws(
-      () => source?.exec(`VACUUM INTO ${sqlString(backupPath)};`),
-      /already exists|file exists|cannot open/iu,
-    );
   } finally {
     try { source?.close(); } catch { /* best-effort cleanup */ }
     try { restored?.close(); } catch { /* best-effort cleanup */ }
