@@ -65,7 +65,7 @@ test('email and Sign-In ID resolve to the exact same existing internal staff ide
   const bySignInId = resolveStaffLoginCandidates({
     staff,
     mappings,
-    identifier: 'akta000017',
+    identifier: 'akta000014',
     tenantId: 'tenant-a',
   });
 
