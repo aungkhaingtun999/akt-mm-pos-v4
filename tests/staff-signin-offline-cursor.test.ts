@@ -105,6 +105,23 @@ test('offline cursor rolls back serial advancement when reservation insert fails
   }
 });
 
+test('offline cursor refuses a request ID rebound to a different reservation ID', () => {
+  const f = fixture();
+  try {
+    reserveOfflineStaffSerial(f.adapter, reservation(f), f.serverPublicKey);
+    assert.throws(
+      () => reserveOfflineStaffSerial(f.adapter, reservation(f, {
+        reservationId: 'reservation-different',
+      }), f.serverPublicKey),
+      /already bound to different data/u,
+    );
+    assert.equal(Number(f.db.prepare('SELECT next_serial FROM staff_signin_offline_leases').get()?.next_serial), 12);
+    assert.equal(Number(f.db.prepare('SELECT COUNT(*) AS count FROM staff_signin_offline_reservations').get()?.count), 1);
+  } finally {
+    f.db.close();
+  }
+});
+
 test('offline cursor refuses a request ID rebound to different ciphertext', () => {
   const f = fixture();
   try {
