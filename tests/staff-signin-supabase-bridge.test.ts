@@ -27,12 +27,23 @@ test('Supabase snapshots accept valid additive Sign-In ID mappings', () => {
     formatVersion: 1,
     assignedAt: '2026-12-19T00:00:00.000Z',
   };
-  assert.equal(isPosDatabaseState(state({ staffSignInIdentities: [mapping] })), true);
+  const staff = [{ id: 'stf_original_001', tenantId: 'tenant-a' }];
+  assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [mapping] })), true);
 });
 
 test('Supabase snapshots fail closed for malformed Sign-In ID mapping collections', () => {
   assert.equal(isPosDatabaseState(state({ staffSignInIdentities: {} })), false);
   assert.equal(isPosDatabaseState(state({ staffSignInIdentities: [{ signInId: 'bad' }] })), false);
+  const staff = [{ id: 'stf_original_001', tenantId: 'tenant-a' }];
+  const mapping = {
+    signInId: 'AKTA000017', tenantId: 'tenant-a', staffId: 'stf_original_001',
+    status: 'active', formatVersion: 1, assignedAt: '2026-12-19T00:00:00.000Z',
+  };
+  assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [mapping, mapping] })), false);
+  assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [mapping, { ...mapping, signInId: 'AKTB000018' }] })), false);
+  assert.equal(isPosDatabaseState(state({ staff: [], staffSignInIdentities: [mapping] })), false);
+  assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [{ ...mapping, status: 'revoked' }] })), false);
+  assert.equal(isPosDatabaseState(state({ staff, staffSignInIdentities: [{ ...mapping, status: 'revoked', revokedAt: '2026-12-19T01:00:00.000Z' }] })), true);
 });
 
 test('cloud Sign-In ID resolution preserves original staff id and rejects revoked or cross-tenant mappings', () => {
