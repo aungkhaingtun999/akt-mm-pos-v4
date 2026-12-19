@@ -5,6 +5,7 @@ import {
   sign as cryptoSign,
   verify as cryptoVerify,
   type KeyObject,
+  type PrivateKeyInput,
 } from 'node:crypto';
 
 export interface StaffSignInLeasePayload {
@@ -28,6 +29,7 @@ export interface SignedStaffSignInLease {
 }
 
 export type StaffLeaseKeyInput = string | Buffer | KeyObject;
+export type StaffLeasePrivateKeyInput = string | Buffer | PrivateKeyInput;
 
 const MAX_LEASE_SERIAL = 99_999;
 const MAX_LEASE_SIZE = 1_000;
@@ -97,7 +99,7 @@ export function getStaffLeasePublicKeyFingerprint(publicKeyInput: StaffLeaseKeyI
 /** Server-only operation: sign a validated lease using an Ed25519 private key. */
 export function signStaffSignInLease(
   payload: StaffSignInLeasePayload,
-  privateKeyInput: StaffLeaseKeyInput,
+  privateKeyInput: StaffLeasePrivateKeyInput,
 ): SignedStaffSignInLease {
   validateLeasePayload(payload);
   const privateKey = createPrivateKey(privateKeyInput);
@@ -196,7 +198,7 @@ function canonicalDeviceProofPayload(payload: StaffDeviceProofPayload): Buffer {
 /** Device-side operation: sign a fresh server challenge using the protected device private key. */
 export function signStaffDeviceProof(
   payload: StaffDeviceProofPayload,
-  devicePrivateKeyInput: StaffLeaseKeyInput,
+  devicePrivateKeyInput: StaffLeasePrivateKeyInput,
 ): SignedStaffDeviceProof {
   validateDeviceProofPayload(payload);
   const privateKey = createPrivateKey(devicePrivateKeyInput);
