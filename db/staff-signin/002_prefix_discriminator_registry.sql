@@ -152,7 +152,7 @@ COMMENT ON FUNCTION reserve_staff_signin_discriminator(text, text, text) IS
  THEN
     RAISE EXCEPTION 'invalid phonetic prefix' USING ERRCODE = '22023';
   END IF;
-  IF p_review_status NOT IN ('approved', 'rejected') THEN
+  IF p_review_status IS NULL OR p_review_status NOT IN ('approved', 'rejected') THEN
     RAISE EXCEPTION 'invalid prefix review status' USING ERRCODE = '22023';
   END IF;
   IF v_reviewer IS NULL OR v_reviewer = '' OR length(v_reviewer) > 256 THEN
