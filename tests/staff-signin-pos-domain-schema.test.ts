@@ -93,6 +93,73 @@ test('Sign-In ID mapping and revocation preserve internal Staff ID, password has
   }
 });
 
+test('Sign-In ID mappings are unique, immutable and permanently retained after revocation', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-second', 'tenant-a', 'Cashier B', 'cashier-b@example.invalid',
+              'second-hash', 'cashier', 1, '{}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO staff_signin_identities
+        (identity_id, sign_in_id, tenant_id, staff_id, format_version, assigned_at)
+      VALUES ('identity-original', 'ABCX000011', 'tenant-a', 'stf-original', 1,
+              '2026-12-19T00:00:00.000Z')
+    `).run();
+
+    assert.throws(() => db.prepare(`
+      INSERT INTO staff_signin_identities
+        (identity_id, sign_in_id, tenant_id, staff_id, format_version, assigned_at)
+      VALUES ('identity-duplicate-code', 'ABCX000011', 'tenant-a', 'stf-second', 1,
+              '2026-12-19T00:01:00.000Z')
+    `).run(), /UNIQUE constraint failed/);
+
+    assert.throws(() => db.prepare(`
+      INSERT INTO staff_signin_identities
+        (identity_id, sign_in_id, tenant_id, staff_id, format_version, assigned_at)
+      VALUES ('identity-duplicate-staff', 'ABCX000012', 'tenant-a', 'stf-original', 1,
+              '2026-12-19T00:02:00.000Z')
+    `).run(), /UNIQUE constraint failed/);
+
+    assert.throws(() => db.prepare(`
+      UPDATE staff_signin_identities SET sign_in_id = 'ABCX000099'
+      WHERE identity_id = 'identity-original'
+    `).run(), /Sign-In identity keys are immutable/);
+
+    assert.throws(() => db.prepare(`
+      DELETE FROM staff_signin_identities WHERE identity_id = 'identity-original'
+    `).run(), /Sign-In identity mappings are permanent/);
+
+    db.prepare(`
+      UPDATE staff_signin_identities SET status = 'revoked', revoked_at = ?
+      WHERE identity_id = 'identity-original'
+    `).run('2026-12-19T01:00:00.000Z');
+
+    assert.throws(() => db.prepare(`
+      INSERT INTO staff_signin_identities
+        (identity_id, sign_in_id, tenant_id, staff_id, format_version, assigned_at)
+      VALUES ('identity-reuse-code', 'ABCX000011', 'tenant-a', 'stf-second', 1,
+              '2026-12-19T01:01:00.000Z')
+    `).run(), /UNIQUE constraint failed/);
+
+    const retained = db.prepare(`
+      SELECT sign_in_id, staff_id, status, revoked_at
+      FROM staff_signin_identities WHERE identity_id = 'identity-original'
+    `).get() as { sign_in_id: string; staff_id: string; status: string; revoked_at: string };
+    assert.deepEqual(retained, {
+      sign_in_id: 'ABCX000011',
+      staff_id: 'stf-original',
+      status: 'revoked',
+      revoked_at: '2026-12-19T01:00:00.000Z',
+    });
+  } finally {
+    db.close();
+  }
+});
+
 test('product variants, orders, batches and allocations cannot cross tenant boundaries', () => {
   const db = database();
   try {
