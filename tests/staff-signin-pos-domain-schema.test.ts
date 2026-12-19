@@ -449,6 +449,7 @@ test('refund stock restoration, refund rows and ledger roll back atomically on l
         idempotency_key TEXT NOT NULL,
         total_minor INTEGER NOT NULL CHECK (total_minor >= 0),
         created_at TEXT NOT NULL,
+        UNIQUE (tenant_id, id),
         UNIQUE (tenant_id, idempotency_key),
         FOREIGN KEY (tenant_id, order_id) REFERENCES orders (tenant_id, id)
       ) STRICT;
