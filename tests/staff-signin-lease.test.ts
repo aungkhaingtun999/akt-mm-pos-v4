@@ -238,7 +238,11 @@ test('rejects expired device proof and challenge windows longer than five minute
 
 class OneTimeChallengeStore implements StaffDeviceChallengeStore {
   private consumed = false;
-  constructor(private readonly expected: Omit<StaffDeviceChallengeConsumption, 'consumedAtMs'>) {}
+  private readonly expected: Omit<StaffDeviceChallengeConsumption, 'consumedAtMs'>;
+
+  constructor(expected: Omit<StaffDeviceChallengeConsumption, 'consumedAtMs'>) {
+    this.expected = expected;
+  }
 
   async consumeOnce(challenge: StaffDeviceChallengeConsumption): Promise<boolean> {
     const matches = Object.entries(this.expected).every(([key, value]) =>
