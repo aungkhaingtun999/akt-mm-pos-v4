@@ -115,7 +115,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         body: JSON.stringify({
           mode,
           name: mode === 'super_admin' ? superAdminName.trim() : undefined,
-          email: mode === 'staff' ? email.trim() : undefined,
+          identifier: mode === 'staff' ? email.trim() : undefined,
           password,
           storeId: mode === 'staff' && urlStoreId ? urlStoreId : undefined,
         }),
@@ -543,7 +543,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </button>
               </form>
               <p className="border-t border-slate-100 pt-3 text-[11px] leading-relaxed text-slate-500">
-                Staff sign-in uses account email and password. Super Admin sign-in requires the administrator name, master password, and authenticator code or an unused recovery code.
+                Staff sign-in accepts a Sign-In ID or the existing account email with password. Super Admin sign-in requires the administrator name, master password, and authenticator code or an unused recovery code.
               </p>
             </div>
           )}
