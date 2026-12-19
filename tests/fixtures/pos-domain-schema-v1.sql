@@ -246,6 +246,28 @@ CREATE TABLE inventory_approval_requests (
   )
 ) STRICT;
 
+CREATE TRIGGER inventory_approval_request_active_maker_guard
+BEFORE INSERT ON inventory_approval_requests
+WHEN NOT EXISTS (
+  SELECT 1 FROM staff_members
+  WHERE tenant_id = NEW.tenant_id AND id = NEW.maker_staff_id AND active = 1
+)
+BEGIN
+  SELECT RAISE(ABORT, 'approval maker must be an active staff member in the same tenant');
+END;
+
+CREATE TRIGGER inventory_approval_request_active_checker_guard
+BEFORE UPDATE ON inventory_approval_requests
+WHEN OLD.status = 'pending'
+  AND NEW.status IN ('approved', 'rejected')
+  AND NOT EXISTS (
+    SELECT 1 FROM staff_members
+    WHERE tenant_id = NEW.tenant_id AND id = NEW.checker_staff_id AND active = 1
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'approval checker must be an active staff member in the same tenant');
+END;
+
 CREATE TRIGGER inventory_approval_request_transition_guard
 BEFORE UPDATE ON inventory_approval_requests
 WHEN OLD.status <> 'pending'
