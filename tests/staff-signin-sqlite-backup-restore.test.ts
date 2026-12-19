@@ -98,11 +98,27 @@ test("synthetic SQLite backup and restore preserves staff identity, Sign-In mapp
       assignedAt,
     });
 
+    source.prepare(
+      "INSERT INTO operational_outbox (outbox_id, event_type, aggregate_type, aggregate_id, request_id, payload_json, created_at, delivered_at, attempt_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      "outbox-pending-001", "staff.identity.assigned", "staff", "stf_restore_001",
+      "request-restore-001", JSON.stringify({ staffId: "stf_restore_001", signInId: "AKTR000017" }),
+      assignedAt, null, 0,
+    );
+    source.prepare(
+      "INSERT INTO operational_outbox (outbox_id, event_type, aggregate_type, aggregate_id, request_id, payload_json, created_at, delivered_at, attempt_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      "outbox-delivered-001", "staff.identity.audit", "staff", "stf_restore_001",
+      "request-restore-002", JSON.stringify({ staffId: "stf_restore_001", outcome: "recorded" }),
+      assignedAt, "2026-12-19T00:01:00.000Z", 1,
+    );
+
     const sourceHealth = inspectPosSqliteDatabase(source);
     assert.equal(sourceHealth.applicationId, "akt-mm-pos");
     assert.equal(sourceHealth.schemaVersion, 1);
     assert.equal(sourceHealth.foreignKeysEnabled, true);
     assert.equal(sourceHealth.journalMode.toLowerCase(), "wal");
+    assert.equal(sourceHealth.pendingOutboxCount, 1);
 
     // VACUUM INTO creates a consistent standalone backup, including committed WAL data.
     // The destination is a new file inside this disposable test directory only.
@@ -131,6 +147,26 @@ test("synthetic SQLite backup and restore preserves staff identity, Sign-In mapp
     restored.exec("PRAGMA busy_timeout = 5000;");
     const restoredHealth = inspectPosSqliteDatabase(restored);
     assert.deepEqual(restoredHealth, sourceHealth);
+    const restoredPending = restored.prepare(
+      "SELECT outbox_id, request_id, payload_json, delivered_at, attempt_count FROM operational_outbox WHERE outbox_id = ?",
+    ).get("outbox-pending-001") as {
+      outbox_id: string; request_id: string; payload_json: string;
+      delivered_at: string | null; attempt_count: number;
+    };
+    assert.deepEqual({ ...restoredPending }, {
+      outbox_id: "outbox-pending-001",
+      request_id: "request-restore-001",
+      payload_json: JSON.stringify({ staffId: "stf_restore_001", signInId: "AKTR000017" }),
+      delivered_at: null,
+      attempt_count: 0,
+    });
+    const restoredDelivered = restored.prepare(
+      "SELECT delivered_at, attempt_count FROM operational_outbox WHERE outbox_id = ?",
+    ).get("outbox-delivered-001") as { delivered_at: string; attempt_count: number };
+    assert.deepEqual({ ...restoredDelivered }, {
+      delivered_at: "2026-12-19T00:01:00.000Z",
+      attempt_count: 1,
+    });
 
     const restoredRepository = new StaffSignInIdentitySqliteRepository(restored);
     const resolved = restoredRepository.resolve("AKTR000017", "tenant-restore");
