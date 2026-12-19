@@ -131,7 +131,7 @@ export function reserveOfflineStaffSerial(
   required(input.requestId, 'requestId');
   required(input.localStaffRef, 'localStaffRef');
   required(input.pendingStaffPayloadCiphertext, 'pendingStaffPayloadCiphertext');
-  if (!/^v1\\.[A-Za-z0-9_-]{16}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{22}$/u.test(input.pendingStaffPayloadCiphertext)) {
+  if (!/^v1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{22}$/u.test(input.pendingStaffPayloadCiphertext)) {
     throw new TypeError('Pending staff payload must be a versioned AES-GCM ciphertext envelope.');
   }
   required(input.reservationId, 'reservationId');
