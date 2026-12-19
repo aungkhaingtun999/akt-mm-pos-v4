@@ -20,7 +20,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function isPosDatabaseState(value: unknown): value is PosDatabase {
-  if (!isRecord(value)) return false;
+  if (!isRecord(value) || !Array.isArray(value.staff)) return false;
   const collections = [
     'tenants', 'products', 'orders', 'tables', 'shifts', 'staff', 'customers',
     'creditTransactions', 'itemLedger', 'inventoryApprovalRequests', 'expenses',
