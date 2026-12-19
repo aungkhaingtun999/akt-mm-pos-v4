@@ -40,7 +40,7 @@ The reservation is a serial reservation only. It does not create a staff record,
 ## Verification status
 
 - GitHub file creation and fetch-back verification: completed for this branch.
-- Isolated SQLite smoke check: core table constraints, overlap trigger, and `UPDATE ... RETURNING` behavior passed on SQLite 3.46.1 using an in-memory database. The complete checked-in migration file was not executed as a whole.
+- In-memory SQLite 3.46.1 schema/behavior check: all three tables and indexes created successfully; overlap trigger rejected intersecting ranges; cursor `UPDATE ... RETURNING` returned serial 1; encrypted payload reservation insert succeeded. This was a disposable in-memory check, not an app database migration.
 - Typecheck/build/unit tests: not run.
 - Real SQLite concurrency/crash/restart tests: outstanding.
 - Do not apply this SQL to any shared or production database until separately reviewed and explicitly approved.
