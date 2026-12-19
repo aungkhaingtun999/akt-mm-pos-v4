@@ -255,6 +255,64 @@ test('SQLite state store rejects stale writers without overwriting the latest sn
   }
 });
 
+test('SQLite state store rejects stale writes from an independent connection', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'multi-connection.sqlite');
+  const firstDb = createFreshPosSqliteDatabase(file);
+  const secondDb = new DatabaseSync(file, { enableForeignKeyConstraints: true });
+  const firstStore = new PosSqliteStateStore(firstDb);
+  const secondStore = new PosSqliteStateStore(secondDb);
+  try {
+    assert.equal(firstStore.load(), null);
+    assert.equal(secondStore.load(), null);
+    const first = emptyPosDatabase();
+    first.tenants.push({
+      id: 'tenant-first-writer', name: 'First Writer',
+      createdAt: '2026-12-19T00:00:00.000Z',
+    } as PosDatabase['tenants'][number]);
+    const second = emptyPosDatabase();
+    second.tenants.push({
+      id: 'tenant-second-writer', name: 'Second Writer',
+      createdAt: '2026-12-19T00:00:00.000Z',
+    } as PosDatabase['tenants'][number]);
+
+    assert.equal(firstStore.save(first, 0), 1);
+    assert.throws(() => secondStore.save(second, 0), PosSqliteRevisionConflictError);
+    assert.equal(secondStore.load()?.revision, 1);
+    assert.equal(secondStore.load()?.data.tenants[0]?.id, 'tenant-first-writer');
+  } finally {
+    secondDb.close();
+    firstDb.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('SQLite state store rolls back payload changes when revision commit fails', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'rollback-state.sqlite');
+  const db = createFreshPosSqliteDatabase(file);
+  const store = new PosSqliteStateStore(db);
+  try {
+    db.exec(`
+      CREATE TRIGGER reject_state_revision_update
+      BEFORE UPDATE OF state_revision ON app_metadata
+      BEGIN
+        SELECT RAISE(ABORT, 'injected revision failure');
+      END;
+    `);
+    const data = emptyPosDatabase();
+    assert.throws(() => store.save(data, 0), /injected revision failure/);
+    assert.equal(store.load(), null);
+    const revision = db.prepare(
+      'SELECT state_revision FROM app_metadata WHERE singleton_id = 1',
+    ).get() as { state_revision: number };
+    assert.equal(revision.state_revision, 0);
+  } finally {
+    db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('SQLite state store refuses corrupt snapshots and unsupported payload versions', () => {
   const directory = temporaryDirectory();
   const file = path.join(directory, 'invalid-state.sqlite');
