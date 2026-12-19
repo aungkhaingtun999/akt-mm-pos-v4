@@ -26,8 +26,19 @@ export function isPosDatabaseState(value: unknown): value is PosDatabase {
     'creditTransactions', 'itemLedger', 'inventoryApprovalRequests', 'expenses',
     'heldTickets', 'adminAuditLogs', 'rentalInvoices',
   ];
+  const identityMappingsValid = value.staffSignInIdentities === undefined
+    || (Array.isArray(value.staffSignInIdentities) && value.staffSignInIdentities.every((item) =>
+      isRecord(item)
+      && typeof item.signInId === 'string'
+      && typeof item.tenantId === 'string'
+      && typeof item.staffId === 'string'
+      && (item.status === 'active' || item.status === 'revoked')
+      && item.formatVersion === 1
+      && typeof item.assignedAt === 'string'
+      && (item.revokedAt === undefined || typeof item.revokedAt === 'string')
+    ));
   return collections.every((key) => Array.isArray(value[key]))
-    && (value.staffSignInIdentities === undefined || Array.isArray(value.staffSignInIdentities))
+    && identityMappingsValid
     && isRecord(value.platformConfig);
 }
 
