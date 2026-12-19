@@ -119,6 +119,8 @@ test("registration rejects invalid public keys, mismatched signatures, expired a
       publicKeySpkiBase64: key.publicKey, actor, nowMs: baseTime + 2,
     });
     assert.equal(success.status, "active");
+    db.prepare("DELETE FROM staff_device_lifecycle_requests WHERE tenant_id = ? AND device_id = ? AND operation = 'register' AND request_id = ?")
+      .run(challenge.payload.tenantId, challenge.payload.deviceId, challenge.payload.requestId);
     assert.throws(() => repository.register({
       challengeId: challenge.payload.challengeId, proof: challenge.proof,
       publicKeySpkiBase64: key.publicKey, actor, nowMs: baseTime + 3,
