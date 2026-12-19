@@ -1,0 +1,133 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import net from "node:net";
+import test from "node:test";
+
+test("staff Sign-In ID API authenticates the existing staff identity without changing it", async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "akt-staff-login-api-"));
+  const dataDir = path.join(tempDir, "data");
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  const portProbe = net.createServer();
+  await new Promise<void>((resolve, reject) => {
+    portProbe.once("error", reject);
+    portProbe.listen(0, "127.0.0.1", resolve);
+  });
+  const address = portProbe.address();
+  if (!address || typeof address === "string") throw new Error("Could not allocate an isolated test port.");
+  const port = address.port;
+  await new Promise<void>((resolve, reject) => portProbe.close((error) => error ? reject(error) : resolve()));
+
+  process.env.AKT_MM_POS_TEST_MODE = "1";
+  process.env.AKT_MM_POS_DATA_DIR = dataDir;
+  process.env.AKT_MM_POS_PORT = String(port);
+  process.env.NODE_ENV = "production";
+  process.env.SESSION_SECRET = "staff-signin-api-integration-test-session-secret";
+  process.env.AKT_MM_POS_SUPABASE_REQUIRED = "0";
+  delete process.env.SUPABASE_URL;
+  delete process.env.SUPABASE_SECRET_KEY;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  delete process.env.SUPABASE_KEY;
+
+  const [{ createInitialDatabase }, { hashPassword, verifySessionToken }, { startServer }] = await Promise.all([
+    import("../server/seed.ts"),
+    import("../server/auth.ts"),
+    import("../server.ts"),
+  ]);
+
+  const db = createInitialDatabase();
+  const originalStaff = db.staff.find((member) => member.id === "stf_mm_cashier");
+  assert.ok(originalStaff, "seed cashier fixture must exist");
+  const originalStaffId = originalStaff.id;
+  const originalEmail = originalStaff.email;
+  const password = "Integration-Only-Strong-Password-2026";
+  const originalHash = hashPassword(password);
+  originalStaff.passwordHash = originalHash;
+  db.staffSignInIdentities = [{
+    signInId: "AKTA000014",
+    tenantId: originalStaff.tenantId,
+    staffId: originalStaff.id,
+    status: "active",
+    formatVersion: 1,
+    assignedAt: "2026-12-19T00:00:00.000Z",
+  }];
+  fs.writeFileSync(path.join(dataDir, "kala-pos-db.json"), JSON.stringify(db, null, 2), "utf8");
+
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  try {
+    server = await startServer();
+    if (!server.listening) {
+      await new Promise<void>((resolve, reject) => {
+        server!.once("listening", resolve);
+        server!.once("error", reject);
+      });
+    }
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const login = async (body: Record<string, unknown>) => {
+      const response = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, body: await response.json() as Record<string, unknown> };
+    };
+
+    const byId = await login({
+      mode: "staff", identifier: "akta000014", password, storeId: originalStaff.tenantId,
+    });
+    assert.equal(byId.status, 200);
+    const idUser = byId.body.user as Record<string, unknown>;
+    assert.equal(idUser.id, originalStaffId);
+    assert.equal(idUser.email, originalEmail);
+    assert.equal("passwordHash" in idUser, false);
+    assert.equal(typeof byId.body.token, "string");
+    const idSession = verifySessionToken(String(byId.body.token));
+    assert.equal(idSession?.sub, originalStaffId);
+    assert.equal(idSession?.tenantId, originalStaff.tenantId);
+
+    const byEmail = await login({
+      mode: "staff", email: originalEmail, password, storeId: originalStaff.tenantId,
+    });
+    assert.equal(byEmail.status, 200);
+    const emailSession = verifySessionToken(String(byEmail.body.token));
+    assert.equal(emailSession?.sub, originalStaffId);
+    assert.equal((byEmail.body.user as Record<string, unknown>).id, originalStaffId);
+
+    const wrongTenant = await login({
+      mode: "staff", identifier: "AKTA000014", password, storeId: "ten_shwe_bistro",
+    });
+    assert.equal(wrongTenant.status, 401);
+
+    const badChecksum = await login({
+      mode: "staff", identifier: "AKTA000017", password, storeId: originalStaff.tenantId,
+    });
+    assert.equal(badChecksum.status, 401);
+
+    const wrongPassword = await login({
+      mode: "staff", identifier: "AKTA000014", password: "incorrect-password", storeId: originalStaff.tenantId,
+    });
+    assert.equal(wrongPassword.status, 401);
+
+    const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "kala-pos-db.json"), "utf8")) as {
+      staff: Array<{ id: string; email: string; passwordHash?: string }>;
+      staffSignInIdentities: Array<{ staffId: string; signInId: string }>;
+    };
+    const after = stored.staff.find((member) => member.id === originalStaffId);
+    assert.equal(after?.id, originalStaffId);
+    assert.equal(after?.email, originalEmail);
+    assert.equal(after?.passwordHash, originalHash);
+    assert.equal(stored.staffSignInIdentities[0]?.staffId, originalStaffId);
+    assert.equal(stored.staffSignInIdentities[0]?.signInId, "AKTA000014");
+  } finally {
+    if (server?.listening) {
+      await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
+    }
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    delete process.env.AKT_MM_POS_TEST_MODE;
+    delete process.env.AKT_MM_POS_DATA_DIR;
+    delete process.env.AKT_MM_POS_PORT;
+    delete process.env.SESSION_SECRET;
+  }
+});
