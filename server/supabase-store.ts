@@ -1,4 +1,5 @@
 import type { PosDatabase } from '../src/types/pos.ts';
+import { isStaffSignInCheckDigitValid } from './staff-signin-id.ts';
 
 export interface SupabaseStateStoreOptions {
   url: string;
@@ -35,6 +36,7 @@ export function isPosDatabaseState(value: unknown): value is PosDatabase {
       if (!isRecord(item)
         || typeof item.signInId !== 'string'
         || !/^[A-Z]{4}[0-9]{6}$/u.test(item.signInId)
+        || !isStaffSignInCheckDigitValid(item.signInId)
         || typeof item.tenantId !== 'string' || !item.tenantId.trim()
         || typeof item.staffId !== 'string' || !item.staffId.trim()
         || (item.status !== 'active' && item.status !== 'revoked')
