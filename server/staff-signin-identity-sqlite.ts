@@ -165,10 +165,10 @@ export class StaffSignInIdentitySqliteRepository {
 
       this.db.prepare(
         "UPDATE staff_signin_identities SET status = 'revoked', revoked_at = ? WHERE identity_id = ? AND status = 'active'",
-      ).run(input.revokedAt, existing.identity_id);
+      ).run(input.revokedAt, String(existing.identity_id));
       const updated = this.db.prepare(
         "SELECT * FROM staff_signin_identities WHERE identity_id = ?",
-      ).get(existing.identity_id) as Record<string, unknown>;
+      ).get(String(existing.identity_id)) as Record<string, unknown>;
       return mapIdentity(updated);
     });
   }
