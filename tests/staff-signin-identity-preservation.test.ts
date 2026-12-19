@@ -16,7 +16,7 @@ test('synthetic Sign-In ID assignment preserves linked business history and sess
     createdAt: '2026-01-01T00:00:00.000Z',
   }];
   const identities = [{
-    signInId: 'AKTA000017',
+    signInId: 'AKTA000014',
     tenantId: 'tenant-history',
     staffId: 'stf_history_anchor_001',
     status: 'active' as const,
