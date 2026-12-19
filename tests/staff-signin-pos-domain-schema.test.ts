@@ -355,3 +355,70 @@ test('audit records cannot be edited or deleted', () => {
     db.close();
   }
 });
+
+
+test('checkout stock decrement, order, allocation and ledger roll back as one transaction', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCatalog(db);
+    db.prepare(`
+      INSERT INTO inventory_batches
+        (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli, unit_cost_minor, received_at)
+      VALUES ('batch-atomic', 'tenant-a', 'product-a', 5000, 5000, 1000, '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.exec(`
+      CREATE TRIGGER reject_atomic_checkout_ledger
+      BEFORE INSERT ON item_ledger_entries
+      BEGIN
+        SELECT RAISE(ABORT, 'injected checkout ledger failure');
+      END;
+    `);
+
+    assert.throws(() => {
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const stock = db.prepare(`
+          UPDATE inventory_batches
+          SET remaining_quantity_milli = remaining_quantity_milli - 1000
+          WHERE id = 'batch-atomic' AND tenant_id = 'tenant-a'
+            AND remaining_quantity_milli >= 1000
+        `).run();
+        assert.equal(Number(stock.changes), 1);
+        seedOrder(db);
+        db.prepare(`
+          INSERT INTO order_lines
+            (id, tenant_id, order_id, product_id, product_name_snapshot, quantity_milli,
+             unit_price_minor, unit_cost_minor, line_total_minor)
+          VALUES ('line-atomic', 'tenant-a', 'order-a', 'product-a', 'Tea', 1000, 2500, 1000, 2500)
+        `).run();
+        db.prepare(`
+          INSERT INTO inventory_batch_allocations
+            (id, tenant_id, order_line_id, product_id, batch_id, quantity_milli,
+             unit_cost_minor, extended_cost_minor, created_at)
+          VALUES ('allocation-atomic', 'tenant-a', 'line-atomic', 'product-a', 'batch-atomic',
+                  1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
+        `).run();
+        db.prepare(`
+          INSERT INTO item_ledger_entries
+            (id, tenant_id, product_id, batch_id, order_id, order_line_id, movement_type,
+             quantity_delta_milli, unit_cost_minor, actor_staff_id, actor_name_snapshot, created_at)
+          VALUES ('ledger-atomic', 'tenant-a', 'product-a', 'batch-atomic', 'order-a',
+                  'line-atomic', 'sale', -1000, 1000, 'stf-original', 'Cashier A',
+                  '2026-12-19T00:00:00.000Z')
+        `).run();
+        db.exec('COMMIT;');
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+    }, /injected checkout ledger failure/);
+
+    assert.equal((db.prepare("SELECT remaining_quantity_milli FROM inventory_batches WHERE id = 'batch-atomic'").get() as { remaining_quantity_milli: number }).remaining_quantity_milli, 5000);
+    for (const table of ['orders', 'order_lines', 'inventory_batch_allocations', 'item_ledger_entries']) {
+      assert.equal((db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count, 0, table);
+    }
+  } finally {
+    db.close();
+  }
+});
