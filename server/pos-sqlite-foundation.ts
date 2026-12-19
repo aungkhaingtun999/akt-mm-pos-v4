@@ -183,15 +183,33 @@ export function inspectPosSqliteDatabase(db: DatabaseSync): PosSqliteHealth {
   `).get() as { application_id: string; schema_version: number; state_revision: number } | undefined;
   if (!metadata) throw new Error('POS SQLite metadata row is missing.');
 
+  if (metadata.application_id !== 'akt-mm-pos' || metadata.schema_version !== POS_SQLITE_SCHEMA_VERSION) {
+    throw new Error('POS SQLite application identity or schema version mismatch.');
+  }
+
   const migration = db.prepare(`
-    SELECT checksum_sha256 FROM schema_migrations WHERE version = ?
-  `).get(POS_SQLITE_SCHEMA_VERSION) as { checksum_sha256: string } | undefined;
-  if (!migration || migration.checksum_sha256 !== sha256(MIGRATION_SQL)) {
+    SELECT migration_name, checksum_sha256 FROM schema_migrations WHERE version = ?
+  `).get(POS_SQLITE_SCHEMA_VERSION) as { migration_name: string; checksum_sha256: string } | undefined;
+  if (!migration || migration.migration_name !== 'fresh-pos-foundation-v1'
+    || migration.checksum_sha256 !== sha256(MIGRATION_SQL)) {
     throw new Error('POS SQLite schema migration checksum mismatch.');
   }
 
   const journal = db.prepare('PRAGMA journal_mode').get() as { journal_mode: string };
   const foreignKeys = db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number };
+  if (foreignKeys.foreign_keys !== 1) {
+    throw new Error('POS SQLite foreign key enforcement is disabled.');
+  }
+
+  const integrity = db.prepare('PRAGMA integrity_check').get() as { integrity_check: string } | undefined;
+  if (!integrity || integrity.integrity_check !== 'ok') {
+    throw new Error('POS SQLite integrity check failed.');
+  }
+  const foreignKeyViolations = db.prepare('PRAGMA foreign_key_check').all();
+  if (foreignKeyViolations.length > 0) {
+    throw new Error('POS SQLite foreign key check failed.');
+  }
+
   const outbox = db.prepare(`
     SELECT COUNT(*) AS count FROM operational_outbox WHERE delivered_at IS NULL
   `).get() as { count: number };
@@ -201,7 +219,7 @@ export function inspectPosSqliteDatabase(db: DatabaseSync): PosSqliteHealth {
     schemaVersion: metadata.schema_version,
     stateRevision: metadata.state_revision,
     journalMode: journal.journal_mode,
-    foreignKeysEnabled: foreignKeys.foreign_keys === 1,
+    foreignKeysEnabled: true,
     pendingOutboxCount: outbox.count,
   };
 }
