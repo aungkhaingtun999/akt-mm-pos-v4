@@ -1,4 +1,4 @@
-import { normalizeStaffSignInId } from './staff-signin-id.ts';
+import { isStaffSignInCheckDigitValid, normalizeStaffSignInId } from './staff-signin-id.ts';
 
 export interface StaffLoginIdentityRecord {
   id: string;
