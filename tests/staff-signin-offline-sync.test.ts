@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 
 import {
   getStaffLeasePublicKeyFingerprint,
   signStaffSignInLease,
   type StaffSignInLeasePayload,
+  signStaffOfflineReservationProof,
 } from '../server/staff-signin-lease.ts';
 import {
   reconcileOfflineStaffReservation,
   type StaffOfflineSyncDecision,
   type StaffOfflineSyncRepository,
   type StaffOfflineSyncRequest,
+  type StaffOfflineDeviceKeyResolver,
 } from '../server/staff-signin-offline-sync.ts';
 
 function makeKeys() {
@@ -39,6 +41,8 @@ function makeRequest(serverKeys: ReturnType<typeof makeKeys>, deviceKeys: Return
     idempotencyKey: 'lease-request-test-a',
   };
   const lease = signStaffSignInLease(payload, serverKeys.privateKey);
+  const pendingStaffPayloadCiphertext = `v1.${'A'.repeat(16)}.${'B'.repeat(64)}.${'C'.repeat(22)}`;
+  const createdAtMs = payload.issuedAtMs + 10_000;
   const request: StaffOfflineSyncRequest = {
     requestId: 'offline-create-request-001',
     reservationId: 'reservation-test-001',
@@ -47,12 +51,29 @@ function makeRequest(serverKeys: ReturnType<typeof makeKeys>, deviceKeys: Return
     deviceId: payload.deviceId,
     devicePublicKeyFingerprint: deviceFingerprint,
     lease,
+    deviceProof: signStaffOfflineReservationProof({
+      version: 1,
+      requestId: 'offline-create-request-001',
+      reservationId: 'reservation-test-001',
+      leaseId: payload.leaseId,
+      tenantId: payload.tenantId,
+      deviceId: payload.deviceId,
+      devicePublicKeyFingerprint: deviceFingerprint,
+      serialNumber: 11,
+      localStaffRef: 'local-staff-test-001',
+      payloadSha256: createHash('sha256').update(pendingStaffPayloadCiphertext).digest('hex'),
+      createdAtMs,
+    }, deviceKeys.privateKey),
     serialNumber: 11,
     localStaffRef: 'local-staff-test-001',
-    pendingStaffPayloadCiphertext: `v1.${'A'.repeat(16)}.${'B'.repeat(64)}.${'C'.repeat(22)}`,
-    createdAtMs: payload.issuedAtMs + 10_000,
+    pendingStaffPayloadCiphertext,
+    createdAtMs,
   };
   return request;
+}
+
+function resolverFor(deviceKeys: ReturnType<typeof makeKeys>): StaffOfflineDeviceKeyResolver {
+  return { async resolve() { return deviceKeys.publicKey; } };
 }
 
 class RecordingRepository implements StaffOfflineSyncRepository {
@@ -77,7 +98,7 @@ test('accepts a valid device-bound lease reservation for server-side review', as
   const request = makeRequest(serverKeys, deviceKeys);
   const repository = new RecordingRepository();
 
-  const result = await reconcileOfflineStaffReservation(request, serverKeys.publicKey, repository);
+  const result = await reconcileOfflineStaffReservation(request, serverKeys.publicKey, repository, resolverFor(deviceKeys));
   assert.equal(result.status, 'accepted_for_review');
   assert.equal(repository.calls, 1);
 });
@@ -88,7 +109,7 @@ test('rejects serials outside the signed lease before repository writes', async 
   const request = { ...makeRequest(serverKeys, deviceKeys), serialNumber: 21 };
   const repository = new RecordingRepository();
 
-  const result = await reconcileOfflineStaffReservation(request, serverKeys.publicKey, repository);
+  const result = await reconcileOfflineStaffReservation(request, serverKeys.publicKey, repository, resolverFor(deviceKeys));
   assert.deepEqual(result, { status: 'quarantined', reasonCode: 'SERIAL_OUTSIDE_LEASE' });
   assert.equal(repository.calls, 0);
 });
@@ -103,6 +124,7 @@ test('rejects a different lease ID or device binding before repository writes', 
     { ...original, leaseId: '123e4567-e89b-42d3-a456-426614174099' },
     serverKeys.publicKey,
     repository,
+    resolverFor(deviceKeys),
   );
   assert.deepEqual(wrongLease, { status: 'quarantined', reasonCode: 'DEVICE_BINDING_MISMATCH' });
 
@@ -135,7 +157,7 @@ test('does not claim sync success when the authoritative repository is unavailab
   };
 
   await assert.rejects(
-    reconcileOfflineStaffReservation(request, serverKeys.publicKey, repository),
+    reconcileOfflineStaffReservation(request, serverKeys.publicKey, repository, resolverFor(deviceKeys)),
     /retry with the same request and reservation IDs/u,
   );
 });
