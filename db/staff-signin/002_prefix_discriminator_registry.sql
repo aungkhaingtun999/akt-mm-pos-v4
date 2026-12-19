@@ -1,9 +1,18 @@
 -- Staff Sign-In ID phonetic-prefix review and discriminator registry.
 -- DRAFT ONLY: do not apply to any database without explicit approval.
 
-CREATE TABLE IF NOT EXISTS staff_signin_prefix_reviews (
+CREATE TABLE IF NOT EXISTS staff_signin_phonetic_prefixes (
   phonetic_prefix text PRIMARY KEY
     CHECK (phonetic_prefix ~ '^[A-Z]{3}$'),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Append-only review history. A later rejection pauses NEW allocations but
+-- does not erase or recycle discriminators already assigned.
+CREATE TABLE IF NOT EXISTS staff_signin_prefix_review_events (
+  review_event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  phonetic_prefix text NOT NULL
+    REFERENCES staff_signin_phonetic_prefixes (phonetic_prefix),
   review_status text NOT NULL
     CHECK (review_status IN ('approved', 'rejected')),
   reviewed_by text NOT NULL CHECK (length(btrim(reviewed_by)) BETWEEN 1 AND 256),
@@ -12,9 +21,12 @@ CREATE TABLE IF NOT EXISTS staff_signin_prefix_reviews (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE INDEX IF NOT EXISTS staff_signin_prefix_review_latest_idx
+  ON staff_signin_prefix_review_events (phonetic_prefix, reviewed_at DESC, review_event_id DESC);
+
 CREATE TABLE IF NOT EXISTS staff_signin_discriminator_assignments (
   phonetic_prefix text NOT NULL
-    REFERENCES staff_signin_prefix_reviews (phonetic_prefix),
+    REFERENCES staff_signin_phonetic_prefixes (phonetic_prefix),
   discriminator char(1) NOT NULL
     CHECK (discriminator BETWEEN 'A' AND 'Z'),
   tenant_id text NOT NULL CHECK (length(btrim(tenant_id)) BETWEEN 1 AND 256),
@@ -49,6 +61,7 @@ DECLARE
   v_existing staff_signin_discriminator_assignments%ROWTYPE;
   v_letter text;
   v_inserted integer;
+  v_latest_status text;
 BEGIN
   IF v_prefix IS NULL OR v_prefix !~ '^[A-Z]{3}$' THEN
     RAISE EXCEPTION 'invalid phonetic prefix' USING ERRCODE = '22023';
@@ -84,11 +97,14 @@ BEGIN
     RETURN;
   END IF;
 
-  PERFORM 1
-    FROM staff_signin_prefix_reviews
+  SELECT review_status
+    INTO v_latest_status
+    FROM staff_signin_prefix_review_events
    WHERE phonetic_prefix = v_prefix
-     AND review_status = 'approved';
-  IF NOT FOUND THEN
+   ORDER BY reviewed_at DESC, review_event_id DESC
+   LIMIT 1;
+
+  IF v_latest_status IS DISTINCT FROM 'approved' THEN
     RAISE EXCEPTION 'phonetic prefix has not been approved'
       USING ERRCODE = '22023';
   END IF;
@@ -116,4 +132,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION reserve_staff_signin_discriminator(text, text, text) IS
-  'Allocates a permanent A-Z discriminator for an approved phonetic prefix. Draft; not deployed.';
+  'Allocates a permanent A-Z discriminator for a currently approved phonetic prefix. Draft; not deployed.';
