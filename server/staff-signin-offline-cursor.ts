@@ -1,0 +1,233 @@
+import {
+  verifyStaffSignInLease,
+  type SignedStaffSignInLease,
+} from './staff-signin-lease.ts';
+
+export interface StaffSignInSqliteStatement {
+  get(...params: unknown[]): Record<string, unknown> | undefined;
+  run(...params: unknown[]): { changes: number };
+}
+
+export interface StaffSignInSqliteDatabase {
+  prepare(sql: string): StaffSignInSqliteStatement;
+  transaction<T>(work: () => T): (() => T) & { immediate(): T };
+}
+
+export interface OfflineCursorDevice {
+  tenantId: string;
+  deviceId: string;
+  devicePublicKeyFingerprint: string;
+}
+
+export interface OfflineReservationInput extends OfflineCursorDevice {
+  leaseId: string;
+  requestId: string;
+  localStaffRef: string;
+  reservationId: string;
+  nowMs?: number;
+}
+
+export interface OfflineSerialReservation {
+  reservationId: string;
+  leaseId: string;
+  requestId: string;
+  localStaffRef: string;
+  serialNumber: number;
+  state: 'pending_sync';
+  createdAtMs: number;
+}
+
+interface StoredLease {
+  lease_id: string;
+  tenant_id: string;
+  device_id: string;
+  device_public_key_fingerprint: string;
+  signed_envelope_json: string;
+  serial_start: number;
+  serial_end: number;
+  next_serial: number;
+  state: 'active' | 'exhausted' | 'revoked';
+}
+
+function required(value: string, field: string): void {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > 256) {
+    throw new TypeError(`Invalid ${field}.`);
+  }
+}
+
+function assertDevice(device: OfflineCursorDevice): void {
+  required(device.tenantId, 'tenantId');
+  required(device.deviceId, 'deviceId');
+  if (!/^[a-f0-9]{64}$/u.test(device.devicePublicKeyFingerprint)) {
+    throw new TypeError('Invalid device public-key fingerprint.');
+  }
+}
+
+/**
+ * Installs a server-signed lease only after signature, tenant, device,
+ * fingerprint and validity checks pass. Re-installing identical bytes is
+ * idempotent; replacing an existing lease ID with different bytes is rejected.
+ */
+export function installVerifiedOfflineStaffLease(
+  db: StaffSignInSqliteDatabase,
+  envelope: SignedStaffSignInLease,
+  publicKey: string | Buffer,
+  device: OfflineCursorDevice,
+  installedAtMs = Date.now(),
+): void {
+  assertDevice(device);
+  if (!Number.isSafeInteger(installedAtMs) || installedAtMs < 0
+    || !verifyStaffSignInLease(envelope, publicKey, device, installedAtMs)) {
+    throw new Error('Offline lease signature, device binding, or validity check failed.');
+  }
+
+  const payload = envelope.payload;
+  const encoded = JSON.stringify(envelope);
+  const tx = db.transaction(() => {
+    const existing = db.prepare(
+      'SELECT signed_envelope_json FROM staff_signin_offline_leases WHERE lease_id = ?',
+    ).get(payload.leaseId);
+    if (existing) {
+      if (existing.signed_envelope_json !== encoded) {
+        throw new Error('Lease ID already exists with different signed content.');
+      }
+      return;
+    }
+    db.prepare(`
+      INSERT INTO staff_signin_offline_leases (
+        lease_id, tenant_id, device_id, device_public_key_fingerprint,
+        signed_envelope_json, serial_start, serial_end, next_serial,
+        issued_at_ms, expires_at_ms, installed_at_ms, state
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+    `).run(
+      payload.leaseId, payload.tenantId, payload.deviceId,
+      payload.devicePublicKeyFingerprint, encoded, payload.serialStart,
+      payload.serialEnd, payload.serialStart, payload.issuedAtMs,
+      payload.expiresAtMs, installedAtMs,
+    );
+  });
+  tx.immediate();
+}
+
+/**
+ * Reserves exactly one serial in a synchronous BEGIN IMMEDIATE transaction.
+ * The caller must persist its pending staff payload/outbox record in the same
+ * transaction boundary before treating creation as accepted. No ID is returned
+ * when the lease is missing, invalid, expired, rolled back, revoked or exhausted.
+ *
+ * This method reserves the numeric serial only. It deliberately does not
+ * compose the final 10-character ID because the check-digit rule is awaiting
+ * explicit confirmation.
+ */
+export function reserveOfflineStaffSerial(
+  db: StaffSignInSqliteDatabase,
+  input: OfflineReservationInput,
+): OfflineSerialReservation {
+  assertDevice(input);
+  required(input.leaseId, 'leaseId');
+  required(input.requestId, 'requestId');
+  required(input.localStaffRef, 'localStaffRef');
+  required(input.reservationId, 'reservationId');
+  const nowMs = input.nowMs ?? Date.now();
+  if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new TypeError('Invalid local time.');
+
+  const tx = db.transaction(() => {
+    const clock = db.prepare(`
+      SELECT max_observed_at_ms FROM staff_signin_device_clock_guard
+      WHERE tenant_id = ? AND device_id = ?
+    `).get(input.tenantId, input.deviceId);
+    if (clock && nowMs < Number(clock.max_observed_at_ms)) {
+      throw new Error('Device clock moved backwards; offline Sign-In ID allocation is paused.');
+    }
+    db.prepare(`
+      INSERT INTO staff_signin_device_clock_guard (tenant_id, device_id, max_observed_at_ms)
+      VALUES (?, ?, ?)
+      ON CONFLICT (tenant_id, device_id) DO UPDATE
+      SET max_observed_at_ms = MAX(max_observed_at_ms, excluded.max_observed_at_ms)
+    `).run(input.tenantId, input.deviceId, nowMs);
+
+    const prior = db.prepare(`
+      SELECT reservation_id, lease_id, request_id, local_staff_ref,
+             serial_number, state, created_at_ms
+      FROM staff_signin_offline_reservations
+      WHERE tenant_id = ? AND device_id = ? AND request_id = ?
+    `).get(input.tenantId, input.deviceId, input.requestId);
+    if (prior) {
+      if (prior.lease_id !== input.leaseId || prior.local_staff_ref !== input.localStaffRef) {
+        throw new Error('Offline reservation request ID is already bound to different data.');
+      }
+      if (prior.state !== 'pending_sync') {
+        throw new Error(`Offline reservation is not pending sync (state: ${String(prior.state)}).`);
+      }
+      return {
+        reservationId: String(prior.reservation_id),
+        leaseId: String(prior.lease_id),
+        requestId: String(prior.request_id),
+        localStaffRef: String(prior.local_staff_ref),
+        serialNumber: Number(prior.serial_number),
+        state: 'pending_sync' as const,
+        createdAtMs: Number(prior.created_at_ms),
+      };
+    }
+
+    const lease = db.prepare(`
+      SELECT lease_id, tenant_id, device_id, device_public_key_fingerprint,
+             signed_envelope_json, serial_start, serial_end, next_serial, state
+      FROM staff_signin_offline_leases WHERE lease_id = ?
+    `).get(input.leaseId) as StoredLease | undefined;
+    if (!lease || lease.tenant_id !== input.tenantId || lease.device_id !== input.deviceId
+      || lease.device_public_key_fingerprint !== input.devicePublicKeyFingerprint
+      || lease.state !== 'active') {
+      throw new Error('No active offline lease is bound to this tenant and device.');
+    }
+
+    let envelope: SignedStaffSignInLease;
+    try {
+      envelope = JSON.parse(lease.signed_envelope_json) as SignedStaffSignInLease;
+    } catch {
+      throw new Error('Stored offline lease envelope is corrupt.');
+    }
+    if (!verifyStaffSignInLease(envelope, publicKeyForVerification, input, nowMs)) {
+      throw new Error('Stored offline lease failed signature, binding, or expiry verification.');
+    }
+
+    const allocated = db.prepare(`
+      UPDATE staff_signin_offline_leases
+      SET next_serial = next_serial + 1,
+          state = CASE WHEN next_serial = serial_end THEN 'exhausted' ELSE state END
+      WHERE lease_id = ? AND state = 'active' AND next_serial <= serial_end
+      RETURNING next_serial - 1 AS serial_number
+    `).get(input.leaseId);
+    if (!allocated) throw new Error('Offline lease serial range is exhausted.');
+
+    const serialNumber = Number(allocated.serial_number);
+    db.prepare(`
+      INSERT INTO staff_signin_offline_reservations (
+        reservation_id, tenant_id, device_id, lease_id, request_id,
+        local_staff_ref, serial_number, state, created_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending_sync', ?)
+    `).run(
+      input.reservationId, input.tenantId, input.deviceId, input.leaseId,
+      input.requestId, input.localStaffRef, serialNumber, nowMs,
+    );
+
+    return {
+      reservationId: input.reservationId,
+      leaseId: input.leaseId,
+      requestId: input.requestId,
+      localStaffRef: input.localStaffRef,
+      serialNumber,
+      state: 'pending_sync' as const,
+      createdAtMs: nowMs,
+    };
+  });
+  return tx.immediate();
+}
+
+// Set once by the factory below; avoids accepting a caller-provided key per reservation.
+let publicKeyForVerification: string | Buffer;
+
+/** Bind the pinned server public key once when constructing the local cursor service. */
+export function configureOfflineStaffLeaseVerifier(publicKey: string | Buffer): void {
+  publicKeyForVerification = publicKey;
+}
