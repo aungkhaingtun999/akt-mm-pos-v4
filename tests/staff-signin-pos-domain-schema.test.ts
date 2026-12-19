@@ -241,3 +241,112 @@ test('allocation rejects a batch belonging to a different product in the same te
     db.close();
   }
 });
+
+test('staff ID assignment and Sign-In ID revocation preserve shifts, maker-checker, audit and session subjects', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-checker', 'tenant-a', 'Manager B', 'manager@example.invalid', 'checker-hash',
+              'manager', 1, '{}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO shift_sessions
+        (id, tenant_id, cashier_staff_id, status, opened_at, opening_cash_minor)
+      VALUES ('shift-1', 'tenant-a', 'stf-original', 'open', '2026-12-19T01:00:00.000Z', 10000)
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-1', 'tenant-a', 'stf-original', 'pending', '{"reason":"stock correction"}',
+              '2026-12-19T01:10:00.000Z')
+    `).run();
+    db.prepare(`
+      UPDATE inventory_approval_requests
+      SET checker_staff_id = 'stf-checker', status = 'approved', decided_at = '2026-12-19T01:15:00.000Z'
+      WHERE id = 'approval-1'
+    `).run();
+    db.prepare(`
+      INSERT INTO admin_audit_logs
+        (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+         action, entity_type, entity_id, details_json, created_at)
+      VALUES ('audit-1', 'tenant-a', 'stf-original', 'Cashier A', 'cashier',
+              'inventory.adjust', 'product', 'product-a', '{"source":"test"}',
+              '2026-12-19T01:20:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO staff_auth_sessions
+        (id, tenant_id, subject_staff_id, token_hash, created_at, expires_at)
+      VALUES ('session-1', 'tenant-a', 'stf-original', 'sha256-test-token-hash',
+              '2026-12-19T01:00:00.000Z', '2026-12-20T01:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO staff_signin_identities
+        (identity_id, sign_in_id, tenant_id, staff_id, format_version, assigned_at)
+      VALUES ('identity-1', 'ABCX000011', 'tenant-a', 'stf-original', 1, '2026-12-19T01:30:00.000Z')
+    `).run();
+
+    const before = {
+      staff: db.prepare('SELECT id, tenant_id, password_hash FROM staff_members WHERE id = ?').get('stf-original'),
+      shift: db.prepare('SELECT cashier_staff_id FROM shift_sessions WHERE id = ?').get('shift-1'),
+      approval: db.prepare('SELECT maker_staff_id, checker_staff_id FROM inventory_approval_requests WHERE id = ?').get('approval-1'),
+      audit: db.prepare('SELECT actor_staff_id, actor_name_snapshot FROM admin_audit_logs WHERE id = ?').get('audit-1'),
+      session: db.prepare('SELECT subject_staff_id FROM staff_auth_sessions WHERE id = ?').get('session-1'),
+    };
+
+    db.prepare("UPDATE staff_signin_identities SET status = 'revoked', revoked_at = ? WHERE identity_id = ?")
+      .run('2026-12-19T02:00:00.000Z', 'identity-1');
+
+    const after = {
+      staff: db.prepare('SELECT id, tenant_id, password_hash FROM staff_members WHERE id = ?').get('stf-original'),
+      shift: db.prepare('SELECT cashier_staff_id FROM shift_sessions WHERE id = ?').get('shift-1'),
+      approval: db.prepare('SELECT maker_staff_id, checker_staff_id FROM inventory_approval_requests WHERE id = ?').get('approval-1'),
+      audit: db.prepare('SELECT actor_staff_id, actor_name_snapshot FROM admin_audit_logs WHERE id = ?').get('audit-1'),
+      session: db.prepare('SELECT subject_staff_id FROM staff_auth_sessions WHERE id = ?').get('session-1'),
+    };
+    assert.deepEqual(after, before);
+    assert.deepEqual(after.staff, { id: 'stf-original', tenant_id: 'tenant-a', password_hash: 'hash-byte-for-byte' });
+    assert.deepEqual(after.shift, { cashier_staff_id: 'stf-original' });
+    assert.deepEqual(after.approval, { maker_staff_id: 'stf-original', checker_staff_id: 'stf-checker' });
+    assert.deepEqual(after.audit, { actor_staff_id: 'stf-original', actor_name_snapshot: 'Cashier A' });
+    assert.deepEqual(after.session, { subject_staff_id: 'stf-original' });
+  } finally {
+    db.close();
+  }
+});
+
+test('maker-checker cannot approve own request and audit records cannot be edited or deleted', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, checker_staff_id, status, request_payload_json, created_at, decided_at)
+      VALUES ('self-approval', 'tenant-a', 'stf-original', 'stf-original', 'approved',
+              '{}', '2026-12-19T00:00:00.000Z', '2026-12-19T00:01:00.000Z')
+    `).run();
+    assert.fail('self-approval should have been rejected');
+  } catch (error) {
+    assert.match(String(error), /CHECK constraint failed/);
+  } finally {
+    // This test creates a fresh database below for audit immutability.
+  }
+
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO admin_audit_logs
+        (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+         action, entity_type, details_json, created_at)
+      VALUES ('audit-immutable', 'tenant-a', 'stf-original', 'Cashier A', 'cashier',
+              'login', 'session', '{}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    assert.throws(() => db.prepare("UPDATE admin_audit_logs SET action = 'tampered' WHERE id = 'audit-immutable'").run(), /audit log entries are immutable/);
+    assert.throws(() => db.prepare("DELETE FROM admin_audit_logs WHERE id = 'audit-immutable'").run(), /audit log entries are retained/);
+  } finally {
+    db.close();
+  }
+});
