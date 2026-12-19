@@ -330,7 +330,7 @@ function canonicalOfflineReservationProof(payload: StaffOfflineReservationProofP
 /** Device signs the exact reservation and encrypted payload digest before sync. */
 export function signStaffOfflineReservationProof(
   payload: StaffOfflineReservationProofPayload,
-  devicePrivateKeyInput: StaffLeaseKeyInput,
+  devicePrivateKeyInput: StaffLeasePrivateKeyInput,
 ): SignedStaffOfflineReservationProof {
   if (!payload || payload.version !== 1
     || !FINGERPRINT_PATTERN.test(payload.devicePublicKeyFingerprint)
