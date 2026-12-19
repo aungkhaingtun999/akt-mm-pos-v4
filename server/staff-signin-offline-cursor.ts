@@ -5,12 +5,29 @@ import {
 
 export interface StaffSignInSqliteStatement {
   get(...params: unknown[]): Record<string, unknown> | undefined;
-  run(...params: unknown[]): { changes: number };
+  run(...params: unknown[]): { changes: number | bigint };
 }
 
+/**
+ * Minimal synchronous SQLite surface shared by Node 24 node:sqlite and
+ * compatible drivers. Transactions are explicit so BEGIN IMMEDIATE semantics
+ * do not depend on a driver-specific transaction() helper.
+ */
 export interface StaffSignInSqliteDatabase {
+  exec(sql: string): void;
   prepare(sql: string): StaffSignInSqliteStatement;
-  transaction<T>(work: () => T): (() => T) & { immediate(): T };
+}
+
+function withImmediateTransaction<T>(db: StaffSignInSqliteDatabase, work: () => T): T {
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const result = work();
+    db.exec('COMMIT;');
+    return result;
+  } catch (error) {
+    try { db.exec('ROLLBACK;'); } catch { /* preserve the original error */ }
+    throw error;
+  }
 }
 
 export interface OfflineCursorDevice {
@@ -85,7 +102,7 @@ export function installVerifiedOfflineStaffLease(
 
   const payload = envelope.payload;
   const encoded = JSON.stringify(envelope);
-  const tx = db.transaction(() => {
+  withImmediateTransaction(db, () => {
     const existing = db.prepare(
       'SELECT signed_envelope_json FROM staff_signin_offline_leases WHERE lease_id = ?',
     ).get(payload.leaseId);
@@ -108,7 +125,6 @@ export function installVerifiedOfflineStaffLease(
       payload.expiresAtMs, installedAtMs,
     );
   });
-  tx.immediate();
 }
 
 /**
@@ -138,7 +154,7 @@ export function reserveOfflineStaffSerial(
   const nowMs = input.nowMs ?? Date.now();
   if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new TypeError('Invalid local time.');
 
-  const tx = db.transaction(() => {
+  return withImmediateTransaction(db, () => {
     const clock = db.prepare(`
       SELECT max_observed_at_ms FROM staff_signin_device_clock_guard
       WHERE tenant_id = ? AND device_id = ?
@@ -229,5 +245,4 @@ export function reserveOfflineStaffSerial(
       createdAtMs: nowMs,
     };
   });
-  return tx.immediate();
 }
