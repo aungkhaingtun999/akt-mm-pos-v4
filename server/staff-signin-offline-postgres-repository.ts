@@ -290,20 +290,24 @@ export class PostgresStaffOfflineSyncRepository implements StaffOfflineSyncRepos
       return { status: 'quarantined', reasonCode: 'RESERVATION_ID_CONFLICT' };
     }
 
-    const bySerial = await this.database.query<ClaimRow>(
-      'SELECT serial_number, claim_kind, claim_ref, tenant_id FROM public.staff_signin_global_serial_claims WHERE serial_number = $1',
-      [request.serialNumber],
-    );
-    if (bySerial.rows.length) {
-      return { status: 'quarantined', reasonCode: 'SERIAL_ALREADY_CLAIMED' };
-    }
-
+    // Check tenant/staff binding before the generic serial-claim fallback.
+    // After a failed INSERT, this request's own lease claim is expected to
+    // remain present because the transaction rolled back; that is not proof
+    // that another actor consumed the serial.
     const byStaff = await this.database.query<{ receipt_id: string }>(
       'SELECT receipt_id FROM public.staff_signin_offline_sync_receipts WHERE tenant_id = $1 AND local_staff_ref = $2',
       [request.tenantId, request.localStaffRef],
     );
     if (byStaff.rows.length) {
       return { status: 'quarantined', reasonCode: 'STAFF_REFERENCE_CONFLICT' };
+    }
+
+    const bySerial = await this.database.query<ClaimRow>(
+      'SELECT serial_number, claim_kind, claim_ref, tenant_id FROM public.staff_signin_global_serial_claims WHERE serial_number = $1',
+      [request.serialNumber],
+    );
+    if (bySerial.rows.length) {
+      return { status: 'quarantined', reasonCode: 'SERIAL_ALREADY_CLAIMED' };
     }
 
     return { status: 'quarantined', reasonCode: 'RESERVATION_ID_CONFLICT' };
