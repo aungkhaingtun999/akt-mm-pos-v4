@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
@@ -148,4 +149,62 @@ test("mapping identity columns cannot be rewritten after assignment", () => {
     assert.throws(() => db.prepare("UPDATE staff_signin_identities SET staff_id = 'stf_stable_002' WHERE identity_id = ?").run(mapping.identityId), /immutable/u);
     assert.throws(() => db.prepare("UPDATE staff_signin_identities SET sign_in_id = 'AKTA000028' WHERE identity_id = ?").run(mapping.identityId), /immutable/u);
   } finally { db.close(); }
+});
+
+test("failed post-insert constraint rolls back the complete identity assignment transaction", () => {
+  const { db, repository } = createRepository();
+  try {
+    db.exec(
+      "CREATE TRIGGER force_identity_insert_failure AFTER INSERT ON staff_signin_identities BEGIN SELECT RAISE(ABORT, 'forced test failure'); END;",
+    );
+    assert.throws(() => repository.assign({
+      signInId: "AKTA000017", tenantId: "tenant-a",
+      staffId: "stf_stable_001", assignedAt: timestamp,
+    }), /forced test failure/u);
+    const afterFailure = db.prepare("SELECT COUNT(*) AS count FROM staff_signin_identities").get() as { count: number };
+    assert.equal(afterFailure.count, 0);
+
+    db.exec("DROP TRIGGER force_identity_insert_failure;");
+    const retry = repository.assign({
+      signInId: "AKTA000017", tenantId: "tenant-a",
+      staffId: "stf_stable_001", assignedAt: timestamp,
+    });
+    assert.equal(retry.signInId, "AKTA000017");
+  } finally { db.close(); }
+});
+
+test("identity mapping survives SQLite close and reopen without changing staff identity", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "staff-signin-identity-"));
+  const file = path.join(directory, "identity.sqlite");
+  let db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+    db.exec(
+      "CREATE TABLE staff_members (id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, password_hash TEXT, active INTEGER NOT NULL CHECK (active IN (0, 1)), created_at TEXT NOT NULL, UNIQUE (tenant_id, id)) STRICT;",
+    );
+    db.exec(migration);
+    db.prepare(
+      "INSERT INTO staff_members (id, tenant_id, name, email, role, password_hash, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run("stf_restart_001", "tenant-restart", "Restart Fixture", "restart@example.test", "cashier",
+      "$argon2id$restart-hash", 1, timestamp);
+    const firstRepository = new StaffSignInIdentitySqliteRepository(db);
+    firstRepository.assign({
+      signInId: "AKTR000017", tenantId: "tenant-restart",
+      staffId: "stf_restart_001", assignedAt: timestamp,
+    });
+    db.close();
+
+    db = new DatabaseSync(file);
+    db.exec("PRAGMA foreign_keys = ON;");
+    const reopenedRepository = new StaffSignInIdentitySqliteRepository(db);
+    const resolved = reopenedRepository.resolve("AKTR000017", "tenant-restart");
+    assert.equal(resolved.length, 1);
+    assert.equal(resolved[0]!.id, "stf_restart_001");
+    assert.equal(resolved[0]!.passwordHash, "$argon2id$restart-hash");
+    const integrity = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
+    assert.equal(integrity.integrity_check, "ok");
+  } finally {
+    try { db.close(); } catch { /* already closed */ }
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
