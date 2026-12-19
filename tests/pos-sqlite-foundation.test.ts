@@ -126,6 +126,47 @@ test('rejects schema metadata tampering during health inspection', () => {
   }
 });
 
+test('committed outbox data survives reopen, rolled-back data does not, and integrity check passes', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'transaction-durability.sqlite');
+  const db = createFreshPosSqliteDatabase(file);
+  const insert = db.prepare(`
+    INSERT INTO operational_outbox (
+      outbox_id, event_type, aggregate_type, aggregate_id,
+      request_id, payload_json, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  const now = new Date().toISOString();
+
+  try {
+    db.exec('BEGIN IMMEDIATE;');
+    insert.run('outbox-committed', 'sale.created', 'sale', 'sale-001',
+      'request-committed', JSON.stringify({ saleId: 'sale-001' }), now);
+    db.exec('COMMIT;');
+
+    db.exec('BEGIN IMMEDIATE;');
+    insert.run('outbox-rolled-back', 'sale.created', 'sale', 'sale-002',
+      'request-rolled-back', JSON.stringify({ saleId: 'sale-002' }), now);
+    db.exec('ROLLBACK;');
+  } finally {
+    db.close();
+  }
+
+  const reopened = new DatabaseSync(file, { enableForeignKeyConstraints: true });
+  try {
+    const rows = reopened.prepare(
+      'SELECT outbox_id FROM operational_outbox ORDER BY outbox_id'
+    ).all() as Array<{ outbox_id: string }>;
+    assert.deepEqual(rows.map((row) => row.outbox_id), ['outbox-committed']);
+
+    const integrity = reopened.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+    assert.equal(integrity.integrity_check, 'ok');
+  } finally {
+    reopened.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('fresh database can be closed and reopened without losing schema or metadata', () => {
   const directory = temporaryDirectory();
   const file = path.join(directory, 'restart.sqlite');
