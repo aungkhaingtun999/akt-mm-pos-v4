@@ -67,7 +67,7 @@ test('cloud Sign-In ID resolution preserves original staff id and rejects revoke
     staffId: 'stf_original_001', status: 'active' as const,
   }];
   const resolved = resolveStaffLoginCandidates({
-    staff, mappings: active, identifier: 'akta000017', tenantId: 'tenant-a',
+    staff, mappings: active, identifier: 'akta000014', tenantId: 'tenant-a',
   });
   assert.equal(resolved.length, 1);
   assert.equal(resolved[0].id, 'stf_original_001');
