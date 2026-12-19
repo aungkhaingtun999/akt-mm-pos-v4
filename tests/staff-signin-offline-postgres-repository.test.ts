@@ -115,10 +115,15 @@ class FakePgProvider implements StaffOfflinePgTransactionProvider {
             }
             return { rows: [] };
           }
-          if (sql.includes('INSERT INTO public.staff_signin_global_serial_claims')) {
+          if (sql.includes('UPDATE public.staff_signin_global_serial_claims')) {
             return this.mode === 'claim-conflict'
               ? { rows: [] }
-              : { rows: [{ serial_number: request.serialNumber } as unknown as Row] };
+              : { rows: [{
+                serial_number: request.serialNumber,
+                claim_kind: 'offline_reservation',
+                claim_ref: `offline:${request.reservationId}`,
+                tenant_id: request.tenantId,
+              } as unknown as Row] };
           }
           if (sql.includes('INSERT INTO public.staff_signin_offline_sync_receipts')) {
             return { rows: [{ receipt_id: 'receipt-new' } as unknown as Row] };
