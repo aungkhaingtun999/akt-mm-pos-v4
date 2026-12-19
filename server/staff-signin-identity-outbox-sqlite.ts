@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { normalizeStaffSignInId } from "./staff-signin-id.ts";
+import { isStaffSignInCheckDigitValid, normalizeStaffSignInId } from "./staff-signin-id.ts";
 import {
   StaffSignInIdentityConflictError,
   type StaffSignInIdentityRow,
@@ -78,7 +78,7 @@ function parseAllowlistedPayload(value: unknown, aggregateId: string): StaffSign
     throw new Error("Staff Sign-In outbox payload contains unsupported fields; refusing to dispatch.");
   }
   if (record.eventVersion !== 1 || typeof record.identityId !== "string" || record.identityId !== aggregateId
-    || typeof record.signInId !== "string" || normalizeStaffSignInId(record.signInId) !== record.signInId
+    || typeof record.signInId !== "string" || normalizeStaffSignInId(record.signInId) !== record.signInId || !isStaffSignInCheckDigitValid(record.signInId)
     || typeof record.tenantId !== "string" || !record.tenantId.trim()
     || typeof record.staffId !== "string" || !record.staffId.trim()
     || (record.status !== "active" && record.status !== "revoked")
@@ -139,7 +139,7 @@ export class StaffSignInIdentityOutboxSqliteService {
     const tenantId = input.tenantId.trim();
     const staffId = input.staffId.trim();
     const formatVersion = input.formatVersion ?? 1;
-    if (!signInId) throw new StaffSignInIdentityConflictError("INVALID_SIGN_IN_ID", "Sign-In ID structure is invalid.");
+    if (!signInId || !isStaffSignInCheckDigitValid(signInId)) throw new StaffSignInIdentityConflictError("INVALID_SIGN_IN_ID", "Sign-In ID structure or MOD-10 check digit is invalid.");
     if (!tenantId || !staffId || formatVersion !== 1 || !Number.isFinite(Date.parse(input.assignedAt))) {
       throw new StaffSignInIdentityConflictError("INVALID_INPUT", "Tenant, staff, format version, and assignment timestamp are required.");
     }
