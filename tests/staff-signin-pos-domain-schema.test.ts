@@ -1243,4 +1243,237 @@ test('refund stock restoration, refund rows and ledger roll back atomically on l
       ) STRICT;
       CREATE TRIGGER reject_refund_ledger
       BEFORE INSERT ON item_ledger_entries
-      WHEN NEW.movement_type = 'refund'
+      WHEN NEW.movement_type = 'refund'      BEGIN
+        SELECT RAISE(ABORT, 'injected refund ledger failure');
+      END;
+    `);
+
+    assert.throws(() => {
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        db.prepare(`
+          INSERT INTO refunds (id, tenant_id, order_id, idempotency_key, total_minor, created_at)
+          VALUES ('refund-1', 'tenant-a', 'order-a', 'refund-request-1', 2500, '2026-12-19T02:00:00.000Z')
+        `).run();
+        db.prepare(`
+          INSERT INTO refund_items (id, tenant_id, refund_id, order_line_id, quantity_milli, amount_minor)
+          VALUES ('refund-item-1', 'tenant-a', 'refund-1', 'line-refund', 1000, 2500)
+        `).run();
+        const stock = db.prepare(`
+          UPDATE inventory_batches SET remaining_quantity_milli = remaining_quantity_milli + 1000
+          WHERE id = 'batch-refund' AND tenant_id = 'tenant-a'
+            AND remaining_quantity_milli + 1000 <= received_quantity_milli
+        `).run();
+        assert.equal(Number(stock.changes), 1);
+        db.prepare(`
+          INSERT INTO item_ledger_entries
+            (id, tenant_id, product_id, batch_id, order_id, order_line_id, movement_type,
+             quantity_delta_milli, unit_cost_minor, actor_staff_id, actor_name_snapshot, created_at)
+          VALUES ('refund-ledger-1', 'tenant-a', 'product-a', 'batch-refund', 'order-a',
+                  'line-refund', 'refund', 1000, 1000, 'stf-original', 'Cashier A',
+                  '2026-12-19T02:00:00.000Z')
+        `).run();
+        db.exec('COMMIT;');
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+    }, /injected refund ledger failure/);
+
+    assert.equal((db.prepare("SELECT remaining_quantity_milli FROM inventory_batches WHERE id = 'batch-refund'").get() as { remaining_quantity_milli: number }).remaining_quantity_milli, 4000);
+    for (const table of ['refunds', 'refund_items', 'item_ledger_entries']) {
+      assert.equal((db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count, 0, table);
+    }
+  } finally {
+    db.close();
+  }
+});
+
+test('inventory receipt batch and receipt ledger roll back together on ledger failure', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCatalog(db);
+    db.exec(`
+      CREATE TRIGGER reject_receipt_ledger
+      BEFORE INSERT ON item_ledger_entries
+      WHEN NEW.movement_type = 'receipt'
+      BEGIN
+        SELECT RAISE(ABORT, 'injected receipt ledger failure');
+      END;
+    `);
+
+    assert.throws(() => {
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        db.prepare(`
+          INSERT INTO inventory_batches
+            (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli, unit_cost_minor, received_at)
+          VALUES ('batch-receipt', 'tenant-a', 'product-a', 3000, 3000, 1200, '2026-12-19T03:00:00.000Z')
+        `).run();
+        db.prepare(`
+          INSERT INTO item_ledger_entries
+            (id, tenant_id, product_id, batch_id, movement_type, quantity_delta_milli,
+             unit_cost_minor, actor_staff_id, actor_name_snapshot, created_at)
+          VALUES ('receipt-ledger', 'tenant-a', 'product-a', 'batch-receipt', 'receipt',
+                  3000, 1200, 'stf-original', 'Cashier A', '2026-12-19T03:00:00.000Z')
+        `).run();
+        db.exec('COMMIT;');
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+    }, /injected receipt ledger failure/);
+
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM inventory_batches WHERE id = 'batch-receipt'").get() as { count: number }).count, 0);
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM item_ledger_entries WHERE id = 'receipt-ledger'").get() as { count: number }).count, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test('shift close and audit event roll back together when audit write fails', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO shift_sessions
+        (id, tenant_id, cashier_staff_id, status, opened_at, opening_cash_minor)
+      VALUES ('shift-close', 'tenant-a', 'stf-original', 'open', '2026-12-19T01:00:00.000Z', 10000)
+    `).run();
+    db.exec(`
+      CREATE TRIGGER reject_shift_close_audit
+      BEFORE INSERT ON admin_audit_logs
+      WHEN NEW.action = 'shift.close'
+      BEGIN
+        SELECT RAISE(ABORT, 'injected shift audit failure');
+      END;
+    `);
+
+    assert.throws(() => {
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const update = db.prepare(`
+          UPDATE shift_sessions
+          SET status = 'closed', closed_at = '2026-12-19T04:00:00.000Z', closing_cash_minor = 12000
+          WHERE id = 'shift-close' AND tenant_id = 'tenant-a' AND status = 'open'
+        `).run();
+        assert.equal(Number(update.changes), 1);
+        db.prepare(`
+          INSERT INTO admin_audit_logs
+            (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+             action, entity_type, entity_id, details_json, created_at)
+          VALUES ('shift-close-audit', 'tenant-a', 'stf-original', 'Cashier A', 'cashier',
+                  'shift.close', 'shift', 'shift-close', '{}', '2026-12-19T04:00:00.000Z')
+        `).run();
+        db.exec('COMMIT;');
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+    }, /injected shift audit failure/);
+
+    const shift = db.prepare("SELECT status, closed_at, closing_cash_minor FROM shift_sessions WHERE id = 'shift-close'").get() as {
+      status: string; closed_at: string | null; closing_cash_minor: number | null;
+    };
+    assert.equal(shift.status, 'open');
+    assert.equal(shift.closed_at, null);
+    assert.equal(shift.closing_cash_minor, null);
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM admin_audit_logs WHERE action = 'shift.close'").get() as { count: number }).count, 0);
+  } finally {
+    db.close();
+  }
+});
+
+
+test('a byte-for-byte matching pre-existing approval audit cannot be reused', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-reuse-exact-checker', 'tenant-a', 'Manager', 'exact-reuse@example.invalid',
+              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO admin_audit_logs
+        (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+         action, entity_type, entity_id, details_json, created_at)
+      VALUES ('audit-exact-reuse', 'tenant-a', 'stf-reuse-exact-checker', 'Manager', 'manager',
+              'inventory.approval.approve', 'inventory_approval_request',
+              'approval-exact-reuse', '{}', '2026-12-19T01:10:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-exact-reuse', 'tenant-a', 'stf-original', 'pending', '{}',
+              '2026-12-19T01:00:00.000Z')
+    `).run();
+
+    assert.throws(() => db.prepare(`
+      UPDATE inventory_approval_requests
+      SET checker_staff_id = 'stf-reuse-exact-checker', status = 'approved',
+          decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-exact-reuse'
+      WHERE id = 'approval-exact-reuse' AND tenant_id = 'tenant-a' AND status = 'pending'
+    `).run(), /must be newly inserted for this decision/);
+
+    assert.equal((db.prepare("SELECT status FROM inventory_approval_requests WHERE id = 'approval-exact-reuse'").get() as { status: string }).status, 'pending');
+  } finally {
+    db.close();
+  }
+});
+
+test('a second approval decision audit event for the same request is rejected', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-duplicate-checker', 'tenant-a', 'Manager', 'duplicate@example.invalid',
+              'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-duplicate-audit', 'tenant-a', 'stf-original', 'pending', '{}',
+              '2026-12-19T01:00:00.000Z')
+    `).run();
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(`
+        UPDATE inventory_approval_requests
+        SET checker_staff_id = 'stf-duplicate-checker', status = 'approved',
+            decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-duplicate-first'
+        WHERE id = 'approval-duplicate-audit' AND tenant_id = 'tenant-a' AND status = 'pending'
+      `).run();
+      db.prepare(`
+        INSERT INTO admin_audit_logs
+          (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+           action, entity_type, entity_id, details_json, created_at)
+        VALUES ('audit-duplicate-first', 'tenant-a', 'stf-duplicate-checker', 'Manager', 'manager',
+                'inventory.approval.approve', 'inventory_approval_request',
+                'approval-duplicate-audit', '{}', '2026-12-19T01:10:00.000Z')
+      `).run();
+      db.exec('COMMIT;');
+    } catch (error) {
+      db.exec('ROLLBACK;');
+      throw error;
+    }
+
+    assert.throws(() => db.prepare(`
+      INSERT INTO admin_audit_logs
+        (id, tenant_id, actor_staff_id, actor_name_snapshot, actor_role_snapshot,
+         action, entity_type, entity_id, details_json, created_at)
+      VALUES ('audit-duplicate-second', 'tenant-a', 'stf-duplicate-checker', 'Manager', 'manager',
+              'inventory.approval.approve', 'inventory_approval_request',
+              'approval-duplicate-audit', '{}', '2026-12-19T01:10:00.000Z')
+    `).run(), /duplicate approval decision audit event/);
+
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM admin_audit_logs WHERE entity_type = 'inventory_approval_request' AND entity_id = 'approval-duplicate-audit' AND action IN ('inventory.approval.approve', 'inventory.approval.reject')").get() as { count: number }).count, 1);
+  } finally {
+    db.close();
+  }
+});
