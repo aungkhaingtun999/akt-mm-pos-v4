@@ -338,6 +338,60 @@ test('maker-checker cannot approve own request', () => {
   }
 });
 
+test('approval requests allow one pending decision and reject terminal-state rewrites', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    db.prepare(`
+      INSERT INTO staff_members
+        (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at)
+      VALUES ('stf-checker', 'tenant-a', 'Manager B', 'manager@example.invalid', 'checker-hash',
+              'manager', 1, '{}', '2026-12-19T00:00:00.000Z')
+    `).run();
+    db.prepare(`
+      INSERT INTO inventory_approval_requests
+        (id, tenant_id, maker_staff_id, status, request_payload_json, created_at)
+      VALUES ('approval-terminal', 'tenant-a', 'stf-original', 'pending',
+              '{"sku":"SKU-1"}', '2026-12-19T01:00:00.000Z')
+    `).run();
+
+    db.prepare(`
+      UPDATE inventory_approval_requests
+      SET checker_staff_id = 'stf-checker', status = 'approved',
+          decided_at = '2026-12-19T01:10:00.000Z'
+      WHERE id = 'approval-terminal' AND tenant_id = 'tenant-a' AND status = 'pending'
+    `).run();
+
+    assert.throws(() => db.prepare(`
+      UPDATE inventory_approval_requests
+      SET status = 'rejected'
+      WHERE id = 'approval-terminal' AND tenant_id = 'tenant-a'
+    `).run(), /approval requests are immutable after decision/);
+    assert.throws(() => db.prepare(`
+      UPDATE inventory_approval_requests
+      SET maker_staff_id = 'stf-checker'
+      WHERE id = 'approval-terminal' AND tenant_id = 'tenant-a'
+    `).run(), /approval requests are immutable after decision/);
+    assert.throws(() => db.prepare(`
+      UPDATE inventory_approval_requests
+      SET request_payload_json = '{"sku":"TAMPERED"}'
+      WHERE id = 'approval-terminal' AND tenant_id = 'tenant-a'
+    `).run(), /approval requests are immutable after decision/);
+
+    const saved = db.prepare(`
+      SELECT maker_staff_id, checker_staff_id, status, request_payload_json, decided_at
+      FROM inventory_approval_requests WHERE id = 'approval-terminal'
+    `).get() as { maker_staff_id: string; checker_staff_id: string | null; status: string; request_payload_json: string; decided_at: string | null };
+    assert.equal(saved.maker_staff_id, 'stf-original');
+    assert.equal(saved.checker_staff_id, 'stf-checker');
+    assert.equal(saved.status, 'approved');
+    assert.equal(saved.request_payload_json, '{"sku":"SKU-1"}');
+    assert.equal(saved.decided_at, '2026-12-19T01:10:00.000Z');
+  } finally {
+    db.close();
+  }
+});
+
 test('maker-checker approval and audit event roll back together when audit write fails', () => {
   const db = database();
   try {
