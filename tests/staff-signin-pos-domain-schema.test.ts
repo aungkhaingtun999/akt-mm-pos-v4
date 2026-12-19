@@ -114,15 +114,15 @@ test('product variants, orders, batches and allocations cannot cross tenant boun
     `).run();
     db.prepare(`
       INSERT INTO inventory_batch_allocations
-        (id, tenant_id, order_line_id, batch_id, quantity_milli, unit_cost_minor, extended_cost_minor, created_at)
-      VALUES ('allocation-a', 'tenant-a', 'line-a', 'batch-a', 1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
+        (id, tenant_id, order_line_id, product_id, batch_id, quantity_milli, unit_cost_minor, extended_cost_minor, created_at)
+      VALUES ('allocation-a', 'tenant-a', 'line-a', 'product-a', 'batch-a', 1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
     `).run();
 
     db.prepare('INSERT INTO tenants (id, name, created_at) VALUES (?, ?, ?)').run('tenant-b', 'Tenant B', '2026-12-19T00:00:00.000Z');
     assert.throws(() => db.prepare(`
       INSERT INTO inventory_batch_allocations
-        (id, tenant_id, order_line_id, batch_id, quantity_milli, unit_cost_minor, extended_cost_minor, created_at)
-      VALUES ('bad-allocation', 'tenant-b', 'line-a', 'batch-a', 1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
+        (id, tenant_id, order_line_id, product_id, batch_id, quantity_milli, unit_cost_minor, extended_cost_minor, created_at)
+      VALUES ('bad-allocation', 'tenant-b', 'line-a', 'product-a', 'batch-a', 1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
     `).run(), /FOREIGN KEY constraint failed/);
     assert.equal((db.prepare('SELECT COUNT(*) AS count FROM inventory_batch_allocations').get() as { count: number }).count, 1);
   } finally {
@@ -183,8 +183,8 @@ test('checkout domain rows roll back atomically when the ledger write fails', ()
         `).run();
         db.prepare(`
           INSERT INTO inventory_batch_allocations
-            (id, tenant_id, order_line_id, batch_id, quantity_milli, unit_cost_minor, extended_cost_minor, created_at)
-          VALUES ('allocation-rollback', 'tenant-a', 'line-rollback', 'batch-rollback', 1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
+            (id, tenant_id, order_line_id, product_id, batch_id, quantity_milli, unit_cost_minor, extended_cost_minor, created_at)
+          VALUES ('allocation-rollback', 'tenant-a', 'line-rollback', 'product-a', 'batch-rollback', 1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
         `).run();
         db.prepare(`
           INSERT INTO item_ledger_entries
@@ -203,6 +203,40 @@ test('checkout domain rows roll back atomically when the ledger write fails', ()
     for (const table of ['orders', 'order_lines', 'inventory_batches', 'inventory_batch_allocations', 'item_ledger_entries']) {
       assert.equal((db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number }).count, 0, table);
     }
+  } finally {
+    db.close();
+  }
+});
+
+test('allocation rejects a batch belonging to a different product in the same tenant', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCatalog(db);
+    seedOrder(db);
+    db.prepare(`
+      INSERT INTO order_lines
+        (id, tenant_id, order_id, product_id, product_name_snapshot, quantity_milli,
+         unit_price_minor, unit_cost_minor, line_total_minor)
+      VALUES ('line-a', 'tenant-a', 'order-a', 'product-a', 'Tea', 1000, 2500, 1000, 2500)
+    `).run();
+    db.prepare('INSERT INTO products (id, tenant_id, name, created_at) VALUES (?, ?, ?, ?)').run(
+      'product-b', 'tenant-a', 'Coffee', '2026-12-19T00:00:00.000Z',
+    );
+    db.prepare(`
+      INSERT INTO inventory_batches
+        (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli, unit_cost_minor, received_at)
+      VALUES ('batch-b', 'tenant-a', 'product-b', 5000, 5000, 800, '2026-12-19T00:00:00.000Z')
+    `).run();
+
+    assert.throws(() => db.prepare(`
+      INSERT INTO inventory_batch_allocations
+        (id, tenant_id, order_line_id, product_id, batch_id, quantity_milli,
+         unit_cost_minor, extended_cost_minor, created_at)
+      VALUES ('wrong-product-allocation', 'tenant-a', 'line-a', 'product-a', 'batch-b',
+              1000, 800, 800, '2026-12-19T00:00:00.000Z')
+    `).run(), /FOREIGN KEY constraint failed/);
+    assert.equal((db.prepare('SELECT COUNT(*) AS count FROM inventory_batch_allocations').get() as { count: number }).count, 0);
   } finally {
     db.close();
   }

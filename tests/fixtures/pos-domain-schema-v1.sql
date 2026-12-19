@@ -138,6 +138,7 @@ CREATE TABLE order_lines (
   line_total_minor INTEGER NOT NULL CHECK (line_total_minor >= 0),
   UNIQUE (tenant_id, id),
   UNIQUE (tenant_id, order_id, id),
+  UNIQUE (tenant_id, id, product_id),
   FOREIGN KEY (tenant_id, order_id) REFERENCES orders (tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, product_id) REFERENCES products (tenant_id, id)
@@ -158,6 +159,7 @@ CREATE TABLE inventory_batches (
   unit_cost_minor INTEGER NOT NULL CHECK (unit_cost_minor >= 0),
   received_at TEXT NOT NULL,
   UNIQUE (tenant_id, id),
+  UNIQUE (tenant_id, id, product_id),
   FOREIGN KEY (tenant_id, product_id) REFERENCES products (tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, product_id, variant_id) REFERENCES product_variants (tenant_id, product_id, id)
@@ -168,14 +170,15 @@ CREATE TABLE inventory_batch_allocations (
   id TEXT PRIMARY KEY NOT NULL,
   tenant_id TEXT NOT NULL,
   order_line_id TEXT NOT NULL,
+  product_id TEXT NOT NULL,
   batch_id TEXT NOT NULL,
   quantity_milli INTEGER NOT NULL CHECK (quantity_milli > 0),
   unit_cost_minor INTEGER NOT NULL CHECK (unit_cost_minor >= 0),
   extended_cost_minor INTEGER NOT NULL CHECK (extended_cost_minor >= 0),
   created_at TEXT NOT NULL,
-  FOREIGN KEY (tenant_id, order_line_id) REFERENCES order_lines (tenant_id, id)
+  FOREIGN KEY (tenant_id, order_line_id, product_id) REFERENCES order_lines (tenant_id, id, product_id)
     ON UPDATE RESTRICT ON DELETE RESTRICT,
-  FOREIGN KEY (tenant_id, batch_id) REFERENCES inventory_batches (tenant_id, id)
+  FOREIGN KEY (tenant_id, batch_id, product_id) REFERENCES inventory_batches (tenant_id, id, product_id)
     ON UPDATE RESTRICT ON DELETE RESTRICT
 ) STRICT;
 
@@ -194,11 +197,11 @@ CREATE TABLE item_ledger_entries (
   created_at TEXT NOT NULL,
   FOREIGN KEY (tenant_id, product_id) REFERENCES products (tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT,
-  FOREIGN KEY (tenant_id, batch_id) REFERENCES inventory_batches (tenant_id, id)
+  FOREIGN KEY (tenant_id, batch_id, product_id) REFERENCES inventory_batches (tenant_id, id, product_id)
     ON UPDATE RESTRICT ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, order_id) REFERENCES orders (tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT,
-  FOREIGN KEY (tenant_id, order_line_id) REFERENCES order_lines (tenant_id, id)
+  FOREIGN KEY (tenant_id, order_line_id, product_id) REFERENCES order_lines (tenant_id, id, product_id)
     ON UPDATE RESTRICT ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, actor_staff_id) REFERENCES staff_members (tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT
