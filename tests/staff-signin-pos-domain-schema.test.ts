@@ -495,7 +495,7 @@ test('approval audit event must match tenant, decision, checker and decision tim
         VALUES ('audit-wrong-link', 'tenant-a', 'stf-original', 'Cashier A', 'cashier',
                 'inventory.approval.approve', 'inventory_approval_request',
                 'approval-wrong-audit', '{}', '2026-12-19T01:10:00.000Z')
-      `).run(), /approval audit event must be newly inserted for this decision/);
+      `).run(), /approval audit event does not match the terminal decision/);
     } finally {
       db.exec('ROLLBACK;');
     }
@@ -588,7 +588,7 @@ test('an unrelated pre-existing audit event cannot be reused for an approval dec
       SET checker_staff_id = 'stf-reuse-checker', status = 'approved',
           decided_at = '2026-12-19T01:10:00.000Z', decision_audit_id = 'audit-unrelated'
       WHERE id = 'approval-audit-reuse' AND status = 'pending'
-    `).run(), /approval audit event does not match the terminal decision/);
+    `).run(), /approval audit event must be newly inserted for this decision/);
 
     assert.equal((db.prepare("SELECT status FROM inventory_approval_requests WHERE id = 'approval-audit-reuse'").get() as { status: string }).status, 'pending');
   } finally {
