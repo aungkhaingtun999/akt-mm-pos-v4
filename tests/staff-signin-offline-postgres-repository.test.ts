@@ -90,7 +90,8 @@ class FakePgProvider implements StaffOfflinePgTransactionProvider {
   committed = false;
   mode: 'accept' | 'claim-conflict' | 'existing-exact' | 'existing-mismatch'
     | 'existing-exact-expired' | 'existing-exact-revoked'
-    | 'lease-expired' | 'lease-revoked' | 'lease-unknown' = 'accept';
+    | 'lease-expired' | 'lease-revoked' | 'lease-unknown'
+    | 'lease-time-mismatch' = 'accept';
 
   async transaction<T>(work: (connection: StaffOfflinePgConnection) => Promise<T>): Promise<T> {
     try {
@@ -105,7 +106,7 @@ class FakePgProvider implements StaffOfflinePgTransactionProvider {
               device_public_key_fingerprint: fingerprint,
               serial_start: 100,
               serial_end: 110,
-              issued_at: new Date(leasePayload.issuedAtMs).toISOString(),
+              issued_at: new Date(leasePayload.issuedAtMs + (this.mode === 'lease-time-mismatch' ? 1_000 : 0)).toISOString(),
               expires_at: new Date(leasePayload.expiresAtMs).toISOString(),
               signed_lease_sha256: leaseDigest,
               revoked_at: this.mode === 'lease-revoked' || this.mode === 'existing-exact-revoked'
@@ -239,6 +240,15 @@ test('Postgres repository rejects a caller-supplied digest that differs from cip
     /digest does not match/,
   );
   assert.equal(db.committed, false);
+});
+
+test('Postgres repository rejects database lease timestamps that differ from the signed lease', async () => {
+  const db = new FakePgProvider();
+  db.mode = 'lease-time-mismatch';
+  const repo = new PostgresStaffOfflineSyncRepository(db);
+  const result = await repo.reconcile({ request, payloadSha256 });
+  assert.deepEqual(result, { status: 'quarantined', reasonCode: 'LEASE_INVALID' });
+  assert.equal(db.committed, true);
 });
 
 test('Postgres repository quarantines an expired lease distinctly', async () => {
