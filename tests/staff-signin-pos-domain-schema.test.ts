@@ -512,7 +512,7 @@ test('approved stock adjustment commits its stock, approval, ledger and audit ro
   try {
     seedTenantAndStaff(db);
     seedCatalog(db);
-    db.prepare("INSERT INTO staff_members (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at) VALUES ('checker-ok', 'tenant-a', 'Manager', 'manager-ok@example.invalid', 'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')").run();
+    db.prepare(`INSERT INTO staff_members (id, tenant_id, name, email, password_hash, role, active, permissions_json, created_at) VALUES ('checker-ok', 'tenant-a', 'Manager', 'manager-ok@example.invalid', 'hash', 'manager', 1, '{"approveCatalogChanges":true}', '2026-12-19T00:00:00.000Z')`).run();
     db.prepare("INSERT INTO inventory_batches (id, tenant_id, product_id, received_quantity_milli, remaining_quantity_milli, unit_cost_minor, received_at) VALUES ('batch-ok', 'tenant-a', 'product-a', 5000, 3000, 1000, '2026-12-19T00:00:00.000Z')").run();
     db.prepare("INSERT INTO inventory_approval_requests (id, tenant_id, maker_staff_id, status, request_payload_json, created_at) VALUES ('approval-ok', 'tenant-a', 'stf-original', 'pending', '{}', '2026-12-19T01:00:00.000Z')").run();
 
