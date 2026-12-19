@@ -21,12 +21,16 @@ CREATE TABLE IF NOT EXISTS public.staff_signin_authoritative_leases (
 CREATE INDEX IF NOT EXISTS staff_signin_authoritative_leases_device_idx
   ON public.staff_signin_authoritative_leases (tenant_id, device_id, issued_at DESC);
 
--- One shared serial namespace for every Sign-In ID reservation, whether
--- allocated online or consumed from an offline lease. The future online
--- allocator and offline repository MUST both claim serials here.
+-- One shared serial namespace for every Sign-In ID serial.
+-- IMPORTANT: issuing an offline lease MUST pre-claim EVERY serial in its
+-- range as claim_kind='offline_lease' in the same transaction that inserts
+-- the lease row. Online allocation must use this table too, so it cannot
+-- consume a serial already promised to an offline device. On successful sync,
+-- the exact lease claim is atomically converted to offline_reservation.
+-- Never delete/release a serial claim, including unused or revoked lease slots.
 CREATE TABLE IF NOT EXISTS public.staff_signin_global_serial_claims (
   serial_number integer PRIMARY KEY CHECK (serial_number BETWEEN 1 AND 99999),
-  claim_kind text NOT NULL CHECK (claim_kind IN ('online_staff', 'offline_reservation')),
+  claim_kind text NOT NULL CHECK (claim_kind IN ('online_staff', 'offline_lease', 'offline_reservation')),
   claim_ref text NOT NULL UNIQUE CHECK (length(btrim(claim_ref)) BETWEEN 1 AND 256),
   tenant_id text NOT NULL CHECK (length(btrim(tenant_id)) BETWEEN 1 AND 256),
   created_at timestamptz NOT NULL DEFAULT transaction_timestamp()
@@ -89,18 +93,29 @@ REVOKE UPDATE, DELETE, TRUNCATE ON public.staff_signin_offline_sync_receipts
   FROM PUBLIC;
 
 -- REQUIRED repository transaction (not implemented by this DDL):
+-- LEASE ISSUANCE TRANSACTION (not implemented by this DDL):
+-- A. Insert the lease row.
+-- B. Insert one global_serial_claims row for EVERY integer in the lease range:
+--    claim_kind='offline_lease', claim_ref='lease:' || lease_id || ':' || serial.
+-- C. Commit lease + all range claims atomically. Any conflict aborts the lease.
+-- D. Online allocator must INSERT into this same table; it cannot allocate a
+--    serial reserved by an outstanding offline lease.
+--
+-- OFFLINE REPOSITORY TRANSACTION:
 -- 1. SELECT the lease row FOR UPDATE; verify tenant/device/fingerprint,
---    serial range, signed-lease digest, issued/expires and revoked_at.
+--    exact signed range/digest, expiry and revoked_at.
 -- 2. Compare any existing (tenant_id, device_id, request_id) row against
 --    every immutable request field. Exact match => return its receipt_id;
 --    any mismatch => quarantine REQUEST_ID_CONFLICT.
--- 3. Insert the serial into staff_signin_global_serial_claims using
---    claim_kind='offline_reservation' and claim_ref='offline:' || reservation_id;
---    online allocation must use this same table with claim_kind='online_staff'.
---    Then insert the receipt. Unique constraints arbitrate concurrent request,
---    reservation, global serial and tenant/local_staff_ref races.
--- 4. On unique violation, read the conflicting row in a fresh statement:
---    exact same reservation/content => return original receipt;
---    otherwise quarantine the corresponding conflict. Never reassign serial.
--- 5. Commit only accepted_for_review receipts. Do not create StaffMember,
---    set passwords, generate the final Sign-In ID, or activate an account.
+-- 3. Convert exactly one pre-reserved serial claim:
+--    UPDATE global_serial_claims SET claim_kind='offline_reservation',
+--    claim_ref='offline:' || reservation_id WHERE serial_number = requested
+--    AND claim_kind='offline_lease'
+--    AND claim_ref='lease:' || lease_id || ':' || requested
+--    AND tenant_id matches. Require exactly one returned row.
+-- 4. Insert immutable receipt. Both the claim conversion and receipt insert
+--    commit atomically. Unique constraints arbitrate request, reservation,
+--    global serial and tenant/local_staff_ref races.
+-- 5. On conflict, ROLLBACK then classify from fresh reads. Never reassign.
+-- 6. Do not create StaffMember, set passwords, generate final Sign-In ID,
+--    or activate an account.
