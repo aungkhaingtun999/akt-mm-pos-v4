@@ -176,7 +176,8 @@ export function reserveOfflineStaffSerial(
       WHERE tenant_id = ? AND device_id = ? AND request_id = ?
     `).get(input.tenantId, input.deviceId, input.requestId);
     if (prior) {
-      if (prior.lease_id !== input.leaseId || prior.local_staff_ref !== input.localStaffRef
+      if (prior.reservation_id !== input.reservationId || prior.lease_id !== input.leaseId
+        || prior.local_staff_ref !== input.localStaffRef
         || prior.pending_staff_payload_ciphertext !== input.pendingStaffPayloadCiphertext) {
         throw new Error('Offline reservation request ID is already bound to different data.');
       }
