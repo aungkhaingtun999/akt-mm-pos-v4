@@ -155,20 +155,8 @@ export function reserveOfflineStaffSerial(
   if (!Number.isSafeInteger(nowMs) || nowMs < 0) throw new TypeError('Invalid local time.');
 
   return withImmediateTransaction(db, () => {
-    const clock = db.prepare(`
-      SELECT max_observed_at_ms FROM staff_signin_device_clock_guard
-      WHERE tenant_id = ? AND device_id = ?
-    `).get(input.tenantId, input.deviceId);
-    if (clock && nowMs < Number(clock.max_observed_at_ms)) {
-      throw new Error('Device clock moved backwards; offline Sign-In ID allocation is paused.');
-    }
-    db.prepare(`
-      INSERT INTO staff_signin_device_clock_guard (tenant_id, device_id, max_observed_at_ms)
-      VALUES (?, ?, ?)
-      ON CONFLICT (tenant_id, device_id) DO UPDATE
-      SET max_observed_at_ms = MAX(max_observed_at_ms, excluded.max_observed_at_ms)
-    `).run(input.tenantId, input.deviceId, nowMs);
-
+    // Recover an exact committed request before enforcing the clock guard: this
+    // path allocates no new serial and must remain usable after clock rollback.
     const prior = db.prepare(`
       SELECT reservation_id, lease_id, request_id, local_staff_ref,
              serial_number, state, created_at_ms, pending_staff_payload_ciphertext
@@ -194,6 +182,20 @@ export function reserveOfflineStaffSerial(
         createdAtMs: Number(prior.created_at_ms),
       };
     }
+
+    const clock = db.prepare(`
+      SELECT max_observed_at_ms FROM staff_signin_device_clock_guard
+      WHERE tenant_id = ? AND device_id = ?
+    `).get(input.tenantId, input.deviceId);
+    if (clock && nowMs < Number(clock.max_observed_at_ms)) {
+      throw new Error('Device clock moved backwards; offline Sign-In ID allocation is paused.');
+    }
+    db.prepare(`
+      INSERT INTO staff_signin_device_clock_guard (tenant_id, device_id, max_observed_at_ms)
+      VALUES (?, ?, ?)
+      ON CONFLICT (tenant_id, device_id) DO UPDATE
+      SET max_observed_at_ms = MAX(max_observed_at_ms, excluded.max_observed_at_ms)
+    `).run(input.tenantId, input.deviceId, nowMs);
 
     const lease = db.prepare(`
       SELECT lease_id, tenant_id, device_id, device_public_key_fingerprint,
