@@ -248,7 +248,7 @@ export class StaffSignInIdentitySqliteRepository {
    */
   resolveBySignInId(signInIdInput: string, tenantId?: string): StaffSignInResolvedStaff[] {
     const signInId = normalizeStaffSignInId(signInIdInput);
-    if (!signInId) return [];
+    if (!signInId || !isStaffSignInCheckDigitValid(signInId)) return [];
     const tenant = tenantId?.trim() ?? null;
     if (tenantId !== undefined && !tenant) return [];
 
