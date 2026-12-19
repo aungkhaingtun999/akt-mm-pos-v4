@@ -57,6 +57,8 @@ Use machine-readable codes, not message-string parsing:
 - `PAYLOAD_INVALID`
 - `LEASE_UNKNOWN`
 - `LEASE_EXPIRED`
+- `LEASE_UNKNOWN`
+- `LEASE_REVOKED`
 - `LEASE_REVOKED`
 - `LEASE_RANGE_EXHAUSTED`
 - `DEVICE_BINDING_MISMATCH`
