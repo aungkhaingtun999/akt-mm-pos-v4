@@ -165,7 +165,7 @@ export class StaffSignInIdentitySqliteRepository {
     const staffId = input.staffId.trim();
     const formatVersion = input.formatVersion ?? 1;
 
-    if (!signInId) {
+    if (!signInId || !isStaffSignInCheckDigitValid(signInId)) {
       throw new StaffSignInIdentityConflictError("INVALID_SIGN_IN_ID", "Sign-In ID structure or MOD-10 check digit is invalid.");
     }
     if (!tenantId || !staffId || formatVersion !== 1 || !Number.isFinite(Date.parse(input.assignedAt))) {
