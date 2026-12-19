@@ -55,7 +55,7 @@ test('revoked Sign-In ID mapping cannot be reactivated, edited, deleted or reuse
       SELECT identity_id, sign_in_id, tenant_id, staff_id, status, revoked_at
       FROM staff_signin_identities WHERE identity_id = 'identity-original'
     `).get();
-    assert.deepEqual(retained, {
+    assert.deepEqual({ ...retained }, {
       identity_id: 'identity-original',
       sign_in_id: 'ABCX000011',
       tenant_id: 'tenant-a',
