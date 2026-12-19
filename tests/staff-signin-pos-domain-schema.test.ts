@@ -317,23 +317,24 @@ test('staff ID assignment and Sign-In ID revocation preserve shifts, maker-check
   }
 });
 
-test('maker-checker cannot approve own request and audit records cannot be edited or deleted', () => {
+
+test('maker-checker cannot approve own request', () => {
   const db = database();
   try {
     seedTenantAndStaff(db);
-    db.prepare(`
+    assert.throws(() => db.prepare(`
       INSERT INTO inventory_approval_requests
         (id, tenant_id, maker_staff_id, checker_staff_id, status, request_payload_json, created_at, decided_at)
       VALUES ('self-approval', 'tenant-a', 'stf-original', 'stf-original', 'approved',
               '{}', '2026-12-19T00:00:00.000Z', '2026-12-19T00:01:00.000Z')
-    `).run();
-    assert.fail('self-approval should have been rejected');
-  } catch (error) {
-    assert.match(String(error), /CHECK constraint failed/);
+    `).run(), /CHECK constraint failed/);
+    assert.equal((db.prepare('SELECT COUNT(*) AS count FROM inventory_approval_requests').get() as { count: number }).count, 0);
   } finally {
-    // This test creates a fresh database below for audit immutability.
+    db.close();
   }
+});
 
+test('audit records cannot be edited or deleted', () => {
   const db = database();
   try {
     seedTenantAndStaff(db);
