@@ -222,6 +222,7 @@ export function verifyStaffDeviceProof(
     tenantId: string;
     deviceId: string;
     requestId: string;
+    devicePublicKeyFingerprint: string;
   },
   nowMs = Date.now(),
 ): boolean {
@@ -235,7 +236,8 @@ export function verifyStaffDeviceProof(
       || payload.leaseId !== expected.leaseId
       || payload.tenantId !== expected.tenantId
       || payload.deviceId !== expected.deviceId
-      || payload.requestId !== expected.requestId) return false;
+      || payload.requestId !== expected.requestId
+      || payload.devicePublicKeyFingerprint !== expected.devicePublicKeyFingerprint) return false;
     if (!Number.isSafeInteger(nowMs) || nowMs < payload.issuedAtMs || nowMs >= payload.expiresAtMs) return false;
 
     const publicKey = createPublicKey(devicePublicKeyInput);
@@ -258,6 +260,7 @@ export interface StaffDeviceChallengeConsumption {
   tenantId: string;
   deviceId: string;
   requestId: string;
+  devicePublicKeyFingerprint: string;
   consumedAtMs: number;
 }
 
