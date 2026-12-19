@@ -35,6 +35,8 @@ interface LeaseRow {
   expires_at: string | Date;
   signed_lease_sha256: string;
   revoked_at: string | Date | null;
+  issued_at_valid: boolean;
+  lease_current: boolean;
 }
 
 interface ReceiptRow {
