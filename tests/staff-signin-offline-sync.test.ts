@@ -49,7 +49,7 @@ function makeRequest(serverKeys: ReturnType<typeof makeKeys>, deviceKeys: Return
     lease,
     serialNumber: 11,
     localStaffRef: 'local-staff-test-001',
-    pendingStaffPayloadCiphertext: 'A'.repeat(64),
+    pendingStaffPayloadCiphertext: `v1.${'A'.repeat(16)}.${'B'.repeat(64)}.${'C'.repeat(22)}`,
     createdAtMs: payload.issuedAtMs + 10_000,
   };
   return request;
