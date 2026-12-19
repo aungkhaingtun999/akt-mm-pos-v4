@@ -233,16 +233,19 @@ CREATE TABLE inventory_approval_requests (
   request_payload_json TEXT NOT NULL CHECK (json_valid(request_payload_json)),
   created_at TEXT NOT NULL,
   decided_at TEXT,
+  decision_audit_id TEXT,
   UNIQUE (tenant_id, id),
   FOREIGN KEY (tenant_id, maker_staff_id) REFERENCES staff_members (tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT,
   FOREIGN KEY (tenant_id, checker_staff_id) REFERENCES staff_members (tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, decision_audit_id) REFERENCES admin_audit_logs (tenant_id, id)
+    DEFERRABLE INITIALLY DEFERRED,
   CHECK (checker_staff_id IS NULL OR checker_staff_id <> maker_staff_id),
   CHECK (
-    (status = 'pending' AND checker_staff_id IS NULL AND decided_at IS NULL)
-    OR (status IN ('approved', 'rejected') AND checker_staff_id IS NOT NULL AND decided_at IS NOT NULL)
-    OR (status = 'cancelled' AND decided_at IS NOT NULL)
+    (status = 'pending' AND checker_staff_id IS NULL AND decided_at IS NULL AND decision_audit_id IS NULL)
+    OR (status IN ('approved', 'rejected') AND checker_staff_id IS NOT NULL AND decided_at IS NOT NULL AND decision_audit_id IS NOT NULL)
+    OR (status = 'cancelled' AND decided_at IS NOT NULL AND decision_audit_id IS NULL)
   )
 ) STRICT;
 
@@ -301,9 +304,30 @@ CREATE TABLE admin_audit_logs (
   entity_id TEXT,
   details_json TEXT NOT NULL CHECK (json_valid(details_json)),
   created_at TEXT NOT NULL,
+  UNIQUE (tenant_id, id),
   FOREIGN KEY (tenant_id, actor_staff_id) REFERENCES staff_members (tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT
 ) STRICT;
+
+CREATE TRIGGER admin_audit_logs_approval_decision_link_guard
+BEFORE INSERT ON admin_audit_logs
+WHEN NEW.entity_type = 'inventory_approval_request'
+  AND NEW.action IN ('inventory.approval.approve', 'inventory.approval.reject')
+  AND NOT EXISTS (
+    SELECT 1 FROM inventory_approval_requests
+    WHERE tenant_id = NEW.tenant_id
+      AND id = NEW.entity_id
+      AND decision_audit_id = NEW.id
+      AND checker_staff_id = NEW.actor_staff_id
+      AND decided_at = NEW.created_at
+      AND (
+        (status = 'approved' AND NEW.action = 'inventory.approval.approve')
+        OR (status = 'rejected' AND NEW.action = 'inventory.approval.reject')
+      )
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'approval audit event does not match the terminal decision');
+END;
 
 CREATE TRIGGER admin_audit_logs_no_update
 BEFORE UPDATE ON admin_audit_logs
