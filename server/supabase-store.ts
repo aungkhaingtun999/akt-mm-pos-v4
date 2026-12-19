@@ -26,7 +26,9 @@ export function isPosDatabaseState(value: unknown): value is PosDatabase {
     'creditTransactions', 'itemLedger', 'inventoryApprovalRequests', 'expenses',
     'heldTickets', 'adminAuditLogs', 'rentalInvoices',
   ];
-  return collections.every((key) => Array.isArray(value[key])) && isRecord(value.platformConfig);
+  return collections.every((key) => Array.isArray(value[key]))
+    && (value.staffSignInIdentities === undefined || Array.isArray(value.staffSignInIdentities))
+    && isRecord(value.platformConfig);
 }
 
 export class SupabaseStateStore {
