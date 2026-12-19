@@ -144,6 +144,35 @@ test('refuses legacy JSON filenames and non-SQLite extensions', () => {
   }
 });
 
+test('rejects application identity and schema version drift during health inspection', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'metadata-drift.sqlite');
+  const db = createFreshPosSqliteDatabase(file);
+  try {
+    db.prepare("UPDATE app_metadata SET application_id = 'other-app' WHERE singleton_id = 1").run();
+    assert.throws(() => inspectPosSqliteDatabase(db), /application identity or schema version mismatch/);
+    db.prepare("UPDATE app_metadata SET application_id = 'akt-mm-pos', schema_version = 99 WHERE singleton_id = 1").run();
+    assert.throws(() => inspectPosSqliteDatabase(db), /application identity or schema version mismatch/);
+  } finally {
+    db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('health inspection fails closed when foreign key enforcement is disabled', () => {
+  const directory = temporaryDirectory();
+  const file = path.join(directory, 'foreign-keys-disabled.sqlite');
+  const db = createFreshPosSqliteDatabase(file);
+  try {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    assert.equal((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys, 0);
+    assert.throws(() => inspectPosSqliteDatabase(db), /foreign key enforcement is disabled/);
+  } finally {
+    db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('rejects schema metadata tampering during health inspection', () => {
   const directory = temporaryDirectory();
   const file = path.join(directory, 'tamper.sqlite');
