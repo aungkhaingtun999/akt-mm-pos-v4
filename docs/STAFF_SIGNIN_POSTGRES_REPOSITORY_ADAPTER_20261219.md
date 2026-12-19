@@ -22,8 +22,8 @@ The adapter performs the following within one provider-managed transaction:
    state and signed-envelope digest.
 3. Looks up the request idempotency key. An exact immutable match returns the
    original receipt; changed data returns `REQUEST_ID_CONFLICT`.
-4. Inserts the serial into the shared global serial claim table using
-   `ON CONFLICT DO NOTHING`.
+4. Converts the exact pre-reserved `offline_lease` serial claim to
+   `offline_reservation`. It never allocates a new serial during sync.
 5. Inserts the immutable offline receipt.
 6. If either insert loses a uniqueness race, throws an internal conflict signal
    so the transaction provider must ROLLBACK. A fresh read after rollback
@@ -64,6 +64,8 @@ use.
   leases, duplicate local staff reference, lease expiry/revocation, transaction
   rollback and database outage.
 - Ensure the lease issuer stores the canonical digest exactly as described.
+- Implement lease issuance so it atomically inserts the lease registry row
+  and pre-claims every serial in the lease range as `offline_lease`.
 - Ensure online serial allocation uses
   `staff_signin_global_serial_claims`; otherwise global uniqueness is not
   guaranteed.
