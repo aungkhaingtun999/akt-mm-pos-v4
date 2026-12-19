@@ -42,7 +42,7 @@ test('PostgreSQL adapter uses one conditional UPDATE with every binding and pers
   assert.match(statement, /consumed_at IS NULL/u);
   assert.match(statement, /RETURNING challenge_id/u);
   assert.equal(values.length, 8);
-  assert.deepEqual(values.slice(0, 6), [
+  assert.deepEqual(values.slice(0, 7), [
     challenge.challengeId,
     challenge.nonce,
     challenge.leaseId,
