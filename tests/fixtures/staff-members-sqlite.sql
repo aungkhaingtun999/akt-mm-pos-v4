@@ -13,9 +13,20 @@ CREATE TABLE staff_members (
   permissions_json TEXT NOT NULL CHECK (
     json_valid(permissions_json)
     AND json_type(permissions_json) = 'object'
-    AND json_type(permissions_json, '$.viewCostPrice') = 'true' OR
-    (json_valid(permissions_json) AND json_type(permissions_json) = 'object'
-      AND json_type(permissions_json, '$.viewCostPrice') = 'false')
+    AND json_type(permissions_json, '$.viewCostPrice') IN ('true', 'false')
+    AND json_type(permissions_json, '$.applyDiscount') IN ('true', 'false')
+    AND json_type(permissions_json, '$.processRefund') IN ('true', 'false')
+    AND json_type(permissions_json, '$.manageCatalog') IN ('true', 'false')
+    AND json_type(permissions_json, '$.closeShift') IN ('true', 'false')
+    AND json_type(permissions_json, '$.editSettings') IN ('true', 'false')
+    AND (
+      json_type(permissions_json, '$.requestCatalogChanges') IS NULL
+      OR json_type(permissions_json, '$.requestCatalogChanges') IN ('true', 'false')
+    )
+    AND (
+      json_type(permissions_json, '$.approveCatalogChanges') IS NULL
+      OR json_type(permissions_json, '$.approveCatalogChanges') IN ('true', 'false')
+    )
   ),
   created_at TEXT NOT NULL,
   UNIQUE (tenant_id, id)
