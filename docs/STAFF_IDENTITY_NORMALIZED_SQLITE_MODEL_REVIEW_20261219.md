@@ -120,7 +120,8 @@ App Owner/Super Admin tokens and MFA must remain on their existing separate auth
 - CI #625 on commit `ff5238ed663c40e5483bf4706f5cff5df35bd861`: PASS.
 - TypeScript typecheck: PASS.
 - Production build: PASS.
-- Test suite before linked-history test: 360/360 PASS.
+- Synthetic linked-history test CI #626: 361/361 PASS.
+- Synthetic backup/restore CI #630: 362/362 PASS, including active Sign-In mapping, original staff ID/password hash, linked Order/Session/Audit records, pending and delivered outbox events, and restored SQLite WAL/FULL synchronous settings.
 - CI #626 on commit `53e65d563a2b784bc5a7b967cfddbd784607d01e`: PASS; 361/361 tests, 0 failures; typecheck and production build also PASS.
 - These results validate the current branch tests only; they do not certify production readiness or live SQLite integration.
 
