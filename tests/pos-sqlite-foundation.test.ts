@@ -227,6 +227,56 @@ test('committed outbox data survives reopen, rolled-back data does not, and inte
   }
 });
 
+test('SQLite VACUUM backup can be restored with data, migration checksum and integrity intact', () => {
+  const directory = temporaryDirectory();
+  const sourceFile = path.join(directory, 'source.sqlite');
+  const backupFile = path.join(directory, 'backup.sqlite');
+  const restoredFile = path.join(directory, 'restored.sqlite');
+  const source = createFreshPosSqliteDatabase(sourceFile);
+  const now = new Date().toISOString();
+
+  try {
+    source.prepare(`
+      INSERT INTO operational_outbox (
+        outbox_id, event_type, aggregate_type, aggregate_id,
+        request_id, payload_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run('backup-event-1', 'staff.identity.assigned', 'staff', 'staff-stable-1',
+      'backup-request-1', JSON.stringify({ staffId: 'staff-stable-1' }), now);
+
+    // VACUUM INTO creates a consistent standalone SQLite backup file.
+    source.prepare('VACUUM INTO ?').run(backupFile);
+    assert.equal(fs.existsSync(backupFile), true);
+  } finally {
+    source.close();
+  }
+
+  // Simulate restore into a new, empty destination without overwriting source or backup.
+  fs.copyFileSync(backupFile, restoredFile);
+  const restored = new DatabaseSync(restoredFile, { enableForeignKeyConstraints: true });
+  try {
+    restored.exec('PRAGMA foreign_keys = ON;');
+    const health = inspectPosSqliteDatabase(restored);
+    assert.equal(health.applicationId, 'akt-mm-pos');
+    assert.equal(health.schemaVersion, POS_SQLITE_SCHEMA_VERSION);
+    assert.equal(health.foreignKeysEnabled, true);
+
+    const event = restored.prepare(
+      'SELECT outbox_id, aggregate_id, payload_json FROM operational_outbox WHERE outbox_id = ?',
+    ).get('backup-event-1') as { outbox_id: string; aggregate_id: string; payload_json: string } | undefined;
+    assert.equal(event?.outbox_id, 'backup-event-1');
+    assert.equal(event?.aggregate_id, 'staff-stable-1');
+    assert.deepEqual(JSON.parse(event?.payload_json ?? '{}'), { staffId: 'staff-stable-1' });
+
+    const integrity = restored.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+    assert.equal(integrity.integrity_check, 'ok');
+    assert.deepEqual(restored.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally {
+    restored.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('fresh database can be closed and reopened without losing schema or metadata', () => {
   const directory = temporaryDirectory();
   const file = path.join(directory, 'restart.sqlite');
