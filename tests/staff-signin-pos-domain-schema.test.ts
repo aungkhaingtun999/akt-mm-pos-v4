@@ -21,6 +21,14 @@ function seedTenantAndStaff(db: DatabaseSync, tenantId = 'tenant-a', staffId = '
   `).run(staffId, tenantId);
 }
 
+function seedCustomer(db: DatabaseSync, tenantId = 'tenant-a', customerId = 'customer-a'): void {
+  db.prepare(`
+    INSERT INTO customers (id, tenant_id, name, phone, loyalty_points, total_spent_minor,
+      visit_count, credit_balance_minor, created_at)
+    VALUES (?, ?, 'Customer A', '09123456789', 0, 0, 0, 0, '2026-12-19T00:00:00.000Z')
+  `).run(customerId, tenantId);
+}
+
 function seedCatalog(db: DatabaseSync, tenantId = 'tenant-a'): void {
   db.prepare('INSERT INTO products (id, tenant_id, name, created_at) VALUES (?, ?, ?, ?)').run('product-a', tenantId, 'Tea', '2026-12-19T00:00:00.000Z');
   db.prepare('INSERT INTO product_variants (id, tenant_id, product_id, name) VALUES (?, ?, ?, ?)').run('variant-a', tenantId, 'product-a', 'Large');
@@ -39,7 +47,7 @@ test('test-only normalized schema creates tenant-safe core domain tables', () =>
   try {
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>;
     for (const expected of [
-      'tenants', 'staff_members', 'staff_signin_identities', 'products',
+      'tenants', 'staff_members', 'staff_signin_identities', 'customers', 'credit_transactions', 'products',
       'product_variants', 'orders', 'order_lines', 'inventory_batches',
       'inventory_batch_allocations', 'item_ledger_entries',
     ]) assert.ok(tables.some((row) => row.name === expected), `missing table: ${expected}`);
@@ -192,6 +200,57 @@ test('product variants, orders, batches and allocations cannot cross tenant boun
       VALUES ('bad-allocation', 'tenant-b', 'line-a', 'product-a', 'batch-a', 1000, 1000, 1000, '2026-12-19T00:00:00.000Z')
     `).run(), /FOREIGN KEY constraint failed/);
     assert.equal((db.prepare('SELECT COUNT(*) AS count FROM inventory_batch_allocations').get() as { count: number }).count, 1);
+  } finally {
+    db.close();
+  }
+});
+
+test('customer credit history is tenant-scoped, integer-valued and immutable', () => {
+  const db = database();
+  try {
+    seedTenantAndStaff(db);
+    seedCustomer(db);
+    seedOrder(db);
+    db.prepare(`
+      INSERT INTO credit_transactions
+        (id, tenant_id, customer_id, customer_name_snapshot, transaction_type,
+         amount_minor, balance_after_minor, order_id, order_display_id, note,
+         recorded_by_snapshot, created_at)
+      VALUES ('credit-a', 'tenant-a', 'customer-a', 'Customer A', 'credit_sale',
+              2500, 2500, 'order-a', 'ORD-001', 'Sale on credit', 'Cashier A',
+              '2026-12-19T00:00:00.000Z')
+    `).run();
+
+    assert.throws(() => db.prepare(`
+      INSERT INTO credit_transactions
+        (id, tenant_id, customer_id, customer_name_snapshot, transaction_type,
+         amount_minor, balance_after_minor, note, recorded_by_snapshot, created_at)
+      VALUES ('cross-tenant-credit', 'tenant-b', 'customer-a', 'Customer A', 'repayment',
+              500, 2000, 'wrong tenant', 'Cashier A', '2026-12-19T01:00:00.000Z')
+    `).run(), /FOREIGN KEY constraint failed/);
+
+    assert.throws(() => db.prepare(`
+      INSERT INTO credit_transactions
+        (id, tenant_id, customer_id, customer_name_snapshot, transaction_type,
+         amount_minor, balance_after_minor, note, recorded_by_snapshot, created_at)
+      VALUES ('fractional-credit', 'tenant-a', 'customer-a', 'Customer A', 'repayment',
+              12.5, 2487, 'fractional', 'Cashier A', '2026-12-19T01:00:00.000Z')
+    `).run(), /cannot store REAL value in INTEGER column|cannot store REAL/);
+
+    assert.throws(() => db.prepare(`
+      UPDATE credit_transactions SET balance_after_minor = 0 WHERE id = 'credit-a'
+    `).run(), /credit transaction history is immutable/);
+    assert.throws(() => db.prepare(`
+      DELETE FROM credit_transactions WHERE id = 'credit-a'
+    `).run(), /credit transaction history is retained/);
+
+    const retained = db.prepare(`
+      SELECT customer_id, amount_minor, balance_after_minor, order_id
+      FROM credit_transactions WHERE id = 'credit-a'
+    `).get() as { customer_id: string; amount_minor: number; balance_after_minor: number; order_id: string };
+    assert.deepEqual({ ...retained }, {
+      customer_id: 'customer-a', amount_minor: 2500, balance_after_minor: 2500, order_id: 'order-a',
+    });
   } finally {
     db.close();
   }
