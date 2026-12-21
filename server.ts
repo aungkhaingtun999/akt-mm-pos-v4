@@ -427,6 +427,31 @@ function saveDb(db: PosDatabase): void {
   scheduleSupabasePersistence(db);
 }
 
+/**
+ * Commit a high-risk identity migration without exposing uncommitted data in
+ * the local mirror. Cloud state is authoritative whenever Supabase is enabled.
+ */
+async function persistDatabaseCandidate(db: PosDatabase): Promise<void> {
+  if (supabaseStore) {
+    try {
+      await supabaseStore.save(JSON.parse(JSON.stringify(db)) as PosDatabase, readAppSettings().appName);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown Supabase persistence error';
+      supabasePersistenceFailure = message;
+      throw new Error('Cloud database save failed. The local database was not changed; verify cloud state before retrying.');
+    }
+    try {
+      writeLocalDatabaseMirror(db);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown local mirror error';
+      supabasePersistenceFailure = message;
+      throw new Error('Cloud database commit succeeded, but the local mirror could not be updated. Do not retry; restart/reload from the cloud database.');
+    }
+    return;
+  }
+  writeLocalDatabaseMirror(db);
+}
+
 function persistRestoredDatabase(db: PosDatabase): void {
   writeLocalDatabaseMirror(db);
   scheduleSupabasePersistence(db);
@@ -5441,7 +5466,7 @@ export async function startServer() {
     });
   });
 
-  app.post('/api/platform/tenants/:id/staff-sign-in-ids/migrate', (req: AuthenticatedRequest, res) => {
+  app.post('/api/platform/tenants/:id/staff-sign-in-ids/migrate', async (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
@@ -5484,18 +5509,30 @@ export async function startServer() {
       res.json({ tenantId: tenant.id, assignedCount: 0, assignments: [], message: 'No active unassigned staff accounts were found. No changes were made.' });
       return;
     }
-    db.staffSignInIdentities = [...mappings, ...additions];
+    // Mutate an isolated candidate. ensureDb() returns a freshly parsed DB,
+    // but cloning here guarantees the live request snapshot is never partially changed.
+    const candidate = JSON.parse(JSON.stringify(db)) as PosDatabase;
+    candidate.staffSignInIdentities = [...mappings, ...additions];
     const assignments = additions.map((mapping) => {
-      const member = db.staff.find((item) => item.id === mapping.staffId && item.tenantId === tenant.id)!;
+      const member = candidate.staff.find((item) => item.id === mapping.staffId && item.tenantId === tenant.id)!;
       return { staffId: member.id, staffName: member.name, signInId: mapping.signInId };
     });
-    recordAudit(db, req, {
+    recordAudit(candidate, req, {
       tenantId: tenant.id,
       tenantName: tenant.name,
       action: 'Legacy Staff Sign-In IDs Migrated',
       detail: `Automatically assigned ${assignments.length} permanent Sign-In IDs to active legacy staff. Staff identities, password hashes, and transaction history were retained. Reason: ${reason}`,
     });
-    saveDb(db);
+    try {
+      await persistDatabaseCandidate(candidate);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Legacy Sign-In ID migration could not be persisted.';
+      res.status(503).json({
+        error: message,
+        code: 'STAFF_SIGNIN_MIGRATION_PERSISTENCE_FAILED',
+      });
+      return;
+    }
     res.status(200).json({ tenantId: tenant.id, assignedCount: assignments.length, assignments });
   });
 
