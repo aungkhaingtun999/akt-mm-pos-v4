@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           cd backup
-          sha256sum -c *.dump.gpg.sha256
+          sed 's#  backup/#  #' *.dump.gpg.sha256 | sha256sum -c -
           printf '%s' "$BACKUP_ENCRYPTION_PASSPHRASE" > "$RUNNER_TEMP/backup-passphrase"
           chmod 600 "$RUNNER_TEMP/backup-passphrase"
           encrypted_file="$(find . -maxdepth 1 -name '*.dump.gpg' -print -quit)"
