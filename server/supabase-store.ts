@@ -23,7 +23,7 @@ export function isPosDatabaseState(value: unknown): value is PosDatabase {
   if (!isRecord(value)) return false;
   const collections = [
     'tenants', 'products', 'orders', 'tables', 'shifts', 'staff', 'customers',
-    'creditTransactions', 'itemLedger', 'inventoryApprovalRequests', 'expenses',
+    'creditTransactions', 'itemLedger', 'staffSignInIdentities', 'inventoryApprovalRequests', 'expenses',
     'heldTickets', 'adminAuditLogs', 'rentalInvoices',
   ];
   return collections.every((key) => Array.isArray(value[key])) && isRecord(value.platformConfig);

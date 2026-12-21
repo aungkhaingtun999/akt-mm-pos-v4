@@ -6,7 +6,7 @@ import type { PosDatabase } from '../src/types/pos.ts';
 function makeState(): PosDatabase {
   return {
     tenants: [], products: [], orders: [], tables: [], shifts: [], staff: [], customers: [],
-    creditTransactions: [], itemLedger: [], inventoryApprovalRequests: [], expenses: [],
+    creditTransactions: [], itemLedger: [], staffSignInIdentities: [], inventoryApprovalRequests: [], expenses: [],
     heldTickets: [], adminAuditLogs: [], rentalInvoices: [], platformConfig: { defaultTrialDays: 14, enforcePlanLimits: true, maintenanceReadOnly: false },
   };
 }
@@ -83,6 +83,27 @@ test('cloud state is validated and its revision is loaded', async () => {
   assert.equal(loaded.appName, 'Akt_MM_+959267772367');
 });
 
+
+test('cloud state preserves tenant-scoped Sign-In ID mappings on reload', async () => {
+  const state = makeState();
+  state.staffSignInIdentities = [{
+    signInId: 'ABCX000011',
+    tenantId: 'tenant-a',
+    staffId: 'staff-canonical-1',
+    status: 'active',
+    formatVersion: 1,
+    assignedAt: '2026-12-21T00:00:00.000Z',
+  }];
+  const store = new SupabaseStateStore({
+    url: 'https://project.supabase.co',
+    apiKey: 'sb_secret_test_secret_key',
+    fetcher: async () => jsonResponse({ state, revision: 9, appSettings: { appName: 'Akt_MM' } }),
+  });
+  const loaded = await store.load();
+  assert.deepEqual(loaded.state?.staffSignInIdentities, state.staffSignInIdentities);
+  assert.equal(loaded.state?.staff[0], undefined);
+});
+
 test('save includes app settings and uses monotonically increasing revisions', async () => {
   const calls: Array<{ args: Record<string, unknown>; url: string }> = [];
   let revision = 0;
@@ -101,6 +122,7 @@ test('save includes app settings and uses monotonically increasing revisions', a
   assert.equal(calls[1].args.p_expected_revision, 1);
   assert.equal((calls[0].args.p_state as Record<string, unknown>).appSettings && ((calls[0].args.p_state as Record<string, unknown>).appSettings as Record<string, unknown>).appName, 'Akt_MM One');
   assert.equal((calls[1].args.p_state as Record<string, unknown>).appSettings && ((calls[1].args.p_state as Record<string, unknown>).appSettings as Record<string, unknown>).appName, 'Akt_MM Two');
+  assert.deepEqual((calls[0].args.p_state as Record<string, unknown>).staffSignInIdentities, []);
   assert.equal(store.currentRevision, 2);
 });
 

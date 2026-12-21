@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import net from "node:net";
 import test from "node:test";
+import { createStaffSignInId } from "../server/staff-signin-id.ts";
 
 test("staff Sign-In ID API authenticates the existing staff identity without changing it", async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "akt-staff-login-api-"));
@@ -47,6 +48,7 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
   const ownerPassword = "Integration-Only-Owner-Password-2026";
   const ownerHash = hashPassword(ownerPassword);
   owner.passwordHash = ownerHash;
+  const ownerSignInId = createStaffSignInId("OWN", "A", 2);
   const targetStaff = db.staff.find((member) => member.id === "stf_mm_mgr");
   assert.ok(targetStaff, "seed manager fixture must exist");
   const targetStaffId = targetStaff.id;
@@ -62,6 +64,9 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
     status: "active",
     formatVersion: 1,
     assignedAt: "2026-12-19T00:00:00.000Z",
+  }, {
+    signInId: ownerSignInId, tenantId: owner.tenantId, staffId: owner.id,
+    status: "active", formatVersion: 1, assignedAt: "2026-12-19T00:00:00.000Z",
   }];
   fs.writeFileSync(path.join(dataDir, "kala-pos-db.json"), JSON.stringify(db, null, 2), "utf8");
 
@@ -98,12 +103,9 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
     assert.equal(idSession?.tenantId, originalStaff.tenantId);
 
     const byEmail = await login({
-      mode: "staff", email: originalEmail, password, storeId: originalStaff.tenantId,
+      mode: "staff", identifier: originalEmail, password, storeId: originalStaff.tenantId,
     });
-    assert.equal(byEmail.status, 200);
-    const emailSession = verifySessionToken(String(byEmail.body.token));
-    assert.equal(emailSession?.sub, originalStaffId);
-    assert.equal((byEmail.body.user as Record<string, unknown>).id, originalStaffId);
+    assert.equal(byEmail.status, 401);
 
     const wrongTenant = await login({
       mode: "staff", identifier: "AKTA000014", password, storeId: "ten_shwe_bistro",
@@ -121,10 +123,34 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
     assert.equal(wrongPassword.status, 401);
 
     const ownerLogin = await login({
-      mode: "staff", identifier: owner.email, password: ownerPassword, storeId: owner.tenantId,
+      mode: "staff", identifier: ownerSignInId, password: ownerPassword, storeId: owner.tenantId,
     });
     assert.equal(ownerLogin.status, 200);
     const ownerToken = String(ownerLogin.body.token);
+
+    const createStaff = await fetch(`${baseUrl}/api/staff`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({
+        tenantId: owner.tenantId, name: "Auto ID Staff", email: "auto-id-staff@example.test",
+        role: "cashier", password: "Integration-Only-New-Staff-Password-2026",
+      }),
+    });
+    const createdStaff = await createStaff.json() as { staff: { id: string; signInId: string } };
+    assert.equal(createStaff.status, 201);
+    assert.match(createdStaff.staff.signInId, /^[A-Z]{4}[0-9]{6}$/);
+    const autoIdLogin = await login({
+      mode: "staff", identifier: createdStaff.staff.signInId,
+      password: "Integration-Only-New-Staff-Password-2026", storeId: owner.tenantId,
+    });
+    assert.equal(autoIdLogin.status, 200);
+    assert.equal((autoIdLogin.body.user as Record<string, unknown>).id, createdStaff.staff.id);
+    const autoIdEmailLogin = await login({
+      mode: "staff", identifier: "auto-id-staff@example.test",
+      password: "Integration-Only-New-Staff-Password-2026", storeId: owner.tenantId,
+    });
+    assert.equal(autoIdEmailLogin.status, 401);
+
     const assign = await fetch(`${baseUrl}/api/staff/${targetStaffId}/sign-in-id`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },

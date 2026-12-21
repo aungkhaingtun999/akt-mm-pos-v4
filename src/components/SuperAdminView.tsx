@@ -30,6 +30,8 @@ interface SuperAdminViewProps {
     reason: string,
   ) => Promise<void>;
   onDeleteTenant: (tenantId: string, confirmationText: string, reason: string) => Promise<void>;
+  onPreviewLegacySignInIds: (tenantId: string) => Promise<{ tenantId: string; tenantName: string; totalStaff: number; activeStaff: number; alreadyAssigned: number; eligibleForAssignment: number; inactiveSkipped: number }>;
+  onMigrateLegacySignInIds: (tenantId: string, reason: string, confirmationText: string) => Promise<{ tenantId: string; assignedCount: number; assignments: Array<{ staffId: string; staffName: string; signInId: string }>; message?: string }>;
 }
 
 export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
@@ -43,6 +45,8 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   onCreateTenant,
   onUpdateTenantPlan,
   onDeleteTenant,
+  onPreviewLegacySignInIds,
+  onMigrateLegacySignInIds,
 }) => {
   const [showNewModal, setShowNewModal] = useState(false);
   const [showPlanModal, setShowPlanModal] = useState(false);
@@ -73,6 +77,13 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
   const [businessMode, setBusinessMode] = useState<BusinessMode>('retail');
   const [planTier, setPlanTier] = useState<PlanTier>('pro');
   const [saving, setSaving] = useState(false);
+  const [migrationTenantId, setMigrationTenantId] = useState('');
+  const [migrationPreview, setMigrationPreview] = useState<Awaited<ReturnType<typeof onPreviewLegacySignInIds>> | null>(null);
+  const [migrationReason, setMigrationReason] = useState('');
+  const [migrationConfirmation, setMigrationConfirmation] = useState('');
+  const [migrationBusy, setMigrationBusy] = useState(false);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
+  const [migrationResult, setMigrationResult] = useState<Awaited<ReturnType<typeof onMigrateLegacySignInIds>> | null>(null);
   const activePlans = plans.filter((plan) => plan.isActive !== false);
   const createPlanTier = activePlans.some((plan) => plan.tier === planTier) ? planTier : (activePlans[0]?.tier || '');
 
@@ -209,6 +220,72 @@ export const SuperAdminView: React.FC<SuperAdminViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Legacy Sign-In ID migration — preview is read-only; assignment requires typed confirmation. */}
+      <section className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900">Legacy Tenant Sign-In ID Migration</h3>
+          <p className="mt-1 text-xs text-slate-600">Preview active staff without IDs first. No account is changed until the explicit migration confirmation is submitted.</p>
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <select aria-label="Legacy tenant to preview" value={migrationTenantId} onChange={(event) => {
+            setMigrationTenantId(event.target.value); setMigrationPreview(null); setMigrationResult(null);
+            setMigrationConfirmation(''); setMigrationReason(''); setMigrationError(null);
+          }} className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs">
+            <option value="">Select a tenant…</option>
+            {tenants.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name} ({tenant.id})</option>)}
+          </select>
+          <button type="button" disabled={!migrationTenantId || migrationBusy} onClick={async () => {
+            setMigrationBusy(true); setMigrationError(null); setMigrationResult(null);
+            try { setMigrationPreview(await onPreviewLegacySignInIds(migrationTenantId)); setMigrationConfirmation(''); }
+            catch (error) { setMigrationError(error instanceof Error ? error.message : 'Preview failed.'); }
+            finally { setMigrationBusy(false); }
+          }} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50">
+            {migrationBusy ? 'Working…' : 'Preview Only'}
+          </button>
+        </div>
+        {migrationPreview && migrationPreview.tenantId === migrationTenantId && (
+          <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+            <div className="text-xs font-semibold text-slate-800">{migrationPreview.tenantName} — Preview</div>
+            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+              <div>Total staff: <strong>{migrationPreview.totalStaff}</strong></div>
+              <div>Active: <strong>{migrationPreview.activeStaff}</strong></div>
+              <div>Already assigned: <strong>{migrationPreview.alreadyAssigned}</strong></div>
+              <div>Eligible: <strong>{migrationPreview.eligibleForAssignment}</strong></div>
+              <div>Inactive skipped: <strong>{migrationPreview.inactiveSkipped}</strong></div>
+            </div>
+            {migrationPreview.eligibleForAssignment > 0 ? (
+              <div className="border-t border-slate-100 pt-3 space-y-2">
+                <p className="text-xs text-amber-800">This will assign permanent Sign-In IDs to {migrationPreview.eligibleForAssignment} active staff accounts. Existing staff IDs, password hashes and transaction history must remain unchanged.</p>
+                <label className="block text-xs font-medium text-slate-700">Reason (10–500 characters)
+                  <textarea value={migrationReason} maxLength={500} onChange={(event) => setMigrationReason(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 p-2" rows={2}/>
+                </label>
+                <label className="block text-xs font-medium text-slate-700">Type exactly: <strong>ASSIGN SIGN-IN IDS {migrationTenantId}</strong>
+                  <input value={migrationConfirmation} onChange={(event) => setMigrationConfirmation(event.target.value)} autoComplete="off" className="mt-1 w-full rounded-lg border border-slate-300 p-2 font-mono"/>
+                </label>
+                <button type="button" disabled={migrationBusy || migrationReason.trim().length < 10 || migrationConfirmation !== `ASSIGN SIGN-IN IDS ${migrationTenantId}`} onClick={async () => {
+                  setMigrationBusy(true); setMigrationError(null);
+                  try {
+                    const result = await onMigrateLegacySignInIds(migrationTenantId, migrationReason.trim(), migrationConfirmation);
+                    setMigrationResult(result); setMigrationPreview(null); setMigrationConfirmation('');
+                  } catch (error) { setMigrationError(error instanceof Error ? error.message : 'Migration failed.'); }
+                  finally { setMigrationBusy(false); }
+                }} className="rounded-lg bg-amber-700 px-4 py-2 text-xs font-semibold text-white disabled:opacity-40">
+                  {migrationBusy ? 'Assigning…' : 'Confirm & Assign Sign-In IDs'}
+                </button>
+              </div>
+            ) : <p className="text-xs text-emerald-700">No active unassigned staff found. No migration is required.</p>}
+          </div>
+        )}
+        {migrationError && <p role="alert" className="rounded bg-red-50 p-2 text-xs text-red-700">{migrationError}</p>}
+        {migrationResult && (
+          <div className="rounded-lg border border-emerald-200 bg-white p-3 space-y-2">
+            <p className="text-xs font-semibold text-emerald-800">Migration completed: {migrationResult.assignedCount} Sign-In IDs assigned.</p>
+            {migrationResult.message && <p className="text-xs text-slate-600">{migrationResult.message}</p>}
+            {migrationResult.assignments.map((item) => <div key={item.staffId} className="flex justify-between gap-3 text-xs"><span>{item.staffName}</span><strong className="font-mono">{item.signInId}</strong></div>)}
+          </div>
+        )}
+      </section>
 
       {/* SaaS KPI Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

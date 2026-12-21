@@ -6,8 +6,10 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SupabaseStateStore } from './server/supabase-store.ts';
+import { persistDatabaseCandidateAtomically, runStaffSignInMigrationExclusive } from './server/atomic-database-persistence.ts';
 import { resolveStaffLoginCandidates } from './server/staff-signin-identity-resolver.ts';
 import { createStaffSignInId } from './server/staff-signin-id.ts';
+import { allocateStaffSignInId } from './server/staff-signin-id-allocator.ts';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
@@ -424,6 +426,21 @@ function scheduleSupabasePersistence(db: PosDatabase): void {
 function saveDb(db: PosDatabase): void {
   writeLocalDatabaseMirror(db);
   scheduleSupabasePersistence(db);
+}
+
+/**
+ * Commit a high-risk identity migration without exposing uncommitted data in
+ * the local mirror. Cloud state is authoritative whenever Supabase is enabled.
+ */
+async function persistDatabaseCandidate(db: PosDatabase): Promise<void> {
+  await persistDatabaseCandidateAtomically({
+    candidate: db,
+    saveCloud: supabaseStore
+      ? (candidate) => supabaseStore!.save(candidate, readAppSettings().appName)
+      : undefined,
+    writeLocal: writeLocalDatabaseMirror,
+    onFailure: (message) => { supabasePersistenceFailure = message; },
+  });
 }
 
 function persistRestoredDatabase(db: PosDatabase): void {
@@ -1524,11 +1541,10 @@ export async function startServer() {
     }
 
     if (!identifier) {
-      res.status(400).json({ error: 'Staff Sign-In ID or email is required.' });
+      res.status(400).json({ error: 'Staff Sign-In ID is required.' });
       return;
     }
-    // Sign-In ID mappings are resolved strictly and tenant-scoped. Email remains
-    // a temporary compatibility path; malformed ID-like values never fall back.
+    // Staff login is Sign-In ID only. Email remains contact metadata, never an authentication identifier.
     const candidates = resolveStaffLoginCandidates({
       staff: db.staff,
       mappings: Array.isArray(db.staffSignInIdentities) ? db.staffSignInIdentities : [],
@@ -1555,7 +1571,7 @@ export async function startServer() {
       const retryAfterSec = Math.max(fail.retryAfterSec, accountFail.retryAfterSec);
       res.status(locked ? 429 : 401).json({
         error: locked ? `Too many failed attempts. Locked for ${retryAfterSec} seconds.` :
-          `Invalid Sign-In ID/email or password (${Math.min(fail.remainingAttempts, accountFail.remainingAttempts)} attempts left).`,
+          `Invalid Sign-In ID or password (${Math.min(fail.remainingAttempts, accountFail.remainingAttempts)} attempts left).`,
       });
       return;
     }
@@ -2661,8 +2677,8 @@ export async function startServer() {
       recordInventoryBatchReceipt(db, product, variant, variant.inventoryQty, 'TENANT-STARTER-OPENING', 'legacy_opening');
     }
 
-    db.staff.push({
-      id: `stf_${Date.now()}`,
+    const ownerStaff: StaffMember = {
+      id: `stf_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
       tenantId: newTenant.id,
       name: newTenant.ownerName,
       email: newTenant.ownerEmail,
@@ -2671,7 +2687,13 @@ export async function startServer() {
       active: true,
       permissions: defaultPermissionsForRole('store_owner'),
       createdAt: new Date().toISOString(),
-    });
+    };
+    const ownerSignInId = allocateStaffSignInId(db.staffSignInIdentities || []);
+    db.staff.push(ownerStaff);
+    db.staffSignInIdentities = [...(db.staffSignInIdentities || []), {
+      signInId: ownerSignInId, tenantId: newTenant.id, staffId: ownerStaff.id,
+      status: 'active', formatVersion: 1, assignedAt: ownerStaff.createdAt,
+    }];
 
     if (businessMode === 'restaurant') {
       for (let i = 1; i <= 4; i++) {
@@ -2693,7 +2715,7 @@ export async function startServer() {
     });
 
     saveDb(db);
-    res.status(201).json({ tenant: newTenant, products: starterProducts });
+    res.status(201).json({ tenant: newTenant, ownerSignInId, products: starterProducts });
   });
 
   app.patch('/api/tenants/:id', (req: AuthenticatedRequest, res) => {
@@ -5381,7 +5403,7 @@ export async function startServer() {
     const staffRole: Exclude<OperatorRole, 'super_admin'> =
       body.role === 'store_owner' || body.role === 'manager' ? body.role : 'cashier';
     const newStaff: StaffMember = {
-      id: `stf_${Date.now()}`,
+      id: `stf_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
       tenantId: tenant.id,
       name: body.name.trim(),
       email: staffEmail,
@@ -5391,7 +5413,12 @@ export async function startServer() {
       permissions: defaultPermissionsForRole(staffRole),
       createdAt: new Date().toISOString(),
     };
+    const staffSignInId = allocateStaffSignInId(db.staffSignInIdentities || []);
     db.staff.push(newStaff);
+    db.staffSignInIdentities = [...(db.staffSignInIdentities || []), {
+      signInId: staffSignInId, tenantId: tenant.id, staffId: newStaff.id,
+      status: 'active', formatVersion: 1, assignedAt: newStaff.createdAt,
+    }];
     tenant.staffCount = db.staff.filter((s) => s.tenantId === tenant.id).length;
 
     recordAudit(db, req, {
@@ -5402,7 +5429,105 @@ export async function startServer() {
     });
 
     saveDb(db);
-    res.status(201).json({ staff: sanitizeStaff(newStaff) });
+    res.status(201).json({ staff: { ...sanitizeStaff(newStaff), signInId: staffSignInId } });
+  });
+
+  app.get('/api/platform/tenants/:id/staff-sign-in-ids/preview', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Platform Super Admin role required for legacy Sign-In ID migration.' });
+      return;
+    }
+    const tenant = db.tenants.find((item) => item.id === req.params.id);
+    if (!tenant) { res.status(404).json({ error: 'Tenant not found.' }); return; }
+    const mappings = Array.isArray(db.staffSignInIdentities) ? db.staffSignInIdentities : [];
+    const tenantStaff = db.staff.filter((member) => member.tenantId === tenant.id);
+    const alreadyMappedIds = new Set(mappings.filter((mapping) => mapping.tenantId === tenant.id).map((mapping) => mapping.staffId));
+    const eligible = tenantStaff.filter((member) => member.active && !alreadyMappedIds.has(member.id));
+    res.json({
+      tenantId: tenant.id,
+      tenantName: tenant.name,
+      totalStaff: tenantStaff.length,
+      activeStaff: tenantStaff.filter((member) => member.active).length,
+      alreadyAssigned: tenantStaff.filter((member) => alreadyMappedIds.has(member.id)).length,
+      eligibleForAssignment: eligible.length,
+      inactiveSkipped: tenantStaff.filter((member) => !member.active).length,
+    });
+  });
+
+  app.post('/api/platform/tenants/:id/staff-sign-in-ids/migrate', async (req: AuthenticatedRequest, res) => {
+    await runStaffSignInMigrationExclusive(async () => {
+    // Read only after acquiring the lock; queued requests see the prior commit.
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Platform Super Admin role required for legacy Sign-In ID migration.' });
+      return;
+    }
+    const tenant = db.tenants.find((item) => item.id === req.params.id);
+    if (!tenant) { res.status(404).json({ error: 'Tenant not found.' }); return; }
+    const body = req.body as { reason?: unknown; confirmationText?: unknown };
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    if (reason.length < 10 || reason.length > 500) {
+      res.status(400).json({ error: 'A migration reason of 10–500 characters is required.' });
+      return;
+    }
+    if (body.confirmationText !== `ASSIGN SIGN-IN IDS ${tenant.id}`) {
+      res.status(400).json({ error: `Type ASSIGN SIGN-IN IDS ${tenant.id} to confirm this tenant migration.` });
+      return;
+    }
+
+    const mappings = Array.isArray(db.staffSignInIdentities) ? [...db.staffSignInIdentities] : [];
+    const existingForTenant = new Set(mappings.filter((mapping) => mapping.tenantId === tenant.id).map((mapping) => mapping.staffId));
+    const eligible = db.staff.filter((member) => member.tenantId === tenant.id && member.active && !existingForTenant.has(member.id));
+    const assignedAt = new Date().toISOString();
+    const additions: Array<{ signInId: string; tenantId: string; staffId: string; status: 'active'; formatVersion: number; assignedAt: string }> = [];
+    try {
+      for (const member of eligible) {
+        const signInId = allocateStaffSignInId([...mappings, ...additions]);
+        additions.push({
+          signInId, tenantId: tenant.id, staffId: member.id,
+          status: 'active', formatVersion: 1, assignedAt,
+        });
+      }
+    } catch (error) {
+      res.status(409).json({ error: error instanceof Error ? error.message : 'Unable to allocate all legacy Sign-In IDs. No changes were saved.' });
+      return;
+    }
+
+    if (additions.length === 0) {
+      res.json({ tenantId: tenant.id, assignedCount: 0, assignments: [], message: 'No active unassigned staff accounts were found. No changes were made.' });
+      return;
+    }
+    // Mutate an isolated candidate. ensureDb() returns a freshly parsed DB,
+    // but cloning here guarantees the live request snapshot is never partially changed.
+    const candidate = JSON.parse(JSON.stringify(db)) as PosDatabase;
+    candidate.staffSignInIdentities = [...mappings, ...additions];
+    const assignments = additions.map((mapping) => {
+      const member = candidate.staff.find((item) => item.id === mapping.staffId && item.tenantId === tenant.id)!;
+      return { staffId: member.id, staffName: member.name, signInId: mapping.signInId };
+    });
+    recordAudit(candidate, req, {
+      tenantId: tenant.id,
+      tenantName: tenant.name,
+      action: 'Legacy Staff Sign-In IDs Migrated',
+      detail: `Automatically assigned ${assignments.length} permanent Sign-In IDs to active legacy staff. Staff identities, password hashes, and transaction history were retained. Reason: ${reason}`,
+    });
+    try {
+      await persistDatabaseCandidate(candidate);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Legacy Sign-In ID migration could not be persisted.';
+      res.status(503).json({
+        error: message,
+        code: 'STAFF_SIGNIN_MIGRATION_PERSISTENCE_FAILED',
+      });
+      return;
+    }
+    res.status(200).json({ tenantId: tenant.id, assignedCount: assignments.length, assignments });
+    });
   });
 
   app.post('/api/staff/:id/sign-in-id', (req: AuthenticatedRequest, res) => {
