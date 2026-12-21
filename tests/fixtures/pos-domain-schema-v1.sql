@@ -82,6 +82,24 @@ BEGIN
   SELECT RAISE(ABORT, 'Sign-In identity keys are immutable; only active-to-revoked is allowed');
 END;
 
+CREATE TABLE customers (
+  id TEXT PRIMARY KEY NOT NULL,
+  tenant_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  address TEXT,
+  email TEXT,
+  loyalty_points INTEGER NOT NULL DEFAULT 0 CHECK (loyalty_points >= 0),
+  total_spent_minor INTEGER NOT NULL DEFAULT 0 CHECK (total_spent_minor >= 0),
+  visit_count INTEGER NOT NULL DEFAULT 0 CHECK (visit_count >= 0),
+  credit_balance_minor INTEGER NOT NULL DEFAULT 0 CHECK (credit_balance_minor >= 0),
+  credit_limit_minor INTEGER CHECK (credit_limit_minor IS NULL OR credit_limit_minor >= 0),
+  notes TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (tenant_id, id),
+  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON UPDATE RESTRICT ON DELETE RESTRICT
+) STRICT;
+
 CREATE TABLE products (
   id TEXT PRIMARY KEY NOT NULL,
   tenant_id TEXT NOT NULL,
@@ -113,6 +131,7 @@ CREATE TABLE orders (
   order_number TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('draft', 'paid', 'partially_refunded', 'refunded', 'voided')),
   cashier_staff_id TEXT NOT NULL,
+  customer_id TEXT,
   subtotal_minor INTEGER NOT NULL CHECK (subtotal_minor >= 0),
   discount_minor INTEGER NOT NULL DEFAULT 0 CHECK (discount_minor >= 0),
   tax_minor INTEGER NOT NULL DEFAULT 0 CHECK (tax_minor >= 0),
@@ -121,8 +140,46 @@ CREATE TABLE orders (
   UNIQUE (tenant_id, id),
   UNIQUE (tenant_id, order_number),
   FOREIGN KEY (tenant_id, cashier_staff_id) REFERENCES staff_members (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, customer_id) REFERENCES customers (tenant_id, id)
     ON UPDATE RESTRICT ON DELETE RESTRICT
 ) STRICT;
+
+CREATE TABLE credit_transactions (
+  id TEXT PRIMARY KEY NOT NULL,
+  tenant_id TEXT NOT NULL,
+  customer_id TEXT NOT NULL,
+  customer_name_snapshot TEXT NOT NULL,
+  transaction_type TEXT NOT NULL CHECK (transaction_type IN ('credit_sale', 'repayment', 'refund_offset', 'manual_adjustment')),
+  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+  balance_after_minor INTEGER NOT NULL CHECK (balance_after_minor >= 0),
+  payment_channel TEXT CHECK (payment_channel IS NULL OR payment_channel IN ('cash', 'kbzpay', 'wavepay', 'bank_transfer')),
+  order_id TEXT,
+  order_display_id TEXT,
+  note TEXT NOT NULL,
+  recorded_by_snapshot TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (tenant_id, id),
+  FOREIGN KEY (tenant_id, customer_id) REFERENCES customers (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT,
+  FOREIGN KEY (tenant_id, order_id) REFERENCES orders (tenant_id, id)
+    ON UPDATE RESTRICT ON DELETE RESTRICT
+) STRICT;
+
+CREATE INDEX credit_transactions_customer_history_idx
+  ON credit_transactions (tenant_id, customer_id, created_at, id);
+
+CREATE TRIGGER credit_transactions_no_update
+BEFORE UPDATE ON credit_transactions
+BEGIN
+  SELECT RAISE(ABORT, 'credit transaction history is immutable');
+END;
+
+CREATE TRIGGER credit_transactions_no_delete
+BEFORE DELETE ON credit_transactions
+BEGIN
+  SELECT RAISE(ABORT, 'credit transaction history is retained');
+END;
 
 CREATE TABLE order_lines (
   id TEXT PRIMARY KEY NOT NULL,
