@@ -652,6 +652,9 @@ function assertCustomerStoreOperator(auth: AuthUser, res: express.Response): boo
 
 function hasPermission(auth: AuthUser, key: keyof StaffPermissions): boolean {
   if (auth.role === 'super_admin') return true;
+  // Every authenticated store operator may manage only their own cash drawer shift.
+  // Shift access is a core cashier workflow, not an optional granular permission.
+  if (key === 'closeShift') return true;
   return Boolean(auth.permissions[key]);
 }
 
@@ -5270,6 +5273,13 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, shift.tenantId, res)) return;
+    const ownsShift = shift.cashierId
+      ? shift.cashierId === auth.id
+      : shift.cashierName === auth.name;
+    if (!ownsShift) {
+      res.status(403).json({ error: 'You can close only your own cash drawer shift.' });
+      return;
+    }
     if (shift.status === 'closed') {
       res.status(400).json({ error: 'Shift is already closed.' });
       return;

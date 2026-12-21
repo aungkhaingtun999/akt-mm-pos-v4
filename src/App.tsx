@@ -693,20 +693,28 @@ export default function App() {
 
   const handleOpenShift = async (cashierName: string, openingCashMmk: number) => {
     if (!activeTenant) return;
-    await fetch('/api/shifts/open', {
+    const response = await fetch('/api/shifts/open', {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ tenantId: activeTenant.id, cashierName, openingCashMmk }),
     });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(result.error || 'Unable to open your shift. Check your shift permission and try again.');
+    }
     await fetchBootstrap();
   };
 
   const handleCloseShift = async (shiftId: string, actualCashMmk: number) => {
-    await fetch(`/api/shifts/${shiftId}/close`, {
+    const response = await fetch(`/api/shifts/${shiftId}/close`, {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ actualCashMmk }),
     });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(result.error || 'Unable to close your shift. Please try again.');
+    }
     await fetchBootstrap();
   };
 

@@ -96,6 +96,7 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
   const [paymentFilter, setPaymentFilter] = useState('all');
   const [orderSearch, setOrderSearch] = useState('');
   const [busy, setBusy] = useState(false);
+  const [shiftActionError, setShiftActionError] = useState<string | null>(null);
 
   // Expense Modal
   const [showExpenseModal, setShowExpenseModal] = useState(false);
@@ -917,8 +918,18 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
             {/* Cash Drawer Control */}
             <div className="rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5">
               <h3 className="text-sm font-semibold text-slate-900">
-                {openShift ? 'Close Active Cash Drawer Shift' : 'Open New Cash Drawer Shift'}
+                {openShift ? 'Close Active Cash Drawer Shift' : 'Open Your Cash Drawer Shift'}
               </h3>
+              {!openShift && (
+                <p className="mt-1 text-xs text-slate-500">
+                  Each signed-in cashier opens their own shift. A Store Owner or Manager can open a shift for their own account, but cannot open it on behalf of another cashier.
+                </p>
+              )}
+              {shiftActionError && (
+                <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                  {shiftActionError}
+                </div>
+              )}
 
               {openShift ? (
                 <div className="mt-4 space-y-3 text-xs">
@@ -979,8 +990,11 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
                     disabled={busy}
                     onClick={async () => {
                       setBusy(true);
+                      setShiftActionError(null);
                       try {
                         await onCloseShift(openShift.id, Number(actualCash) || 0);
+                      } catch (error) {
+                        setShiftActionError(error instanceof Error ? error.message : 'Unable to close your shift.');
                       } finally {
                         setBusy(false);
                       }
@@ -1017,8 +1031,11 @@ export const ShiftsReportsView: React.FC<ShiftsReportsViewProps> = ({
                     disabled={busy}
                     onClick={async () => {
                       setBusy(true);
+                      setShiftActionError(null);
                       try {
                         await onOpenShift(cashierName, Number(openingCash) || 0);
+                      } catch (error) {
+                        setShiftActionError(error instanceof Error ? error.message : 'Unable to open your shift.');
                       } finally {
                         setBusy(false);
                       }
