@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SupabaseStateStore } from './server/supabase-store.ts';
+import { persistDatabaseCandidateAtomically } from './server/atomic-database-persistence.ts';
 import { resolveStaffLoginCandidates } from './server/staff-signin-identity-resolver.ts';
 import { createStaffSignInId } from './server/staff-signin-id.ts';
 import { allocateStaffSignInId } from './server/staff-signin-id-allocator.ts';
@@ -432,24 +433,14 @@ function saveDb(db: PosDatabase): void {
  * the local mirror. Cloud state is authoritative whenever Supabase is enabled.
  */
 async function persistDatabaseCandidate(db: PosDatabase): Promise<void> {
-  if (supabaseStore) {
-    try {
-      await supabaseStore.save(JSON.parse(JSON.stringify(db)) as PosDatabase, readAppSettings().appName);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown Supabase persistence error';
-      supabasePersistenceFailure = message;
-      throw new Error('Cloud database save failed. The local database was not changed; verify cloud state before retrying.');
-    }
-    try {
-      writeLocalDatabaseMirror(db);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown local mirror error';
-      supabasePersistenceFailure = message;
-      throw new Error('Cloud database commit succeeded, but the local mirror could not be updated. Do not retry; restart/reload from the cloud database.');
-    }
-    return;
-  }
-  writeLocalDatabaseMirror(db);
+  await persistDatabaseCandidateAtomically({
+    candidate: db,
+    saveCloud: supabaseStore
+      ? (candidate) => supabaseStore!.save(candidate, readAppSettings().appName)
+      : undefined,
+    writeLocal: writeLocalDatabaseMirror,
+    onFailure: (message) => { supabasePersistenceFailure = message; },
+  });
 }
 
 function persistRestoredDatabase(db: PosDatabase): void {
