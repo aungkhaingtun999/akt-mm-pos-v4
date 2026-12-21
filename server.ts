@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SupabaseStateStore } from './server/supabase-store.ts';
+import { resolveStaffLoginCandidates } from './server/staff-signin-identity-resolver.ts';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
@@ -348,6 +349,7 @@ function ensureDb(): PosDatabase {
       tables: parsed.tables || seed.tables,
       shifts: parsed.shifts || seed.shifts,
       staff,
+      staffSignInIdentities: Array.isArray(parsed.staffSignInIdentities) ? parsed.staffSignInIdentities : [],
       customers: parsed.customers || seed.customers,
       creditTransactions,
       itemLedger,
@@ -1443,14 +1445,21 @@ export async function startServer() {
       mode?: 'super_admin' | 'staff';
       name?: string;
       email?: string;
+      identifier?: string;
+      signInId?: string;
       password?: string;
       storeId?: string;
     };
     const mode = body.mode === 'super_admin' ? 'super_admin' : 'staff';
     const password = typeof body.password === 'string' ? body.password : '';
+    const suppliedStaffIdentifier = typeof body.signInId === 'string'
+      ? body.signInId
+      : typeof body.identifier === 'string'
+        ? body.identifier
+        : (body.email || '');
     const identifier = mode === 'super_admin'
       ? 'super_admin'
-      : (body.email || '').trim().toLowerCase();
+      : suppliedStaffIdentifier.trim();
     const rateKey = `${req.ip || 'local'}::${identifier || 'unknown'}`;
     const lock = checkLoginLockout(rateKey);
     if (lock.locked) {
@@ -1514,19 +1523,38 @@ export async function startServer() {
     }
 
     if (!identifier) {
-      res.status(400).json({ error: 'Staff email is required.' });
+      res.status(400).json({ error: 'Staff Sign-In ID or email is required.' });
       return;
     }
-    const candidates = db.staff.filter((s) =>
-      s.email.toLowerCase() === identifier &&
-      (!body.storeId || s.tenantId === body.storeId)
-    );
+    // Sign-In ID mappings are resolved strictly and tenant-scoped. Email remains
+    // a temporary compatibility path; malformed ID-like values never fall back.
+    const candidates = resolveStaffLoginCandidates({
+      staff: db.staff,
+      mappings: Array.isArray(db.staffSignInIdentities) ? db.staffSignInIdentities : [],
+      identifier,
+      tenantId: body.storeId,
+    });
+    // When an identifier resolves to exactly one staff account, share a
+    // staff-ID lockout key across email and Sign-In ID to prevent alias hopping.
+    const accountRateKey = candidates.length === 1
+      ? `${req.ip || 'local'}::staff::${candidates[0]!.id}`
+      : null;
+    if (accountRateKey) {
+      const accountLock = checkLoginLockout(accountRateKey);
+      if (accountLock.locked) {
+        res.status(429).json({ error: `Too many failed sign-in attempts. Try again in ${accountLock.retryAfterSec} seconds.` });
+        return;
+      }
+    }
     const matched = candidates.find((s) => verifyPassword(password, s.passwordHash));
     if (!matched) {
       const fail = recordFailedLogin(rateKey);
-      res.status(fail.locked ? 429 : 401).json({
-        error: fail.locked ? `Too many failed attempts. Locked for ${fail.retryAfterSec} seconds.` :
-          `Invalid email or password (${fail.remainingAttempts} attempts left).`,
+      const accountFail = accountRateKey ? recordFailedLogin(accountRateKey) : fail;
+      const locked = fail.locked || accountFail.locked;
+      const retryAfterSec = Math.max(fail.retryAfterSec, accountFail.retryAfterSec);
+      res.status(locked ? 429 : 401).json({
+        error: locked ? `Too many failed attempts. Locked for ${retryAfterSec} seconds.` :
+          `Invalid Sign-In ID/email or password (${Math.min(fail.remainingAttempts, accountFail.remainingAttempts)} attempts left).`,
       });
       return;
     }
@@ -1535,6 +1563,7 @@ export async function startServer() {
       return;
     }
     clearFailedLogins(rateKey);
+    if (accountRateKey) clearFailedLogins(accountRateKey);
     const user: AuthUser = {
       id: matched.id,
       role: matched.role,
