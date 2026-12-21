@@ -54,7 +54,7 @@ function fixtures() {
   return { staff, mappings };
 }
 
-test('email and Sign-In ID resolve to the exact same existing internal staff identity', () => {
+test('only Sign-In ID resolves to the exact existing internal staff identity; email is rejected', () => {
   const { staff, mappings } = fixtures();
   const byEmail = resolveStaffLoginCandidates({
     staff,
@@ -69,18 +69,16 @@ test('email and Sign-In ID resolve to the exact same existing internal staff ide
     tenantId: 'tenant-a',
   });
 
-  assert.equal(byEmail.length, 1);
+  assert.equal(byEmail.length, 0);
   assert.equal(bySignInId.length, 1);
-  assert.equal(byEmail[0], staff[0]);
   assert.equal(bySignInId[0], staff[0]);
-  assert.equal(byEmail[0].id, 'stf_original_001');
   assert.equal(bySignInId[0].id, 'stf_original_001');
 });
 
-test('tenant scope prevents an otherwise matching email or Sign-In ID crossing tenants', () => {
+test('tenant scope prevents a matching Sign-In ID crossing tenants and email is always rejected', () => {
   const { staff, mappings } = fixtures();
   assert.deepEqual(resolveStaffLoginCandidates({
-    staff, mappings, identifier: 'cashier@example.test', tenantId: 'tenant-c',
+    staff, mappings, identifier: 'AKTA000014', tenantId: 'tenant-c',
   }), []);
   assert.deepEqual(resolveStaffLoginCandidates({
     staff, mappings, identifier: 'AKTA000014', tenantId: 'tenant-b',
