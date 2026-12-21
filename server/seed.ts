@@ -14,6 +14,7 @@ function hoursAgo(hours: number): string {
 
 export function createInitialDatabase(): PosDatabase {
   const baseDb: PosDatabase = {
+    staffSignInIdentities: [],
     tenants: [
       {
         id: 'ten_mingalar_mart',
