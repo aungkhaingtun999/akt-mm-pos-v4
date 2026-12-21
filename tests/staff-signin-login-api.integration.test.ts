@@ -47,6 +47,11 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
   const ownerPassword = "Integration-Only-Owner-Password-2026";
   const ownerHash = hashPassword(ownerPassword);
   owner.passwordHash = ownerHash;
+  const targetStaff = db.staff.find((member) => member.id === "stf_mm_mgr");
+  assert.ok(targetStaff, "seed manager fixture must exist");
+  const targetStaffId = targetStaff.id;
+  const targetStaffPassword = "Integration-Only-Manager-Password-2026";
+  targetStaff.passwordHash = hashPassword(targetStaffPassword);
   const password = "Integration-Only-Strong-Password-2026";
   const originalHash = hashPassword(password);
   originalStaff.passwordHash = originalHash;
@@ -129,7 +134,7 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
     assert.equal(assign.status, 201);
     assert.equal(typeof assigned.signInId, "string");
     assert.match(String(assigned.signInId), /^AYE[A-Z][0-9]{6}$/);
-    assert.equal(assigned.staffId, originalStaffId);
+    assert.equal(assigned.staffId, targetStaffId);
     assert.equal(assigned.tenantId, originalStaff.tenantId);
 
     const duplicateAssign = await fetch(`${baseUrl}/api/staff/${originalStaffId}/sign-in-id`, {
@@ -144,13 +149,13 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
     });
     assert.equal(bootstrapResponse.status, 200);
     const bootstrap = await bootstrapResponse.json() as { staff: Array<{ id: string; signInId?: string }> };
-    assert.equal(bootstrap.staff.find((member) => member.id === originalStaffId)?.signInId, assigned.signInId);
+    assert.equal(bootstrap.staff.find((member) => member.id === targetStaffId)?.signInId, assigned.signInId);
 
     const loginByAssignedId = await login({
-      mode: "staff", identifier: String(assigned.signInId).toLowerCase(), password, storeId: originalStaff.tenantId,
+      mode: "staff", identifier: String(assigned.signInId).toLowerCase(), password: targetStaffPassword, storeId: targetStaff.tenantId,
     });
     assert.equal(loginByAssignedId.status, 200);
-    assert.equal((loginByAssignedId.body.user as Record<string, unknown>).id, originalStaffId);
+    assert.equal((loginByAssignedId.body.user as Record<string, unknown>).id, targetStaffId);
 
     const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "kala-pos-db.json"), "utf8")) as {
       staff: Array<{ id: string; email: string; passwordHash?: string }>;
