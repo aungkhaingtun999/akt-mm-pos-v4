@@ -24,18 +24,17 @@ const cashier = db.staff.find((member) => member.id === cashierId);
 assert.ok(cashier, 'Expected the seeded cashier account.');
 cashier.passwordHash = hashPassword(password);
 const cashierSignInId = createStaffSignInId('AYE', 'A', 1);
-db.staffSignInIdentities = [{
-  signInId: cashierSignInId,
-  tenantId: cashier.tenantId,
-  staffId: cashier.id,
-  status: 'active',
-  formatVersion: 1,
-  assignedAt: '2026-12-21T00:00:00.000Z',
-}];
 const manager = db.staff.find((member) => member.id === 'stf_mm_mgr');
 const owner = db.staff.find((member) => member.id === 'stf_mm_owner');
 assert.ok(manager, 'Expected the seeded manager account.');
 assert.ok(owner, 'Expected the seeded Store Owner account.');
+const managerSignInId = createStaffSignInId('SUH', 'A', 2);
+const ownerSignInId = createStaffSignInId('KYA', 'A', 3);
+db.staffSignInIdentities = [
+  { signInId: cashierSignInId, tenantId: cashier.tenantId, staffId: cashier.id, status: 'active', formatVersion: 1, assignedAt: '2026-12-21T00:00:00.000Z' },
+  { signInId: managerSignInId, tenantId: manager.tenantId, staffId: manager.id, status: 'active', formatVersion: 1, assignedAt: '2026-12-21T00:00:00.000Z' },
+  { signInId: ownerSignInId, tenantId: owner.tenantId, staffId: owner.id, status: 'active', formatVersion: 1, assignedAt: '2026-12-21T00:00:00.000Z' },
+];
 manager.passwordHash = hashPassword(password);
 owner.passwordHash = hashPassword(password);
 // Keep the first-run Super Admin setup screen out of this staff-login-only test.
@@ -168,8 +167,8 @@ try {
   // Reload to prove the saved sale returns through a fresh authenticated browser bootstrap.
   await page.reload({ waitUntil: 'commit' });
   await page.locator('input[placeholder*="Sign-In ID"]').waitFor({ timeout: 15000 });
-  // Preserve a real browser-level regression check for legacy email login too.
-  await page.locator('input[placeholder*="Sign-In ID"]').fill(email);
+  // Re-authenticate with the permanent Sign-In ID; email is contact metadata only.
+  await page.locator('input[placeholder*="Sign-In ID"]').fill(cashierSignInId);
   await page.locator('input[type="password"]').fill(password);
   const refreshedBrowserBootstrap = page.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
@@ -200,15 +199,15 @@ try {
 
   // Manager and Store Owner must retain tenant-wide visibility in both bootstrap and Reports UI.
   for (const account of [
-    { id: manager.id, email: manager.email, role: 'manager' },
-    { id: owner.id, email: owner.email, role: 'store_owner' },
+    { id: manager.id, signInId: managerSignInId, role: 'manager' },
+    { id: owner.id, signInId: ownerSignInId, role: 'store_owner' },
   ]) {
     const context = await browser.newContext();
     const rolePage = await context.newPage();
     rolePage.setDefaultTimeout(12000);
     await rolePage.goto(baseUrl, { waitUntil: 'commit' });
     await rolePage.locator('input[placeholder*="Sign-In ID"]').waitFor({ timeout: 15000 });
-    await rolePage.locator('input[placeholder*="Sign-In ID"]').fill(account.email);
+    await rolePage.locator('input[placeholder*="Sign-In ID"]').fill(account.signInId);
     await rolePage.locator('input[type="password"]').fill(password);
     const roleBootstrapPromise = rolePage.waitForResponse((response) =>
       response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
