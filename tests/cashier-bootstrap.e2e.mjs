@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { hashPassword } from '../server/auth.ts';
 import { createInitialDatabase } from '../server/seed.ts';
+import { createStaffSignInId } from '../server/staff-signin-id.ts';
 
 const port = 3317;
 const baseUrl = `http://127.0.0.1:${port}`;
@@ -22,6 +23,15 @@ const now = new Date().toISOString();
 const cashier = db.staff.find((member) => member.id === cashierId);
 assert.ok(cashier, 'Expected the seeded cashier account.');
 cashier.passwordHash = hashPassword(password);
+const cashierSignInId = createStaffSignInId('AYE', 'A', 1);
+db.staffSignInIdentities = [{
+  signInId: cashierSignInId,
+  tenantId: cashier.tenantId,
+  staffId: cashier.id,
+  status: 'active',
+  formatVersion: 1,
+  assignedAt: '2026-12-21T00:00:00.000Z',
+}];
 const manager = db.staff.find((member) => member.id === 'stf_mm_mgr');
 const owner = db.staff.find((member) => member.id === 'stf_mm_owner');
 assert.ok(manager, 'Expected the seeded manager account.');
@@ -104,13 +114,13 @@ try {
   await page.goto(baseUrl, { waitUntil: 'commit', timeout: 15000 });
   await page.locator('input[placeholder*="Sign-In ID"]').waitFor({ timeout: 15000 });
   console.log('E2E: staff login screen loaded');
-  await page.locator('input[placeholder*="Sign-In ID"]').fill(email);
+  await page.locator('input[placeholder*="Sign-In ID"]').fill(cashierSignInId);
   await page.locator('input[type="password"]').fill(password);
   const bootstrapPromise = page.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
   );
   await page.getByRole('button', { name: 'Continue' }).click();
-  console.log('E2E: staff login submitted; waiting for authenticated bootstrap');
+  console.log(`E2E: staff Sign-In ID ${cashierSignInId} submitted; waiting for authenticated bootstrap`);
   const bootstrapResponse = await bootstrapPromise;
   assert.equal(bootstrapResponse.status(), 200, 'Cashier bootstrap should succeed.');
   const bootstrap = await bootstrapResponse.json();
@@ -126,7 +136,7 @@ try {
     'Server bootstrap must not send another cashier or legacy shift to this cashier.',
   );
 
-  console.log('E2E: server bootstrap data scope verified');
+  console.log('E2E: Sign-In ID browser authentication and server-side cashier data scope verified');
 
   // Complete a sale through the actual POS UI (catalog card -> cart -> payment -> checkout).
   const saleProduct = bootstrap.products.find((product) =>
@@ -158,6 +168,7 @@ try {
   // Reload to prove the saved sale returns through a fresh authenticated browser bootstrap.
   await page.reload({ waitUntil: 'commit' });
   await page.locator('input[placeholder*="Sign-In ID"]').waitFor({ timeout: 15000 });
+  // Preserve a real browser-level regression check for legacy email login too.
   await page.locator('input[placeholder*="Sign-In ID"]').fill(email);
   await page.locator('input[type="password"]').fill(password);
   const refreshedBrowserBootstrap = page.waitForResponse((response) =>
