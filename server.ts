@@ -5416,6 +5416,89 @@ export async function startServer() {
     res.status(201).json({ staff: { ...sanitizeStaff(newStaff), signInId: staffSignInId } });
   });
 
+  app.get('/api/platform/tenants/:id/staff-sign-in-ids/preview', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Platform Super Admin role required for legacy Sign-In ID migration.' });
+      return;
+    }
+    const tenant = db.tenants.find((item) => item.id === req.params.id);
+    if (!tenant) { res.status(404).json({ error: 'Tenant not found.' }); return; }
+    const mappings = Array.isArray(db.staffSignInIdentities) ? db.staffSignInIdentities : [];
+    const tenantStaff = db.staff.filter((member) => member.tenantId === tenant.id);
+    const alreadyMappedIds = new Set(mappings.filter((mapping) => mapping.tenantId === tenant.id).map((mapping) => mapping.staffId));
+    const eligible = tenantStaff.filter((member) => member.active && !alreadyMappedIds.has(member.id));
+    res.json({
+      tenantId: tenant.id,
+      tenantName: tenant.name,
+      totalStaff: tenantStaff.length,
+      activeStaff: tenantStaff.filter((member) => member.active).length,
+      alreadyAssigned: tenantStaff.filter((member) => alreadyMappedIds.has(member.id)).length,
+      eligibleForAssignment: eligible.length,
+      inactiveSkipped: tenantStaff.filter((member) => !member.active).length,
+    });
+  });
+
+  app.post('/api/platform/tenants/:id/staff-sign-in-ids/migrate', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin') {
+      res.status(403).json({ error: 'Platform Super Admin role required for legacy Sign-In ID migration.' });
+      return;
+    }
+    const tenant = db.tenants.find((item) => item.id === req.params.id);
+    if (!tenant) { res.status(404).json({ error: 'Tenant not found.' }); return; }
+    const body = req.body as { reason?: unknown; confirmationText?: unknown };
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    if (reason.length < 10 || reason.length > 500) {
+      res.status(400).json({ error: 'A migration reason of 10–500 characters is required.' });
+      return;
+    }
+    if (body.confirmationText !== `ASSIGN SIGN-IN IDS ${tenant.id}`) {
+      res.status(400).json({ error: `Type ASSIGN SIGN-IN IDS ${tenant.id} to confirm this tenant migration.` });
+      return;
+    }
+
+    const mappings = Array.isArray(db.staffSignInIdentities) ? [...db.staffSignInIdentities] : [];
+    const existingForTenant = new Set(mappings.filter((mapping) => mapping.tenantId === tenant.id).map((mapping) => mapping.staffId));
+    const eligible = db.staff.filter((member) => member.tenantId === tenant.id && member.active && !existingForTenant.has(member.id));
+    const assignedAt = new Date().toISOString();
+    const additions: Array<{ signInId: string; tenantId: string; staffId: string; status: 'active'; formatVersion: number; assignedAt: string }> = [];
+    try {
+      for (const member of eligible) {
+        const signInId = allocateStaffSignInId([...mappings, ...additions]);
+        additions.push({
+          signInId, tenantId: tenant.id, staffId: member.id,
+          status: 'active', formatVersion: 1, assignedAt,
+        });
+      }
+    } catch (error) {
+      res.status(409).json({ error: error instanceof Error ? error.message : 'Unable to allocate all legacy Sign-In IDs. No changes were saved.' });
+      return;
+    }
+
+    if (additions.length === 0) {
+      res.json({ tenantId: tenant.id, assignedCount: 0, assignments: [], message: 'No active unassigned staff accounts were found. No changes were made.' });
+      return;
+    }
+    db.staffSignInIdentities = [...mappings, ...additions];
+    const assignments = additions.map((mapping) => {
+      const member = db.staff.find((item) => item.id === mapping.staffId && item.tenantId === tenant.id)!;
+      return { staffId: member.id, staffName: member.name, signInId: mapping.signInId };
+    });
+    recordAudit(db, req, {
+      tenantId: tenant.id,
+      tenantName: tenant.name,
+      action: 'Legacy Staff Sign-In IDs Migrated',
+      detail: `Automatically assigned ${assignments.length} permanent Sign-In IDs to active legacy staff. Staff identities, password hashes, and transaction history were retained. Reason: ${reason}`,
+    });
+    saveDb(db);
+    res.status(200).json({ tenantId: tenant.id, assignedCount: assignments.length, assignments });
+  });
+
   app.post('/api/staff/:id/sign-in-id', (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
