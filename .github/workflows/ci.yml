@@ -7,6 +7,7 @@ on:
       - feat/supabase-postgres-database-20261214
       - fix/plan-api-validation-20261214
       - feature/fifo-inventory-batches-expiry-20261217
+      - feature/sqlite-operational-runtime-clean-20261221
   pull_request:
     branches:
       - main
