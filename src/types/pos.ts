@@ -377,6 +377,8 @@ export interface StaffMember {
   active: boolean;
   permissions: StaffPermissions;
   createdAt: string;
+  /** Active tenant-scoped Sign-In ID; populated only in authorized staff administration bootstrap. */
+  signInId?: string;
 }
 
 export interface AuthUser {
