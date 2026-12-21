@@ -857,7 +857,7 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                 A unique 10-character Staff Sign-In ID will be generated automatically.
                 After creating the account, the Tenant Owner can set the staff password using the
                 <strong> Set Password</strong> action. The staff member cannot sign in until a password is set.
-              </div>>
+              </div>
 
               {staffError && (
                 <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-red-700">
