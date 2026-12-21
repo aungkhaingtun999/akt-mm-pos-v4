@@ -20,7 +20,7 @@ class FakeDatabase implements BrowserSqliteConnection {
     this.statements.push(sql);
   }
   select<T extends Record<string, unknown>>(): T[] {
-    return this.rows as T[];
+    return this.rows as unknown as T[];
   }
 }
 
