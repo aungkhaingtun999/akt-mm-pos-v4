@@ -9,13 +9,16 @@ try {
   page.on('pageerror', error => errors.push(error.message));
 
   await page.goto('http://127.0.0.1:4173/tests/browser-opfs-persistence.html');
-  await page.locator('#result[data-status="written"]').waitFor({ timeout: 30000 });
-  assert.equal(await page.locator('#result').textContent(), 'written');
+  await page.locator('#result[data-status="written"], #result[data-status="failed"]').waitFor({ timeout: 30000 });
+  const firstStatus = await page.locator('#result').getAttribute('data-status');
+  const firstMessage = await page.locator('#result').textContent();
+  assert.equal(firstStatus, 'written', `Initial OPFS write failed: ${firstMessage}; page errors: ${errors.join('; ')}`);
 
   await page.reload();
   await page.locator('#result[data-status="persisted"], #result[data-status="failed"]').waitFor({ timeout: 30000 });
-  assert.equal(await page.locator('#result').getAttribute('data-status'), 'persisted');
-  assert.equal(await page.locator('#result').textContent(), 'persisted');
+  const finalStatus = await page.locator('#result').getAttribute('data-status');
+  const finalMessage = await page.locator('#result').textContent();
+  assert.equal(finalStatus, 'persisted', `OPFS reload persistence failed: ${finalMessage}; page errors: ${errors.join('; ')}`);
   assert.deepEqual(errors, [], 'Browser page should not report uncaught errors');
 
   await context.close();
