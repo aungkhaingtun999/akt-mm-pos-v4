@@ -151,6 +151,38 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
     });
     assert.equal(autoIdEmailLogin.status, 401);
 
+    const pendingPasswordStaffResponse = await fetch(`${baseUrl}/api/staff`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({
+        tenantId: owner.tenantId, name: "Tenant Password Setup Staff",
+        email: "tenant-password-setup@example.test", role: "cashier",
+      }),
+    });
+    const pendingPasswordStaff = await pendingPasswordStaffResponse.json() as {
+      staff: { id: string; signInId: string; hasPassword?: boolean };
+    };
+    assert.equal(pendingPasswordStaffResponse.status, 201);
+    assert.match(pendingPasswordStaff.staff.signInId, /^[A-Z]{4}[0-9]{6}$/);
+    assert.equal(pendingPasswordStaff.staff.hasPassword, false);
+    const pendingPasswordLogin = await login({
+      mode: "staff", identifier: pendingPasswordStaff.staff.signInId,
+      password: "Any-Temporary-Password-2026", storeId: owner.tenantId,
+    });
+    assert.equal(pendingPasswordLogin.status, 401);
+
+    const tenantSetsPassword = await fetch(`${baseUrl}/api/staff/${pendingPasswordStaff.staff.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ password: "Tenant-Assigned-Password-2026" }),
+    });
+    assert.equal(tenantSetsPassword.status, 200);
+    const tenantPasswordLogin = await login({
+      mode: "staff", identifier: pendingPasswordStaff.staff.signInId,
+      password: "Tenant-Assigned-Password-2026", storeId: owner.tenantId,
+    });
+    assert.equal(tenantPasswordLogin.status, 200);
+
     const assign = await fetch(`${baseUrl}/api/staff/${targetStaffId}/sign-in-id`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
