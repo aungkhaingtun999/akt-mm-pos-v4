@@ -210,6 +210,7 @@ test('customer credit history is tenant-scoped, integer-valued and immutable', (
   try {
     seedTenantAndStaff(db);
     seedCustomer(db);
+    db.prepare('INSERT INTO tenants (id, name, created_at) VALUES (?, ?, ?)').run('tenant-b', 'Tenant B', '2026-12-19T00:00:00.000Z');
     seedOrder(db);
     db.prepare(`
       INSERT INTO credit_transactions
