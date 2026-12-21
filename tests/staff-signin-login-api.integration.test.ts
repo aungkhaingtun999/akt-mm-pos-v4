@@ -125,7 +125,7 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
     });
     assert.equal(ownerLogin.status, 200);
     const ownerToken = String(ownerLogin.body.token);
-    const assign = await fetch(`${baseUrl}/api/staff/${originalStaffId}/sign-in-id`, {
+    const assign = await fetch(`${baseUrl}/api/staff/${targetStaffId}/sign-in-id`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
       body: JSON.stringify({ phoneticPrefix: "AYE" }),
@@ -137,7 +137,7 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
     assert.equal(assigned.staffId, targetStaffId);
     assert.equal(assigned.tenantId, originalStaff.tenantId);
 
-    const duplicateAssign = await fetch(`${baseUrl}/api/staff/${originalStaffId}/sign-in-id`, {
+    const duplicateAssign = await fetch(`${baseUrl}/api/staff/${targetStaffId}/sign-in-id`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
       body: JSON.stringify({ phoneticPrefix: "AYE" }),
