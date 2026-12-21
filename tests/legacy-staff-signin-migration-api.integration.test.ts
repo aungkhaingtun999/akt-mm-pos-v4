@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import net from "node:net";
 import test from "node:test";
+import { createStaffSignInId } from "../server/staff-signin-id.ts";
 
 test("legacy Staff Sign-In ID migration is Super Admin-only, confirmed, tenant-scoped, and idempotent", async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "akt-legacy-signin-migration-"));
@@ -61,9 +62,16 @@ test("legacy Staff Sign-In ID migration is Super Admin-only, confirmed, tenant-s
     email: "legacy-inactive@example.test",
     active: false,
   };
+  const preexistingTenantStaff = db.staff.filter((member) => member.tenantId === tenant.id);
+  db.staffSignInIdentities = preexistingTenantStaff.map((member, index) => ({
+    signInId: createStaffSignInId("OLD", String.fromCharCode(65 + index), index + 1),
+    tenantId: tenant.id, staffId: member.id, status: "active" as const,
+    formatVersion: 1, assignedAt: "2026-12-01T00:00:00.000Z",
+  }));
+  const originalMappingCount = db.staffSignInIdentities.length;
   db.staff.push(activeLegacy, inactiveLegacy);
   db.platformConfig.superAdminTotpEnabled = true;
-  const originalStaffSnapshot = db.staff.map((member) => ({
+  const originalStaffSnapshot = db.staff.filter((member) => member.tenantId === tenant.id).map((member) => ({
     id: member.id,
     passwordHash: member.passwordHash,
     tenantId: member.tenantId,
@@ -120,7 +128,7 @@ test("legacy Staff Sign-In ID migration is Super Admin-only, confirmed, tenant-s
     const preview = await request("GET", "preview", superAdminToken);
     assert.equal(preview.status, 200);
     assert.equal(preview.body.totalStaff, originalStaffSnapshot.length);
-    assert.equal(preview.body.eligibleForAssignment, 2);
+    assert.equal(preview.body.eligibleForAssignment, 1);
     assert.equal(preview.body.inactiveSkipped, 1);
 
     const badReason = await request("POST", "migrate", superAdminToken, {
@@ -139,7 +147,7 @@ test("legacy Staff Sign-In ID migration is Super Admin-only, confirmed, tenant-s
       staffSignInIdentities: unknown[];
       adminAuditLogs: unknown[];
     };
-    assert.equal(afterRejectedRequests.staffSignInIdentities.length, 0);
+    assert.equal(afterRejectedRequests.staffSignInIdentities.length, originalMappingCount);
     assert.equal(afterRejectedRequests.adminAuditLogs.length, originalAuditCount);
 
     const migrated = await request("POST", "migrate", superAdminToken, {
@@ -147,9 +155,9 @@ test("legacy Staff Sign-In ID migration is Super Admin-only, confirmed, tenant-s
       confirmationText: `ASSIGN SIGN-IN IDS ${tenant.id}`,
     });
     assert.equal(migrated.status, 200);
-    assert.equal(migrated.body.assignedCount, 2);
+    assert.equal(migrated.body.assignedCount, 1);
     const assignments = migrated.body.assignments as Array<{ staffId: string; signInId: string }>;
-    assert.equal(assignments.length, 2);
+    assert.equal(assignments.length, 1);
     assert.ok(assignments.some((item) => item.staffId === activeLegacy.id));
     assert.ok(!assignments.some((item) => item.staffId === inactiveLegacy.id));
     for (const item of assignments) assert.match(item.signInId, /^[A-Z]{4}[0-9]{6}$/);
@@ -170,7 +178,7 @@ test("legacy Staff Sign-In ID migration is Super Admin-only, confirmed, tenant-s
       assert.equal(after.email, before.email);
       assert.equal(after.active, before.active);
     }
-    assert.equal(stored.staffSignInIdentities.length, 2);
+    assert.equal(stored.staffSignInIdentities.length, originalMappingCount + 1);
     assert.ok(stored.staffSignInIdentities.every((mapping) => mapping.tenantId === tenant.id && mapping.status === "active"));
     assert.equal(stored.adminAuditLogs.length, Math.min(100, originalAuditCount + 1));
     assert.ok(stored.adminAuditLogs.some((entry) => entry.action === "Legacy Staff Sign-In IDs Migrated"));
@@ -189,7 +197,7 @@ test("legacy Staff Sign-In ID migration is Super Admin-only, confirmed, tenant-s
       staffSignInIdentities: unknown[];
       adminAuditLogs: unknown[];
     };
-    assert.equal(afterRepeat.staffSignInIdentities.length, 2);
+    assert.equal(afterRepeat.staffSignInIdentities.length, originalMappingCount + 1);
     assert.equal(afterRepeat.adminAuditLogs.length, auditCountAfterMigration);
   } finally {
     if (server?.listening) {
