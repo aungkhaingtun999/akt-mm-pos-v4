@@ -248,7 +248,7 @@ try {
   intakeMakerPage.setDefaultTimeout(12000);
   await intakeMakerPage.goto(baseUrl, { waitUntil: 'commit' });
   await intakeMakerPage.locator('input[placeholder*="Sign-In ID"]').waitFor({ timeout: 15000 });
-  await intakeMakerPage.locator('input[placeholder*="Sign-In ID"]').fill(manager.email);
+  await intakeMakerPage.locator('input[placeholder*="Sign-In ID"]').fill(managerSignInId);
   await intakeMakerPage.locator('input[type="password"]').fill(password);
   const intakeMakerBootstrap = intakeMakerPage.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
@@ -339,7 +339,7 @@ try {
   console.log('E2E: Inventory In Checker login document committed');
   await intakeCheckerPage.locator('input[placeholder*="Sign-In ID"]').waitFor({ timeout: 15000 });
   console.log('E2E: Inventory In Checker login form ready');
-  await intakeCheckerPage.locator('input[placeholder*="Sign-In ID"]').fill(owner.email);
+  await intakeCheckerPage.locator('input[placeholder*="Sign-In ID"]').fill(ownerSignInId);
   await intakeCheckerPage.locator('input[type="password"]').fill(password);
   const intakeCheckerBootstrap = intakeCheckerPage.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
@@ -395,7 +395,7 @@ try {
   intakeCheckerPage.setDefaultTimeout(12000);
   await intakeCheckerPage.goto(baseUrl, { waitUntil: 'commit' });
   await intakeCheckerPage.locator('input[placeholder*="Sign-In ID"]').waitFor({ timeout: 15000 });
-  await intakeCheckerPage.locator('input[placeholder*="Sign-In ID"]').fill(owner.email);
+  await intakeCheckerPage.locator('input[placeholder*="Sign-In ID"]').fill(ownerSignInId);
   await intakeCheckerPage.locator('input[type="password"]').fill(password);
   const secondCheckerBootstrap = intakeCheckerPage.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
@@ -466,7 +466,7 @@ try {
   makerPage.setDefaultTimeout(12000);
   await makerPage.goto(baseUrl, { waitUntil: 'commit' });
   await makerPage.locator('input[placeholder*="Sign-In ID"]').waitFor({ timeout: 15000 });
-  await makerPage.locator('input[placeholder*="Sign-In ID"]').fill(manager.email);
+  await makerPage.locator('input[placeholder*="Sign-In ID"]').fill(managerSignInId);
   await makerPage.locator('input[type="password"]').fill(password);
   const makerBootstrapPromise = makerPage.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
@@ -510,7 +510,7 @@ try {
   console.log('E2E: Checker page created; navigating to login');
   await checkerPage.goto(baseUrl, { waitUntil: 'commit' });
   await checkerPage.locator('input[placeholder*="Sign-In ID"]').waitFor({ timeout: 15000 });
-  await checkerPage.locator('input[placeholder*="Sign-In ID"]').fill(owner.email);
+  await checkerPage.locator('input[placeholder*="Sign-In ID"]').fill(ownerSignInId);
   await checkerPage.locator('input[type="password"]').fill(password);
   const checkerBootstrapPromise = checkerPage.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
