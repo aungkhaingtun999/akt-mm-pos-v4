@@ -42,6 +42,11 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
   assert.ok(originalStaff, "seed cashier fixture must exist");
   const originalStaffId = originalStaff.id;
   const originalEmail = originalStaff.email;
+  const owner = db.staff.find((member) => member.id === "stf_mm_owner");
+  assert.ok(owner, "seed store owner fixture must exist");
+  const ownerPassword = "Integration-Only-Owner-Password-2026";
+  const ownerHash = hashPassword(ownerPassword);
+  owner.passwordHash = ownerHash;
   const password = "Integration-Only-Strong-Password-2026";
   const originalHash = hashPassword(password);
   originalStaff.passwordHash = originalHash;
@@ -109,6 +114,43 @@ test("staff Sign-In ID API authenticates the existing staff identity without cha
       mode: "staff", identifier: "AKTA000014", password: "incorrect-password", storeId: originalStaff.tenantId,
     });
     assert.equal(wrongPassword.status, 401);
+
+    const ownerLogin = await login({
+      mode: "staff", identifier: owner.email, password: ownerPassword, storeId: owner.tenantId,
+    });
+    assert.equal(ownerLogin.status, 200);
+    const ownerToken = String(ownerLogin.body.token);
+    const assign = await fetch(`${baseUrl}/api/staff/${originalStaffId}/sign-in-id`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ phoneticPrefix: "AYE" }),
+    });
+    const assigned = await assign.json() as Record<string, unknown>;
+    assert.equal(assign.status, 201);
+    assert.equal(typeof assigned.signInId, "string");
+    assert.match(String(assigned.signInId), /^AYE[A-Z][0-9]{6}$/);
+    assert.equal(assigned.staffId, originalStaffId);
+    assert.equal(assigned.tenantId, originalStaff.tenantId);
+
+    const duplicateAssign = await fetch(`${baseUrl}/api/staff/${originalStaffId}/sign-in-id`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({ phoneticPrefix: "AYE" }),
+    });
+    assert.equal(duplicateAssign.status, 409);
+
+    const bootstrapResponse = await fetch(`${baseUrl}/api/bootstrap`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(bootstrapResponse.status, 200);
+    const bootstrap = await bootstrapResponse.json() as { staff: Array<{ id: string; signInId?: string }> };
+    assert.equal(bootstrap.staff.find((member) => member.id === originalStaffId)?.signInId, assigned.signInId);
+
+    const loginByAssignedId = await login({
+      mode: "staff", identifier: String(assigned.signInId).toLowerCase(), password, storeId: originalStaff.tenantId,
+    });
+    assert.equal(loginByAssignedId.status, 200);
+    assert.equal((loginByAssignedId.body.user as Record<string, unknown>).id, originalStaffId);
 
     const stored = JSON.parse(fs.readFileSync(path.join(dataDir, "kala-pos-db.json"), "utf8")) as {
       staff: Array<{ id: string; email: string; passwordHash?: string }>;
