@@ -2,6 +2,9 @@ name: Historical Supabase Backup Restore Drill
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - chore/historical-backup-restore-drill-20261221
 
 permissions:
   actions: read
