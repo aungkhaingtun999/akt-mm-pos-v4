@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   chromium-opfs-persistence:
-    name: Chromium OPFS write, close and reload persistence
+    name: Chromium OPFS tenant/device isolation and reload persistence
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -51,5 +51,5 @@ jobs:
           cat /tmp/vite-opfs.log
           exit 1
 
-      - name: Verify OPFS persistence across worker close and page reload
+      - name: Verify tenant/device OPFS isolation across worker close and page reload
         run: node tests/browser-opfs-persistence.playwright.mjs
