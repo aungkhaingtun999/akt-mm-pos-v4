@@ -32,3 +32,19 @@ export async function persistDatabaseCandidateAtomically<T>(
   }
   options.writeLocal(options.candidate);
 }
+
+
+let staffSignInMigrationQueue: Promise<void> = Promise.resolve();
+
+/** Serialize legacy identity migrations so each request reads the latest committed database. */
+export async function runStaffSignInMigrationExclusive<T>(operation: () => Promise<T>): Promise<T> {
+  const previous = staffSignInMigrationQueue;
+  let release!: () => void;
+  staffSignInMigrationQueue = new Promise<void>((resolve) => { release = resolve; });
+  await previous;
+  try {
+    return await operation();
+  } finally {
+    release();
+  }
+}
