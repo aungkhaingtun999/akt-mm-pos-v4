@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { SupabaseStateStore } from './server/supabase-store.ts';
 import { resolveStaffLoginCandidates } from './server/staff-signin-identity-resolver.ts';
 import { createStaffSignInId } from './server/staff-signin-id.ts';
+import { allocateStaffSignInId } from './server/staff-signin-id-allocator.ts';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
@@ -1524,11 +1525,10 @@ export async function startServer() {
     }
 
     if (!identifier) {
-      res.status(400).json({ error: 'Staff Sign-In ID or email is required.' });
+      res.status(400).json({ error: 'Staff Sign-In ID is required.' });
       return;
     }
-    // Sign-In ID mappings are resolved strictly and tenant-scoped. Email remains
-    // a temporary compatibility path; malformed ID-like values never fall back.
+    // Staff login is Sign-In ID only. Email remains contact metadata, never an authentication identifier.
     const candidates = resolveStaffLoginCandidates({
       staff: db.staff,
       mappings: Array.isArray(db.staffSignInIdentities) ? db.staffSignInIdentities : [],
@@ -1555,7 +1555,7 @@ export async function startServer() {
       const retryAfterSec = Math.max(fail.retryAfterSec, accountFail.retryAfterSec);
       res.status(locked ? 429 : 401).json({
         error: locked ? `Too many failed attempts. Locked for ${retryAfterSec} seconds.` :
-          `Invalid Sign-In ID/email or password (${Math.min(fail.remainingAttempts, accountFail.remainingAttempts)} attempts left).`,
+          `Invalid Sign-In ID or password (${Math.min(fail.remainingAttempts, accountFail.remainingAttempts)} attempts left).`,
       });
       return;
     }
@@ -2661,8 +2661,8 @@ export async function startServer() {
       recordInventoryBatchReceipt(db, product, variant, variant.inventoryQty, 'TENANT-STARTER-OPENING', 'legacy_opening');
     }
 
-    db.staff.push({
-      id: `stf_${Date.now()}`,
+    const ownerStaff: StaffMember = {
+      id: `stf_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
       tenantId: newTenant.id,
       name: newTenant.ownerName,
       email: newTenant.ownerEmail,
@@ -2671,7 +2671,13 @@ export async function startServer() {
       active: true,
       permissions: defaultPermissionsForRole('store_owner'),
       createdAt: new Date().toISOString(),
-    });
+    };
+    const ownerSignInId = allocateStaffSignInId(db.staffSignInIdentities || []);
+    db.staff.push(ownerStaff);
+    db.staffSignInIdentities = [...(db.staffSignInIdentities || []), {
+      signInId: ownerSignInId, tenantId: newTenant.id, staffId: ownerStaff.id,
+      status: 'active', formatVersion: 1, assignedAt: ownerStaff.createdAt,
+    }];
 
     if (businessMode === 'restaurant') {
       for (let i = 1; i <= 4; i++) {
@@ -2693,7 +2699,7 @@ export async function startServer() {
     });
 
     saveDb(db);
-    res.status(201).json({ tenant: newTenant, products: starterProducts });
+    res.status(201).json({ tenant: newTenant, ownerSignInId, products: starterProducts });
   });
 
   app.patch('/api/tenants/:id', (req: AuthenticatedRequest, res) => {
@@ -5381,7 +5387,7 @@ export async function startServer() {
     const staffRole: Exclude<OperatorRole, 'super_admin'> =
       body.role === 'store_owner' || body.role === 'manager' ? body.role : 'cashier';
     const newStaff: StaffMember = {
-      id: `stf_${Date.now()}`,
+      id: `stf_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
       tenantId: tenant.id,
       name: body.name.trim(),
       email: staffEmail,
@@ -5391,7 +5397,12 @@ export async function startServer() {
       permissions: defaultPermissionsForRole(staffRole),
       createdAt: new Date().toISOString(),
     };
+    const staffSignInId = allocateStaffSignInId(db.staffSignInIdentities || []);
     db.staff.push(newStaff);
+    db.staffSignInIdentities = [...(db.staffSignInIdentities || []), {
+      signInId: staffSignInId, tenantId: tenant.id, staffId: newStaff.id,
+      status: 'active', formatVersion: 1, assignedAt: newStaff.createdAt,
+    }];
     tenant.staffCount = db.staff.filter((s) => s.tenantId === tenant.id).length;
 
     recordAudit(db, req, {
@@ -5402,7 +5413,7 @@ export async function startServer() {
     });
 
     saveDb(db);
-    res.status(201).json({ staff: sanitizeStaff(newStaff) });
+    res.status(201).json({ staff: { ...sanitizeStaff(newStaff), signInId: staffSignInId } });
   });
 
   app.post('/api/staff/:id/sign-in-id', (req: AuthenticatedRequest, res) => {
