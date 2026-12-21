@@ -1,0 +1,171 @@
+name: Historical Supabase Backup Restore Drill
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - chore/historical-backup-restore-drill-20261221
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: historical-backup-restore-drill
+  cancel-in-progress: false
+
+jobs:
+  restore_historical_backup:
+    name: Decrypt and restore the 2026-12-18 artifact to disposable Neon
+    if: github.ref == 'refs/heads/chore/historical-backup-restore-drill-20261221'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE_V2 }}
+      RESTORE_DATABASE_URL: ${{ secrets.BACKUP_RESTORE_NEON_DATABASE_URL }}
+      ARTIFACT_ID: "17275625256"
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Validate secrets and disposable Neon target
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$BACKUP_ENCRYPTION_PASSPHRASE" || { echo "::error::Missing BACKUP_ENCRYPTION_PASSPHRASE_V2"; exit 1; }
+          test -n "$RESTORE_DATABASE_URL" || { echo "::error::Missing BACKUP_RESTORE_NEON_DATABASE_URL"; exit 1; }
+          python - <<'PY'
+          import os
+          from urllib.parse import urlparse, unquote
+          u = urlparse(os.environ["RESTORE_DATABASE_URL"])
+          if u.scheme not in ("postgres", "postgresql"):
+              raise SystemExit("Refusing: target is not PostgreSQL.")
+          if not (u.hostname or "").endswith(".neon.tech"):
+              raise SystemExit("Refusing: target is not Neon.")
+          if unquote((u.path or "").lstrip("/")) != "backup_restore_drill":
+              raise SystemExit("Refusing: database is not backup_restore_drill.")
+          if unquote(u.username or "") != "akt_mm_staging_owner":
+              raise SystemExit("Refusing: role is not akt_mm_staging_owner.")
+          if not (u.hostname or "").startswith("ep-"):
+              raise SystemExit("Refusing: unexpected Neon endpoint.")
+          print("Disposable Neon target validated; credentials hidden.")
+          PY
+
+      - name: Install GnuPG and PostgreSQL 17 client
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gnupg
+          docker pull postgres:17-alpine
+
+      - name: Download the pinned historical GitHub artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p backup
+          curl --fail --silent --show-error --location \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/aungkhaingtun999/akt-mm-pos-v4/actions/artifacts/$ARTIFACT_ID/zip" \
+            --output "$RUNNER_TEMP/historical-backup.zip"
+          unzip -q "$RUNNER_TEMP/historical-backup.zip" -d backup
+          rm -f "$RUNNER_TEMP/historical-backup.zip"
+          find backup -maxdepth 1 -type f -printf '%f %s bytes\\n'
+          test "$(find backup -maxdepth 1 -name '*.dump.gpg' | wc -l)" -eq 1
+          test "$(find backup -maxdepth 1 -name '*.dump.gpg.sha256' | wc -l)" -eq 1
+          test "$(find backup -maxdepth 1 -name '*.dump.toc.txt' | wc -l)" -eq 1
+
+      - name: Verify checksum and decrypt with V2 key
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd backup
+          sed 's#  backup/#  #' *.dump.gpg.sha256 | sha256sum -c -
+          printf '%s' "$BACKUP_ENCRYPTION_PASSPHRASE" > "$RUNNER_TEMP/backup-passphrase"
+          chmod 600 "$RUNNER_TEMP/backup-passphrase"
+          encrypted_file="$(find . -maxdepth 1 -name '*.dump.gpg' -print -quit)"
+          gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-file "$RUNNER_TEMP/backup-passphrase" \
+            --decrypt --output restore.dump "$encrypted_file"
+          test -s restore.dump
+          cd ..
+          docker run --rm -v "$PWD/backup:/backup" postgres:17-alpine \
+            pg_restore --list /backup/restore.dump > backup/restore.toc
+          grep -q 'TABLE public akt_mm_tenants' backup/restore.toc
+          grep -q 'TABLE DATA public akt_mm_tenants' backup/restore.toc
+          echo "Historical artifact checksum and V2 decryption passed."
+
+      - name: Refuse non-empty or unexpected target
+        shell: bash
+        run: |
+          set -euo pipefail
+          public_objects="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT count(*) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S','f');")"
+          test "$public_objects" = "0" || {
+            echo "::error::Target public schema is not empty; refusing."
+            exit 1
+          }
+          schemas="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public','pg_toast','neon','_neon');")"
+          test "$schemas" = "0" || {
+            echo "::error::Target has unexpected user schemas; refusing."
+            exit 1
+          }
+          echo "Target is empty for the isolated historical restore."
+
+      - name: Prepare supported extensions
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -i -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE SCHEMA IF NOT EXISTS extensions;
+          CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
+          CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+          SQL
+
+      - name: Restore historical public POS schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require \
+            -v "$PWD/backup:/backup" postgres:17-alpine \
+            pg_restore --dbname="$RESTORE_DATABASE_URL" --schema=public \
+              --no-owner --no-acl --exit-on-error --single-transaction \
+              --verbose /backup/restore.dump
+
+      - name: Verify restored objects, data and constraints
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -i -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+          SELECT current_database() AS database_name,
+                 current_user AS restore_role,
+                 current_setting('server_version') AS postgres_version;
+          SELECT count(*) AS akt_mm_table_count
+          FROM information_schema.tables
+          WHERE table_schema='public' AND table_type='BASE TABLE'
+            AND table_name LIKE 'akt_mm_%';
+          SELECT count(*) AS tenant_rows FROM public.akt_mm_tenants;
+          SELECT count(*) AS platform_config_rows FROM public.akt_mm_platform_config;
+          SELECT count(*) AS migration_history_rows FROM public.akt_mm_schema_migrations;
+          SELECT count(*) AS invalid_foreign_keys
+          FROM pg_constraint
+          WHERE contype='f' AND NOT convalidated
+            AND connamespace='public'::regnamespace;
+          SQL
+          count="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name LIKE 'akt_mm_%';")"
+          test "$count" -eq 17 || { echo "::error::Expected 17 POS tables, found $count."; exit 1; }
+          bad_fk="$(docker run --rm -e RESTORE_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            psql "$RESTORE_DATABASE_URL" -X -v ON_ERROR_STOP=1 -Atc \
+            "SELECT count(*) FROM pg_constraint WHERE contype='f' AND NOT convalidated AND connamespace='public'::regnamespace;")"
+          test "$bad_fk" = "0" || { echo "::error::Unvalidated foreign keys detected."; exit 1; }
+          echo "Historical restore object-count and foreign-key checks passed."
+
+      - name: Cleanup local plaintext
+        if: always()
+        run: rm -f backup/restore.dump "$RUNNER_TEMP/backup-passphrase" "$RUNNER_TEMP/historical-backup.zip"
