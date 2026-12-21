@@ -102,9 +102,9 @@ try {
   page.on('pageerror', (error) => pageErrors.push(error.message));
 
   await page.goto(baseUrl, { waitUntil: 'commit', timeout: 15000 });
-  await page.locator('input[type="email"]').waitFor({ timeout: 15000 });
+  await page.locator('input[placeholder*="Sign-In ID"]').waitFor({ timeout: 15000 });
   console.log('E2E: staff login screen loaded');
-  await page.locator('input[type="email"]').fill(email);
+  await page.locator('input[placeholder*="Sign-In ID"]').fill(email);
   await page.locator('input[type="password"]').fill(password);
   const bootstrapPromise = page.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
@@ -157,8 +157,8 @@ try {
 
   // Reload to prove the saved sale returns through a fresh authenticated browser bootstrap.
   await page.reload({ waitUntil: 'commit' });
-  await page.locator('input[type="email"]').waitFor({ timeout: 15000 });
-  await page.locator('input[type="email"]').fill(email);
+  await page.locator('input[placeholder*="Sign-In ID"]').waitFor({ timeout: 15000 });
+  await page.locator('input[placeholder*="Sign-In ID"]').fill(email);
   await page.locator('input[type="password"]').fill(password);
   const refreshedBrowserBootstrap = page.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET'
