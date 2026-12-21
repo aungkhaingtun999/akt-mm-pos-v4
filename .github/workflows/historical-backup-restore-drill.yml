@@ -47,6 +47,13 @@ jobs:
           print("Disposable Neon target validated; credentials hidden.")
           PY
 
+      - name: Install GnuPG and PostgreSQL 17 client
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y gnupg
+          docker pull postgres:17-alpine
+
       - name: Download the pinned historical GitHub artifact
         shell: bash
         run: |
@@ -83,9 +90,6 @@ jobs:
           grep -q 'TABLE public akt_mm_tenants' backup/restore.toc
           grep -q 'TABLE DATA public akt_mm_tenants' backup/restore.toc
           echo "Historical artifact checksum and V2 decryption passed."
-
-      - name: Install PostgreSQL 17 client
-        run: docker pull postgres:17-alpine
 
       - name: Refuse non-empty or unexpected target
         shell: bash
