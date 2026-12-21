@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SupabaseStateStore } from './server/supabase-store.ts';
-import { persistDatabaseCandidateAtomically } from './server/atomic-database-persistence.ts';
+import { persistDatabaseCandidateAtomically, runStaffSignInMigrationExclusive } from './server/atomic-database-persistence.ts';
 import { resolveStaffLoginCandidates } from './server/staff-signin-identity-resolver.ts';
 import { createStaffSignInId } from './server/staff-signin-id.ts';
 import { allocateStaffSignInId } from './server/staff-signin-id-allocator.ts';
@@ -5458,6 +5458,8 @@ export async function startServer() {
   });
 
   app.post('/api/platform/tenants/:id/staff-sign-in-ids/migrate', async (req: AuthenticatedRequest, res) => {
+    await runStaffSignInMigrationExclusive(async () => {
+    // Read only after acquiring the lock; queued requests see the prior commit.
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
     if (!auth) return;
@@ -5525,6 +5527,7 @@ export async function startServer() {
       return;
     }
     res.status(200).json({ tenantId: tenant.id, assignedCount: assignments.length, assignments });
+    });
   });
 
   app.post('/api/staff/:id/sign-in-id', (req: AuthenticatedRequest, res) => {
