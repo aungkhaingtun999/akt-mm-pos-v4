@@ -828,6 +828,23 @@ export default function App() {
     await fetchBootstrap();
   };
 
+  const handlePreviewLegacySignInIds = async (tenantId: string) => {
+    const res = await fetch(`/api/platform/tenants/${encodeURIComponent(tenantId)}/staff-sign-in-ids/preview`, { headers: authHeaders() });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Unable to preview legacy Sign-In ID assignment.');
+    return json as { tenantId: string; tenantName: string; totalStaff: number; activeStaff: number; alreadyAssigned: number; eligibleForAssignment: number; inactiveSkipped: number };
+  };
+
+  const handleMigrateLegacySignInIds = async (tenantId: string, reason: string, confirmationText: string) => {
+    const res = await fetch(`/api/platform/tenants/${encodeURIComponent(tenantId)}/staff-sign-in-ids/migrate`, {
+      method: 'POST', headers: authHeaders(), body: JSON.stringify({ reason, confirmationText }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Legacy Sign-In ID migration failed.');
+    await fetchBootstrap();
+    return json as { tenantId: string; assignedCount: number; assignments: Array<{ staffId: string; staffName: string; signInId: string }>; message?: string };
+  };
+
   const handleDeleteTenant = async (tenantId: string, confirmationText: string, suppliedReason?: string) => {
     const reason = suppliedReason?.trim() || window.prompt('Mandatory reason for deleting this tenant (at least 10 characters):')?.trim() || '';
     if (reason.length < 10) throw new Error('Deletion cancelled. A reason of at least 10 characters is required.');
@@ -1564,6 +1581,8 @@ export default function App() {
                 onCreateTenant={handleCreateTenant}
                 onUpdateTenantPlan={handleUpdateTenantPlan}
                 onDeleteTenant={handleDeleteTenant}
+                onPreviewLegacySignInIds={handlePreviewLegacySignInIds}
+                onMigrateLegacySignInIds={handleMigrateLegacySignInIds}
               />
             )}
           </div>
