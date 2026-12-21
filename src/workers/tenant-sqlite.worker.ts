@@ -53,7 +53,7 @@ self.onmessage = async (event: MessageEvent<RequestMessage>) => {
       return;
     }
     if (request.type === 'select') {
-      const rows = database.selectObjects({ sql: request.sql, bind: request.bind ?? [] });
+      const rows = database.selectObjects(request.sql, request.bind ?? []);
       respond({ id: request.id, ok: true, result: rows });
       return;
     }
