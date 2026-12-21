@@ -51,6 +51,7 @@ interface AdminControlViewProps {
     role: Exclude<OperatorRole, 'super_admin'>;
     password: string;
   }) => Promise<void>;
+  onAssignStaffSignInId: (staffId: string, phoneticPrefix: string) => Promise<string>;
   onUpdateStaff: (
     staffId: string,
     payload: {
@@ -112,6 +113,7 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
   onRefreshApprovals,
   onReviewApproval,
   onAddStaff,
+  onAssignStaffSignInId,
   onUpdateStaff,
   onDeleteStaff,
   onUpdatePlatform,
@@ -126,6 +128,7 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [copiedNewPass, setCopiedNewPass] = useState(false);
   const [staffError, setStaffError] = useState<string | null>(null);
+  const [assigningStaffId, setAssigningStaffId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [staffDrafts, setStaffDrafts] = useState<Record<string, {
     role?: Exclude<OperatorRole, 'super_admin'>;
@@ -395,6 +398,39 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                     <td className="px-4 py-3">
                       <div className="font-semibold text-slate-900">{member.name}</div>
                       <div className="text-[11px] text-slate-500">{member.email}</div>
+                      <div className="mt-1 flex items-center gap-2">
+                        {member.signInId ? (
+                          <span className="rounded bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-semibold tracking-wide text-blue-800">{member.signInId}</span>
+                        ) : (
+                          <span className="text-[10px] text-amber-700">Sign-In ID not assigned</span>
+                        )}
+                        {canManageStaff && !member.signInId && member.active && (
+                          <button
+                            type="button"
+                            disabled={assigningStaffId === member.id}
+                            onClick={async () => {
+                              const prefix = window.prompt(`Enter the 3-letter phonetic prefix for ${member.name} (A-Z):`)?.trim().toUpperCase() || '';
+                              if (!/^[A-Z]{3}$/.test(prefix)) {
+                                setStaffError('Assignment cancelled. Enter exactly 3 English letters.');
+                                return;
+                              }
+                              setAssigningStaffId(member.id);
+                              setStaffError(null);
+                              try {
+                                const assigned = await onAssignStaffSignInId(member.id, prefix);
+                                if (assigned) setStaffError(`Sign-In ID assigned to ${member.name}: ${assigned}`);
+                              } catch (error) {
+                                setStaffError(error instanceof Error ? error.message : 'Unable to assign Sign-In ID.');
+                              } finally {
+                                setAssigningStaffId(null);
+                              }
+                            }}
+                            className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            {assigningStaffId === member.id ? 'Assigning…' : 'Assign ID'}
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3">
                       <select

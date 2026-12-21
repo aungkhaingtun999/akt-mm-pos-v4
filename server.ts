@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { SupabaseStateStore } from './server/supabase-store.ts';
+import { resolveStaffLoginCandidates } from './server/staff-signin-identity-resolver.ts';
+import { createStaffSignInId } from './server/staff-signin-id.ts';
 import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
@@ -348,6 +350,7 @@ function ensureDb(): PosDatabase {
       tables: parsed.tables || seed.tables,
       shifts: parsed.shifts || seed.shifts,
       staff,
+      staffSignInIdentities: Array.isArray(parsed.staffSignInIdentities) ? parsed.staffSignInIdentities : [],
       customers: parsed.customers || seed.customers,
       creditTransactions,
       itemLedger,
@@ -1443,14 +1446,21 @@ export async function startServer() {
       mode?: 'super_admin' | 'staff';
       name?: string;
       email?: string;
+      identifier?: string;
+      signInId?: string;
       password?: string;
       storeId?: string;
     };
     const mode = body.mode === 'super_admin' ? 'super_admin' : 'staff';
     const password = typeof body.password === 'string' ? body.password : '';
+    const suppliedStaffIdentifier = typeof body.signInId === 'string'
+      ? body.signInId
+      : typeof body.identifier === 'string'
+        ? body.identifier
+        : (body.email || '');
     const identifier = mode === 'super_admin'
       ? 'super_admin'
-      : (body.email || '').trim().toLowerCase();
+      : suppliedStaffIdentifier.trim();
     const rateKey = `${req.ip || 'local'}::${identifier || 'unknown'}`;
     const lock = checkLoginLockout(rateKey);
     if (lock.locked) {
@@ -1514,19 +1524,38 @@ export async function startServer() {
     }
 
     if (!identifier) {
-      res.status(400).json({ error: 'Staff email is required.' });
+      res.status(400).json({ error: 'Staff Sign-In ID or email is required.' });
       return;
     }
-    const candidates = db.staff.filter((s) =>
-      s.email.toLowerCase() === identifier &&
-      (!body.storeId || s.tenantId === body.storeId)
-    );
+    // Sign-In ID mappings are resolved strictly and tenant-scoped. Email remains
+    // a temporary compatibility path; malformed ID-like values never fall back.
+    const candidates = resolveStaffLoginCandidates({
+      staff: db.staff,
+      mappings: Array.isArray(db.staffSignInIdentities) ? db.staffSignInIdentities : [],
+      identifier,
+      tenantId: body.storeId,
+    });
+    // When an identifier resolves to exactly one staff account, share a
+    // staff-ID lockout key across email and Sign-In ID to prevent alias hopping.
+    const accountRateKey = candidates.length === 1
+      ? `${req.ip || 'local'}::staff::${candidates[0]!.id}`
+      : null;
+    if (accountRateKey) {
+      const accountLock = checkLoginLockout(accountRateKey);
+      if (accountLock.locked) {
+        res.status(429).json({ error: `Too many failed sign-in attempts. Try again in ${accountLock.retryAfterSec} seconds.` });
+        return;
+      }
+    }
     const matched = candidates.find((s) => verifyPassword(password, s.passwordHash));
     if (!matched) {
       const fail = recordFailedLogin(rateKey);
-      res.status(fail.locked ? 429 : 401).json({
-        error: fail.locked ? `Too many failed attempts. Locked for ${fail.retryAfterSec} seconds.` :
-          `Invalid email or password (${fail.remainingAttempts} attempts left).`,
+      const accountFail = accountRateKey ? recordFailedLogin(accountRateKey) : fail;
+      const locked = fail.locked || accountFail.locked;
+      const retryAfterSec = Math.max(fail.retryAfterSec, accountFail.retryAfterSec);
+      res.status(locked ? 429 : 401).json({
+        error: locked ? `Too many failed attempts. Locked for ${retryAfterSec} seconds.` :
+          `Invalid Sign-In ID/email or password (${Math.min(fail.remainingAttempts, accountFail.remainingAttempts)} attempts left).`,
       });
       return;
     }
@@ -1535,6 +1564,7 @@ export async function startServer() {
       return;
     }
     clearFailedLogins(rateKey);
+    if (accountRateKey) clearFailedLogins(accountRateKey);
     const user: AuthUser = {
       id: matched.id,
       role: matched.role,
@@ -2366,7 +2396,15 @@ export async function startServer() {
     // Ensure legacy tenant branch metadata exists before returning the tenant-scoped bootstrap.
     if (auth.tenantId && ensureTenantLocations(db, auth.tenantId)) saveDb(db);
     const cleanDb = sanitizeDatabaseForUser(db, auth, Boolean(getEnvSuperAdminPassword()));
-    res.json({ ...cleanDb, currentUser: auth });
+    const staffWithSignInIds = cleanDb.staff.map((member) => ({
+      ...member,
+      signInId: auth.role === 'store_owner' || auth.role === 'super_admin'
+        ? (db.staffSignInIdentities || []).find((mapping) =>
+            mapping.staffId === member.id && mapping.tenantId === member.tenantId && mapping.status === 'active'
+          )?.signInId
+        : undefined,
+    }));
+    res.json({ ...cleanDb, staff: staffWithSignInIds, currentUser: auth });
   });
 
 
@@ -5365,6 +5403,101 @@ export async function startServer() {
 
     saveDb(db);
     res.status(201).json({ staff: sanitizeStaff(newStaff) });
+  });
+
+  app.post('/api/staff/:id/sign-in-id', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (auth.role !== 'super_admin' && auth.role !== 'store_owner') {
+      res.status(403).json({ error: 'Only Store Owner or Super Admin can assign Staff Sign-In IDs.' });
+      return;
+    }
+
+    const member = db.staff.find((staff) => staff.id === req.params.id);
+    if (!member) {
+      res.status(404).json({ error: 'Staff member not found.' });
+      return;
+    }
+    if (!assertTenantAccess(auth, member.tenantId, res)) return;
+    if (!member.active) {
+      res.status(409).json({ error: 'Sign-In ID can only be assigned to an active staff account.' });
+      return;
+    }
+
+    const body = req.body as { phoneticPrefix?: string; reason?: string };
+    const phoneticPrefix = typeof body.phoneticPrefix === 'string'
+      ? body.phoneticPrefix.trim().toUpperCase()
+      : '';
+    if (!/^[A-Z]{3}$/u.test(phoneticPrefix)) {
+      res.status(400).json({ error: 'Enter exactly 3 A-Z letters for the staff name phonetic prefix.' });
+      return;
+    }
+    if (auth.role === 'super_admin' &&
+        (typeof body.reason !== 'string' || body.reason.trim().length < 10 || body.reason.trim().length > 500)) {
+      res.status(400).json({ error: 'A reason of 10–500 characters is required for Platform Owner staff changes.' });
+      return;
+    }
+
+    const mappings = Array.isArray(db.staffSignInIdentities) ? db.staffSignInIdentities : [];
+    const existingForStaff = mappings.find((mapping) =>
+      mapping.tenantId === member.tenantId && mapping.staffId === member.id
+    );
+    if (existingForStaff) {
+      res.status(409).json({
+        error: existingForStaff.status === 'active'
+          ? 'This staff account already has a permanent Sign-In ID.'
+          : 'This staff account has a revoked permanent Sign-In ID and cannot be reassigned.',
+      });
+      return;
+    }
+
+    const samePrefixCount = mappings.filter((mapping) => mapping.signInId.slice(0, 3) === phoneticPrefix).length;
+    if (samePrefixCount >= 26) {
+      res.status(409).json({ error: 'All 26 discriminator letters are used for this phonetic prefix.' });
+      return;
+    }
+    const discriminator = String.fromCharCode(65 + samePrefixCount);
+    const usedSerials = mappings
+      .map((mapping) => Number(mapping.signInId.slice(4, 9)))
+      .filter((serial) => Number.isSafeInteger(serial) && serial >= 1 && serial <= 99_999);
+    const nextSerial = (usedSerials.length ? Math.max(...usedSerials) : 0) + 1;
+    if (nextSerial > 99_999) {
+      res.status(409).json({ error: 'The five-digit Sign-In ID serial range is exhausted.' });
+      return;
+    }
+
+    let signInId: string;
+    try {
+      signInId = createStaffSignInId(phoneticPrefix, discriminator, nextSerial);
+    } catch {
+      res.status(500).json({ error: 'Unable to allocate a valid Staff Sign-In ID.' });
+      return;
+    }
+    if (mappings.some((mapping) => mapping.signInId === signInId)) {
+      res.status(409).json({ error: 'Sign-In ID collision detected. No changes were saved; retry safely.' });
+      return;
+    }
+
+    const assignedAt = new Date().toISOString();
+    const mapping = {
+      signInId,
+      tenantId: member.tenantId,
+      staffId: member.id,
+      status: 'active' as const,
+      formatVersion: 1,
+      assignedAt,
+    };
+    db.staffSignInIdentities = [...mappings, mapping];
+    const tenant = db.tenants.find((item) => item.id === member.tenantId);
+    recordAudit(db, req, {
+      tenantId: member.tenantId,
+      tenantName: tenant?.name || member.tenantId,
+      action: auth.role === 'super_admin' ? 'Platform Owner Staff Sign-In ID Assigned' : 'Staff Sign-In ID Assigned',
+      detail: `Assigned permanent Sign-In ID ${signInId} to ${member.name} (${member.id}).${auth.role === 'super_admin' ? ' Reason: ' + body.reason!.trim() + '.' : ''}`,
+    });
+    saveDb(db);
+    res.status(201).json({ signInId, staffId: member.id, tenantId: member.tenantId, assignedAt });
   });
 
   app.patch('/api/staff/:id', (req: AuthenticatedRequest, res) => {

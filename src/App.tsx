@@ -893,6 +893,24 @@ export default function App() {
     await fetchBootstrap();
   };
 
+  const handleAssignStaffSignInId = async (staffId: string, phoneticPrefix: string) => {
+    const reason = authUser?.role === 'super_admin'
+      ? window.prompt('Reason for assigning this cross-tenant Sign-In ID (10–500 characters):')?.trim() || ''
+      : '';
+    if (authUser?.role === 'super_admin' && (reason.length < 10 || reason.length > 500)) {
+      throw new Error('Sign-In ID assignment cancelled. A reason of 10–500 characters is required.');
+    }
+    const res = await fetch(`/api/staff/${staffId}/sign-in-id`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ phoneticPrefix, ...(authUser?.role === 'super_admin' ? { reason } : {}) }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.error || 'Failed to assign Staff Sign-In ID.');
+    await fetchBootstrap();
+    return String(json.signInId || '');
+  };
+
   const handleUpdateStaff = async (
     staffId: string,
     payload: {
@@ -1520,6 +1538,7 @@ export default function App() {
                 onRefreshApprovals={fetchInventoryApprovals}
                 onReviewApproval={handleReviewInventoryApproval}
                 onAddStaff={handleAddStaff}
+                onAssignStaffSignInId={handleAssignStaffSignInId}
                 onUpdateStaff={handleUpdateStaff}
                 onDeleteStaff={handleDeleteStaff}
                 onUpdatePlatform={handleUpdatePlatform}

@@ -115,7 +115,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         body: JSON.stringify({
           mode,
           name: mode === 'super_admin' ? superAdminName.trim() : undefined,
-          email: mode === 'staff' ? email.trim() : undefined,
+          identifier: mode === 'staff' ? email.trim() : undefined,
           password,
           storeId: mode === 'staff' && urlStoreId ? urlStoreId : undefined,
         }),
@@ -505,9 +505,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <form onSubmit={handleLogin} className="space-y-3.5 text-xs">
                 {mode === 'staff' ? (
                   <div>
-                    <label className="mb-1 block font-medium text-slate-700">Staff or Owner Email</label>
-                    <input autoFocus required type="email" value={email} onChange={(e) => setEmail(e.target.value)}
-                      placeholder="owner@store.mm"
+                    <label className="mb-1 block font-medium text-slate-700">Staff Sign-In ID or Email</label>
+                    <input autoFocus required type="text" inputMode="text" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)}
+                      placeholder="10-character Sign-In ID or owner@store.mm"
                       className="w-full rounded-lg border border-slate-200 px-3 py-2.5 text-slate-900 focus:border-blue-600 focus:outline-none" />
                   </div>
                 ) : (
@@ -543,7 +543,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </button>
               </form>
               <p className="border-t border-slate-100 pt-3 text-[11px] leading-relaxed text-slate-500">
-                Staff sign-in uses account email and password. Super Admin sign-in requires the administrator name, master password, and authenticator code or an unused recovery code.
+                Staff sign-in uses your 10-character Sign-In ID or account email and password. Super Admin sign-in requires the administrator name, master password, and authenticator code or an unused recovery code.
               </p>
             </div>
           )}
