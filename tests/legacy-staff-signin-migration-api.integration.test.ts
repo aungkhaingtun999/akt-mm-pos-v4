@@ -168,7 +168,7 @@ test("legacy Staff Sign-In ID migration is Super Admin-only, confirmed, tenant-s
       adminAuditLogs: Array<{ action: string; detail: string }>;
       orders: unknown[];
     };
-    assert.equal(stored.staff.length, originalStaffSnapshot.length);
+    assert.equal(stored.staff.filter((member) => member.tenantId === tenant.id).length, originalStaffSnapshot.length);
     assert.equal(stored.orders.length, originalOrderCount);
     for (const before of originalStaffSnapshot) {
       const after = stored.staff.find((member) => member.id === before.id);
