@@ -150,10 +150,15 @@ test("legacy Staff Sign-In ID migration is Super Admin-only, confirmed, tenant-s
     assert.equal(afterRejectedRequests.staffSignInIdentities.length, originalMappingCount);
     assert.equal(afterRejectedRequests.adminAuditLogs.length, originalAuditCount);
 
-    const migrated = await request("POST", "migrate", superAdminToken, {
+    // Two simultaneous confirmations must serialize: one assigns the ID,
+    // the second reloads committed state and becomes an idempotent no-op.
+    const concurrent = await Promise.all([1, 2].map(() => request("POST", "migrate", superAdminToken, {
       reason: "Approved legacy identity migration for tenant",
       confirmationText: `ASSIGN SIGN-IN IDS ${tenant.id}`,
-    });
+    })));
+    assert.ok(concurrent.every((result) => result.status === 200));
+    assert.deepEqual(concurrent.map((result) => result.body.assignedCount).sort(), [0, 1]);
+    const migrated = concurrent.find((result) => result.body.assignedCount === 1)!;
     assert.equal(migrated.status, 200);
     assert.equal(migrated.body.assignedCount, 1);
     const assignments = migrated.body.assignments as Array<{ staffId: string; signInId: string }>;
