@@ -9,6 +9,7 @@ on:
       - feature/fifo-inventory-batches-expiry-20261217
       - feature/staff-signin-id-preservation-20261219
       - feature/staff-signin-sqlite-A1-20261219
+      - feature/sqlite-operational-runtime-integration-20261221
   pull_request:
     branches:
       - main
