@@ -6,7 +6,7 @@ import type { PosDatabase } from '../src/types/pos.ts';
 function makeState(): PosDatabase {
   return {
     tenants: [], products: [], orders: [], tables: [], shifts: [], staff: [], customers: [],
-    creditTransactions: [], itemLedger: [], inventoryApprovalRequests: [], expenses: [],
+    creditTransactions: [], itemLedger: [], staffSignInIdentities: [], inventoryApprovalRequests: [], expenses: [],
     heldTickets: [], adminAuditLogs: [], rentalInvoices: [], platformConfig: { defaultTrialDays: 14, enforcePlanLimits: true, maintenanceReadOnly: false },
   };
 }
@@ -101,6 +101,7 @@ test('save includes app settings and uses monotonically increasing revisions', a
   assert.equal(calls[1].args.p_expected_revision, 1);
   assert.equal((calls[0].args.p_state as Record<string, unknown>).appSettings && ((calls[0].args.p_state as Record<string, unknown>).appSettings as Record<string, unknown>).appName, 'Akt_MM One');
   assert.equal((calls[1].args.p_state as Record<string, unknown>).appSettings && ((calls[1].args.p_state as Record<string, unknown>).appSettings as Record<string, unknown>).appName, 'Akt_MM Two');
+  assert.deepEqual((calls[0].args.p_state as Record<string, unknown>).staffSignInIdentities, []);
   assert.equal(store.currentRevision, 2);
 });
 
