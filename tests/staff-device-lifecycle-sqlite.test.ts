@@ -192,7 +192,7 @@ test("failed rotation rolls back old-key revocation, new key insert, challenge c
     const revoked = db.prepare("SELECT COUNT(*) AS count FROM staff_device_keys WHERE status = 'revoked'").get() as { count: number };
     assert.equal(revoked.count, 0);
     const consumed = db.prepare("SELECT COUNT(*) AS count FROM staff_device_lifecycle_challenges WHERE consumed_at_ms IS NOT NULL").get() as { count: number };
-    assert.equal(consumed.count, consumedBefore);
+    assert.equal(consumed.count, consumedBefore.count);
     db.exec("DROP TRIGGER reject_device_audit;");
     const retry = repository.rotateKey({
       tenantId: "tenant-a", deviceId: first.result.deviceId, requestId: "rotate-rollback",
