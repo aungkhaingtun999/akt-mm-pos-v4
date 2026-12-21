@@ -91,7 +91,11 @@ function validateCheckout(input: SqliteCheckoutInput): void {
  * The caller must provide an already-open disposable DatabaseSync connection.
  */
 export class SqlitePosDomainRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) {
+    this.db = db;
+  }
 
   createCheckout(input: SqliteCheckoutInput): SqliteCheckoutResult {
     validateCheckout(input);
