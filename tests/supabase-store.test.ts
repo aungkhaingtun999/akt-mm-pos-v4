@@ -83,6 +83,27 @@ test('cloud state is validated and its revision is loaded', async () => {
   assert.equal(loaded.appName, 'Akt_MM_+959267772367');
 });
 
+
+test('cloud state preserves tenant-scoped Sign-In ID mappings on reload', async () => {
+  const state = makeState();
+  state.staffSignInIdentities = [{
+    signInId: 'ABCX000011',
+    tenantId: 'tenant-a',
+    staffId: 'staff-canonical-1',
+    status: 'active',
+    formatVersion: 1,
+    assignedAt: '2026-12-21T00:00:00.000Z',
+  }];
+  const store = new SupabaseStateStore({
+    url: 'https://project.supabase.co',
+    apiKey: 'sb_secret_test_secret_key',
+    fetcher: async () => jsonResponse({ state, revision: 9, appSettings: { appName: 'Akt_MM' } }),
+  });
+  const loaded = await store.load();
+  assert.deepEqual(loaded.state?.staffSignInIdentities, state.staffSignInIdentities);
+  assert.equal(loaded.state?.staff[0], undefined);
+});
+
 test('save includes app settings and uses monotonically increasing revisions', async () => {
   const calls: Array<{ args: Record<string, unknown>; url: string }> = [];
   let revision = 0;
