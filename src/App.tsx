@@ -897,7 +897,7 @@ export default function App() {
     name: string;
     email: string;
     role: Exclude<OperatorRole, 'super_admin'>;
-    password: string;
+    password?: string;
   }) => {
     const reason = authUser?.role === 'super_admin' ? window.prompt('Reason for this cross-tenant staff change (10–500 characters):')?.trim() || '' : '';
     if (authUser?.role === 'super_admin' && (reason.length < 10 || reason.length > 500)) throw new Error('Staff change cancelled. A reason of 10–500 characters is required.');
@@ -908,7 +908,7 @@ export default function App() {
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to add staff.');
-    if (json.staff?.signInId) window.alert(`Staff account created. Sign-In ID: ${json.staff.signInId}\\nPlease give this ID securely to the staff member.`);
+    if (json.staff?.signInId) window.alert(`Staff account created. Sign-In ID: ${json.staff.signInId}\\nPlease give this ID securely to the staff member. The Tenant Owner must set a password before the staff member can sign in.`);
     await fetchBootstrap();
   };
 

@@ -5385,7 +5385,7 @@ export async function startServer() {
       res.status(400).json({ error: 'Staff name is required.' });
       return;
     }
-    const pwError = validatePasswordStrength(body.password || '');
+    const pwError = body.password ? validatePasswordStrength(body.password) : null;
     if (pwError) {
       res.status(400).json({ error: pwError });
       return;
@@ -5408,7 +5408,7 @@ export async function startServer() {
       name: body.name.trim(),
       email: staffEmail,
       role: staffRole,
-      passwordHash: hashPassword(body.password!),
+      ...(body.password ? { passwordHash: hashPassword(body.password) } : {}),
       active: true,
       permissions: defaultPermissionsForRole(staffRole),
       createdAt: new Date().toISOString(),
@@ -5425,7 +5425,7 @@ export async function startServer() {
       tenantId: tenant.id,
       tenantName: tenant.name,
       action: auth.role === 'super_admin' ? 'Platform Owner Staff Added' : 'Staff Added',
-      detail: `${newStaff.name} added as ${newStaff.role} with password auth.${auth.role === 'super_admin' ? ' Reason: ' + body.reason!.trim() + '.' : ''}`,
+      detail: `${newStaff.name} added as ${newStaff.role} with ${newStaff.passwordHash ? 'password configured' : 'password pending tenant setup'}.${auth.role === 'super_admin' ? ' Reason: ' + body.reason!.trim() + '.' : ''}`,
     });
 
     saveDb(db);

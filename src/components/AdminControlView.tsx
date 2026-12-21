@@ -49,7 +49,7 @@ interface AdminControlViewProps {
     name: string;
     email: string;
     role: Exclude<OperatorRole, 'super_admin'>;
-    password: string;
+    password?: string;
   }) => Promise<void>;
   onAssignStaffSignInId: (staffId: string, phoneticPrefix: string) => Promise<string>;
   onUpdateStaff: (
@@ -124,9 +124,6 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
   const [newName, setNewName] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newRole, setNewRole] = useState<Exclude<OperatorRole, 'super_admin'>>('cashier');
-  const [newPassword, setNewPassword] = useState('');
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [copiedNewPass, setCopiedNewPass] = useState(false);
   const [staffError, setStaffError] = useState<string | null>(null);
   const [assigningStaffId, setAssigningStaffId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -252,11 +249,9 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
         name: newName,
         email: newEmail,
         role: newRole,
-        password: newPassword,
       });
       setNewName('');
       setNewEmail('');
-      setNewPassword('');
       setShowAddStaff(false);
     } catch (err) {
       setStaffError(err instanceof Error ? err.message : 'Unable to add staff member.');
@@ -858,60 +853,10 @@ export const AdminControlView: React.FC<AdminControlViewProps> = ({
                   <option value="store_owner">Store Owner</option>
                 </select>
               </div>
-              <div>
-                <div className="mb-1 flex items-center justify-between">
-                  <label className="font-medium text-slate-700">Initial Password (8+ chars)</label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const generated = generateStrongPassword();
-                      setNewPassword(generated);
-                      setShowNewPassword(true);
-                      setCopiedNewPass(false);
-                    }}
-                    className="inline-flex items-center gap-1 font-medium text-blue-700 hover:text-blue-800"
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    <span>Generate Strong</span>
-                  </button>
-                </div>
-                <div className="relative">
-                  <input
-                    required
-                    minLength={8}
-                    type={showNewPassword ? 'text' : 'password'}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Letters + numbers or symbol"
-                    className="w-full rounded-lg border border-slate-200 py-2 pl-3 pr-20 font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
-                  />
-                  <div className="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
-                    {newPassword && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(newPassword);
-                          setCopiedNewPass(true);
-                          setTimeout(() => setCopiedNewPass(false), 2000);
-                        }}
-                        className="rounded p-1 text-slate-500 hover:bg-slate-100"
-                      >
-                        {copiedNewPass ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-700" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowNewPassword((v) => !v)}
-                      className="rounded p-1 text-slate-500 hover:bg-slate-100"
-                    >
-                      {showNewPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                </div>
+              <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-[11px] leading-5 text-blue-800">
+                A unique 10-character Staff Sign-In ID will be generated automatically.
+                After creating the account, the Tenant Owner can set the staff password using the
+                <strong> Set Password</strong> action. The staff member cannot sign in until a password is set.
               </div>
 
               {staffError && (
