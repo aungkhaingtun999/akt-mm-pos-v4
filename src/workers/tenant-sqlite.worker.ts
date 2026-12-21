@@ -46,7 +46,9 @@ self.onmessage = async (event: MessageEvent<RequestMessage>) => {
     }
     if (!database) throw new Error('SQLite database is not open.');
     if (request.type === 'exec') {
-      database.exec({ sql: request.sql, bind: request.bind ?? [] });
+      const options: { sql: string; bind?: SqlValue[] } = { sql: request.sql };
+      if (request.bind && request.bind.length > 0) options.bind = request.bind;
+      database.exec(options);
       respond({ id: request.id, ok: true });
       return;
     }

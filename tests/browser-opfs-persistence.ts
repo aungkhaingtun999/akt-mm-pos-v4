@@ -27,11 +27,11 @@ async function run(): Promise<void> {
         'INSERT INTO browser_persistence_probe (probe_key, probe_value) VALUES (?, ?)',
         ['reload-marker', 'opfs-data-survived-worker-close-and-page-reload'],
       );
-      output.dataset.status = 'written';
-      output.textContent = 'written';
+      output!.dataset.status = 'written';
+      output!.textContent = 'written';
     } else if (rows[0]?.probe_value === 'opfs-data-survived-worker-close-and-page-reload') {
-      output.dataset.status = 'persisted';
-      output.textContent = 'persisted';
+      output!.dataset.status = 'persisted';
+      output!.textContent = 'persisted';
     } else {
       throw new Error('Persisted OPFS probe value did not match.');
     }
@@ -41,6 +41,6 @@ async function run(): Promise<void> {
 }
 
 run().catch((error: unknown) => {
-  output.dataset.status = 'failed';
-  output.textContent = error instanceof Error ? error.message : 'Unknown browser persistence test failure.';
+  output!.dataset.status = 'failed';
+  output!.textContent = error instanceof Error ? error.message : 'Unknown browser persistence test failure.';
 });
