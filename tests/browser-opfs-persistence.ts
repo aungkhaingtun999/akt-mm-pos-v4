@@ -15,14 +15,18 @@ async function run(): Promise<void> {
     databaseFileName: `akt-mm-${'a'.repeat(64)}.sqlite3`,
   };
   const client = new OpfsSqliteWorkerClient();
+  let stage = 'opening OPFS database';
   try {
     await client.open(identity);
+    stage = 'creating probe table';
     await client.exec('CREATE TABLE IF NOT EXISTS browser_persistence_probe (probe_key TEXT PRIMARY KEY, probe_value TEXT NOT NULL)');
+    stage = 'reading existing probe row';
     const rows = await client.select<{ probe_value: string }>(
       'SELECT probe_value FROM browser_persistence_probe WHERE probe_key = ?',
       ['reload-marker'],
     );
     if (rows.length === 0) {
+      stage = 'inserting persistence marker';
       await client.exec(
         'INSERT INTO browser_persistence_probe (probe_key, probe_value) VALUES (?, ?)',
         ['reload-marker', 'opfs-data-survived-worker-close-and-page-reload'],
@@ -35,6 +39,8 @@ async function run(): Promise<void> {
     } else {
       throw new Error('Persisted OPFS probe value did not match.');
     }
+  } catch (error) {
+    throw new Error(`${stage}: ${error instanceof Error ? error.message : 'Unknown SQLite error.'}`);
   } finally {
     await client.close();
   }
