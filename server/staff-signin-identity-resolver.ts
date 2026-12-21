@@ -56,12 +56,7 @@ export function resolveStaffLoginCandidates<T extends StaffLoginIdentityRecord>(
     return staffMatches.length === 1 ? staffMatches : [];
   }
 
-  // A malformed ID-like string must not fall through into email lookup.
-  if (!identifier.includes('@')) return [];
-
-  const normalizedEmail = identifier.toLowerCase();
-  return input.staff.filter((member) =>
-    member.email.trim().toLowerCase() === normalizedEmail
-    && (!input.tenantId || member.tenantId === input.tenantId)
-  );
+  // Email is contact metadata only and must never resolve to an account.
+  // Any non-ID identifier fails closed.
+  return [];
 }
