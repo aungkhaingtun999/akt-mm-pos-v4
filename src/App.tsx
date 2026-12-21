@@ -787,6 +787,7 @@ export default function App() {
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to create tenant.');
     await fetchBootstrap();
+    if (json.ownerSignInId) window.alert(`Tenant created. Owner Sign-In ID: ${json.ownerSignInId}\\nPlease give this ID securely to the Store Owner.`);
     if (json.tenant?.id) {
       setActiveTenantId(json.tenant.id);
       setActiveSection('pos');
@@ -890,6 +891,7 @@ export default function App() {
     });
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Failed to add staff.');
+    if (json.staff?.signInId) window.alert(`Staff account created. Sign-In ID: ${json.staff.signInId}\\nPlease give this ID securely to the staff member.`);
     await fetchBootstrap();
   };
 
@@ -1091,6 +1093,7 @@ export default function App() {
           });
           const json = await res.json();
           if (!res.ok) throw new Error(json.error || 'Failed to create tenant.');
+          if (json.ownerSignInId) window.alert(`Tenant created. Owner Sign-In ID: ${json.ownerSignInId}\\nPlease give this ID securely to the Store Owner.`);
           await fetchBootstrap();
         }}
         onUpdateTenant={handleUpdateTenantAdmin}
