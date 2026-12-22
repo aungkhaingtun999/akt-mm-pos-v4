@@ -56,3 +56,23 @@ test('rejects invalid cursors and page sizes', () => {
   assert.throws(() => readTenantSyncChanges(db, 'tenant-a', -1), /cursor/u);
   assert.throws(() => readTenantSyncChanges(db, 'tenant-a', 0, 201), /page size/u);
 });
+
+test('rejects reuse of a tenant event ID with changed payload or actor', () => {
+  const db = database();
+  appendTenantSyncChange(db, input('event-1'));
+  assert.throws(() => appendTenantSyncChange(db, {
+    ...input('event-1'), payload: { totalMmk: 2000 },
+  }), /reused with different/u);
+  assert.throws(() => appendTenantSyncChange(db, {
+    ...input('event-1'), actorId: 'staff-b',
+  }), /reused with different/u);
+  assert.equal(db.tenantSyncRevisions?.['tenant-a'], 1);
+});
+
+test('advances an empty page cursor to the latest retained tenant revision', () => {
+  const db = database();
+  db.tenantSyncRevisions = { 'tenant-a': 4 };
+  const page = readTenantSyncChanges(db, 'tenant-a', 1);
+  assert.equal(page.nextCursor, 4);
+  assert.equal(page.latestRevision, 4);
+});
