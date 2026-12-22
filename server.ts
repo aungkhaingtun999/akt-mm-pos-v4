@@ -2444,12 +2444,32 @@ export async function startServer() {
         return order ? { ...change, payload: order } : null;
       }
       if (change.aggregateType === 'product') {
-        if (change.operation === 'delete') return isTenantScopedDelete ? change : null;
+        if (change.operation === 'delete') {
+          if (!isTenantScopedDelete) return null;
+          const tombstoneDb = {
+            ...db,
+            products: [...db.products.filter((item) => item.id !== change.aggregateId), change.payload as Product],
+          } as PosDatabase;
+          const deletedProduct = sanitizeDatabaseForUser(
+            tombstoneDb, auth, Boolean(getEnvSuperAdminPassword()),
+          ).products.find((item) => item.id === change.aggregateId);
+          return deletedProduct ? { ...change, payload: deletedProduct } : null;
+        }
         const product = projected.products.find((item) => item.id === change.aggregateId);
         return product ? { ...change, payload: product } : null;
       }
       if (change.aggregateType === 'customer') {
-        if (change.operation === 'delete') return isTenantScopedDelete ? change : null;
+        if (change.operation === 'delete') {
+          if (!isTenantScopedDelete) return null;
+          const tombstoneDb = {
+            ...db,
+            customers: [...db.customers.filter((item) => item.id !== change.aggregateId), change.payload as Customer],
+          } as PosDatabase;
+          const deletedCustomer = sanitizeDatabaseForUser(
+            tombstoneDb, auth, Boolean(getEnvSuperAdminPassword()),
+          ).customers.find((item) => item.id === change.aggregateId);
+          return deletedCustomer ? { ...change, payload: deletedCustomer } : null;
+        }
         const customer = projected.customers.find((item) => item.id === change.aggregateId);
         return customer ? { ...change, payload: customer } : null;
       }
