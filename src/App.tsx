@@ -491,6 +491,25 @@ export default function App() {
   }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
 
   useEffect(() => {
+    if (localDatabaseStatus !== 'ready' || !authUser || authUser.role === 'super_admin') {
+      setPendingOfflineCustomerCommands([]);
+      return;
+    }
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      setPendingOfflineCustomerCommands([]);
+      return;
+    }
+    let cancelled = false;
+    void listPendingOfflineCustomerCommands(active.client, active.identity).then((pending) => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) setPendingOfflineCustomerCommands(pending);
+    }).catch((error: unknown) => {
+      if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to read pending offline customer commands.');
+    });
+    return () => { cancelled = true; };
+  }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
     if (!bootstrapOfflineEligible || !authToken || !authUser || authUser.role === 'super_admin' || localDatabaseStatus !== 'ready') return;
     const active = localDatabaseRef.current;
     if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) return;
@@ -978,6 +997,73 @@ export default function App() {
     }
   };
 
+  const handleSyncPendingCustomerCommands = async (): Promise<void> => {
+    if (customerCommandSyncInFlightRef.current) {
+      throw new Error('Customer synchronization is already running on this device.');
+    }
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
+        active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      throw new Error('Customer sync requires the same authenticated tenant/staff account and ready local SQLite storage.');
+    }
+    customerCommandSyncInFlightRef.current = true;
+    try {
+      const pendingCommands = await listPendingOfflineCustomerCommands(active.client, active.identity);
+      for (const pending of pendingCommands) {
+        let endpoint = '';
+        let method: 'POST' | 'PATCH' = 'POST';
+        let body: Record<string, unknown> = {};
+        if (pending.command.commandType === 'customer_create') {
+          endpoint = '/api/customers';
+          body = pending.command.customer as unknown as Record<string, unknown>;
+        } else if (pending.command.commandType === 'customer_update') {
+          endpoint = `/api/customers/${encodeURIComponent(pending.command.customerId)}`;
+          method = 'PATCH';
+          body = pending.command.patch as Record<string, unknown>;
+        } else {
+          endpoint = `/api/customers/${encodeURIComponent(pending.command.customerId)}/credit`;
+          body = pending.command.transaction as unknown as Record<string, unknown>;
+        }
+        const response = await fetch(endpoint, {
+          method, headers: authHeaders(),
+          body: JSON.stringify({ ...body, syncEventId: pending.eventId }),
+        });
+        const json = await response.json().catch(() => ({})) as {
+          error?: string;
+          syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+        };
+        if (response.status === 401) {
+          await fetchBootstrap(undefined, true);
+          throw new Error('Session expired while syncing a customer command. The original local command remains pending.');
+        }
+        if (!response.ok) {
+          const message = json.error || `Server returned HTTP ${response.status}.`;
+          if (response.status >= 500) {
+            throw Object.assign(new Error(`Customer command ${pending.eventId} remains safely pending: ${message}`), { retryable: true });
+          }
+          // A 4xx may represent a real business-rule conflict (e.g. credit balance
+          // changed while offline). Keep the private intent for explicit review.
+          throw new Error(`Customer command ${pending.eventId} needs review and was not discarded: ${message}`);
+        }
+        if (!json.syncReceipt || json.syncReceipt.eventId !== pending.eventId ||
+            json.syncReceipt.tenantId !== active.identity.tenantId ||
+            typeof json.syncReceipt.acceptedRevision !== 'number' ||
+            !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+          throw new Error(`Customer command ${pending.eventId} received no matching server receipt; it remains pending for a safe retry.`);
+        }
+        await acknowledgePendingOfflineCustomerCommand(active.client, active.identity, pending.eventId, {
+          eventId: json.syncReceipt.eventId,
+          tenantId: json.syncReceipt.tenantId,
+          acceptedRevision: json.syncReceipt.acceptedRevision,
+        });
+        setPendingOfflineCustomerCommands(await listPendingOfflineCustomerCommands(active.client, active.identity));
+      }
+      if (pendingCommands.length > 0) await fetchBootstrap(undefined, true);
+    } finally {
+      customerCommandSyncInFlightRef.current = false;
+    }
+  };
+
   const handleSyncPendingOfflineWork = async (): Promise<Order[]> => {
     if (offlineWorkSyncInFlightRef.current) {
       throw new Error('Offline synchronization is already running on this device.');
@@ -986,6 +1072,7 @@ export default function App() {
     try {
       const orders = await handleSyncPendingCheckouts();
       await handleSyncPendingInventoryApprovals();
+      await handleSyncPendingCustomerCommands();
       return orders;
     } finally {
       offlineWorkSyncInFlightRef.current = false;
@@ -997,7 +1084,7 @@ export default function App() {
 
   useEffect(() => {
     if (!authToken || !authUser || authUser.role === 'super_admin' ||
-        localDatabaseStatus !== 'ready' || (pendingOfflineCheckouts.length === 0 && pendingOfflineInventoryApprovals.length === 0)) return;
+        localDatabaseStatus !== 'ready' || (pendingOfflineCheckouts.length === 0 && pendingOfflineInventoryApprovals.length === 0 && pendingOfflineCustomerCommands.length === 0)) return;
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
 
     let cancelled = false;
@@ -1046,7 +1133,7 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       clearRetry();
     };
-  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pendingOfflineCheckouts.length, pendingOfflineInventoryApprovals.length]);
+  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pendingOfflineCheckouts.length, pendingOfflineInventoryApprovals.length, pendingOfflineCustomerCommands.length]);
 
   const handleHoldTicket = async (payload: {
     tenantId: string;
@@ -1343,7 +1430,7 @@ export default function App() {
     const customerPayload = {
       tenantId: payload.tenantId, name: payload.name, phone: payload.phone,
       email: payload.email, notes: payload.notes, address: payload.address,
-      creditBalanceMmk: payload.creditBalanceMmk, creditLimitMmk: payload.creditLimitMmk,
+      creditBalanceMmk: payload.creditBalanceMmk ?? 0, creditLimitMmk: payload.creditLimitMmk,
     };
     const pending: PendingOfflineCustomerCommand = {
       eventId, tenantId: payload.tenantId, aggregateId: `cust_${eventId}`,
