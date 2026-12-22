@@ -148,6 +148,7 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     };
     const beforeSyncDb = JSON.parse(await readFile(databasePath, 'utf8'));
     const beforeSyncOrders = beforeSyncDb.orders.length;
+    const beforeSyncRevision = beforeSyncDb.tenantSyncRevisions?.[tenantA.id] || 0;
     const beforeSyncStock = beforeSyncDb.products.find((product: typeof syncProduct) => product.id === syncProduct.id)!
       .variants.find((variant: typeof syncVariant) => variant.id === syncVariant.id)!.inventoryQty;
     const beforeSyncSaleLedger = beforeSyncDb.itemLedger.filter((entry: { tenantId: string; productId: string; variantId: string; type: string }) =>
@@ -166,8 +167,8 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     };
     assert.ok(acceptedResult.order?.id && acceptedResult.order.displayId, 'Accepted checkout must return a canonical server order.');
     assert.deepEqual(acceptedResult.syncReceipt, {
-      eventId: syncRequestId, tenantId: tenantA.id, acceptedRevision: 1,
-    }, 'Server must return a revision-1 receipt for a newly created order aggregate.');
+      eventId: syncRequestId, tenantId: tenantA.id, acceptedRevision: beforeSyncRevision + 1,
+    }, 'Server must return the next tenant-wide accepted revision for a newly created order aggregate.');
     assert.equal(acceptedResult.order.checkoutRequestId, syncRequestId);
     const afterFirstSyncText = await readFile(databasePath, 'utf8');
     const afterFirstSyncDb = JSON.parse(afterFirstSyncText);
