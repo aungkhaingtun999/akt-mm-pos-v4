@@ -2438,7 +2438,8 @@ export async function startServer() {
     const changes = page.changes.map((change) => {
       const isTenantScopedDelete = change.operation === 'delete' &&
         Boolean(change.payload) && typeof change.payload === 'object' &&
-        (change.payload as { tenantId?: string }).tenantId === tenantId;
+        (change.payload as { tenantId?: string; id?: string }).tenantId === tenantId &&
+        (change.payload as { id?: string }).id === change.aggregateId;
       if (change.aggregateType === 'order') {
         const order = projected.orders.find((item) => item.id === change.aggregateId);
         return order ? { ...change, payload: order } : null;
