@@ -18,6 +18,7 @@ import {
 import type { SyncEvent } from '../src/lib/offline-sync-contract.ts';
 import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout } from '../src/lib/offline-checkout.ts';
 import { acknowledgePendingOfflineInventoryApproval, listPendingOfflineInventoryApprovals, queuePendingOfflineInventoryApproval } from '../src/lib/offline-inventory-approvals.ts';
+import { acknowledgePendingOfflineCustomerCommand, listPendingOfflineCustomerCommands, queuePendingOfflineCustomerCommand } from '../src/lib/offline-customer-commands.ts';
 import {
   getLocalBootstrapSnapshot,
   initializeLocalBootstrapSnapshotSchema,
@@ -240,6 +241,33 @@ async function run(): Promise<void> {
     });
     if ((await listPendingOfflineInventoryApprovals(clients[0]!, identities[0]!)).length !== 0) {
       throw new Error('Acknowledged offline Maker approval remained in the private pending queue.');
+    }
+    const pendingCustomerCreate = {
+      eventId: crypto.randomUUID(),
+      tenantId: identities[0]!.tenantId,
+      aggregateId: `cust_${crypto.randomUUID()}`,
+      operation: 'create' as const,
+      occurredAt: new Date().toISOString(),
+      command: {
+        commandType: 'customer_create' as const,
+        customer: {
+          tenantId: identities[0]!.tenantId, name: 'Offline Browser Customer',
+          phone: '09123456789', creditBalanceMmk: 0,
+        },
+      },
+    };
+    await queuePendingOfflineCustomerCommand(clients[0]!, identities[0]!, pendingCustomerCreate);
+    const ownerPendingCustomers = await listPendingOfflineCustomerCommands(clients[0]!, identities[0]!);
+    const cashierPendingCustomers = await listPendingOfflineCustomerCommands(clients[0]!, sameDeviceCashier);
+    if (ownerPendingCustomers.length !== 1 || ownerPendingCustomers[0]?.eventId !== pendingCustomerCreate.eventId ||
+        cashierPendingCustomers.length !== 0) {
+      throw new Error('Offline customer command was not isolated to its authenticated actor on the shared device.');
+    }
+    await acknowledgePendingOfflineCustomerCommand(clients[0]!, identities[0]!, pendingCustomerCreate.eventId, {
+      eventId: pendingCustomerCreate.eventId, tenantId: identities[0]!.tenantId, acceptedRevision: 1,
+    });
+    if ((await listPendingOfflineCustomerCommands(clients[0]!, identities[0]!)).length !== 0) {
+      throw new Error('Acknowledged customer command remained in the private pending queue.');
     }
     const actorAEvent: SyncEvent<{ marker: string }> = {
       eventId: crypto.randomUUID(),
