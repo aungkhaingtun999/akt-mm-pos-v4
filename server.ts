@@ -14,6 +14,7 @@ import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
 import { resolveCheckoutReplay } from './server/checkout-idempotency.ts';
+import { appendTenantSyncChange, readTenantSyncChanges } from './server/tenant-sync.ts';
 import { resolveRefundUnitCostMmk } from './server/refund-cost.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import { validateVariantIdentityUniqueness } from './server/inventory-identity-guard.ts';
@@ -367,6 +368,8 @@ function ensureDb(): PosDatabase {
       adminAuditLogs: parsed.adminAuditLogs || seed.adminAuditLogs,
       rentalInvoices: parsed.rentalInvoices || seed.rentalInvoices,
       platformConfig,
+      tenantSyncRevisions: parsed.tenantSyncRevisions && typeof parsed.tenantSyncRevisions === 'object' ? parsed.tenantSyncRevisions : {},
+      tenantSyncChanges: Array.isArray(parsed.tenantSyncChanges) ? parsed.tenantSyncChanges : [],
     };
 
     if (!Array.isArray(parsed.inventoryBatches)) {
@@ -2405,6 +2408,49 @@ export async function startServer() {
     }
   });
 
+  app.get('/api/sync/changes', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
+    const tenantId = auth.tenantId;
+    if (!tenantId || !db.tenants.some((tenant) => tenant.id === tenantId)) {
+      res.status(403).json({ error: 'An authenticated tenant staff account is required for sync downlink.' });
+      return;
+    }
+    const cursorRaw = typeof req.query.cursor === 'string' ? req.query.cursor : '0';
+    const limitRaw = typeof req.query.limit === 'string' ? req.query.limit : '100';
+    if (!/^\\d+$/.test(cursorRaw) || !/^\\d+$/.test(limitRaw)) {
+      res.status(400).json({ error: 'Sync cursor and page size must be non-negative whole numbers.' });
+      return;
+    }
+    const cursor = Number(cursorRaw);
+    const limit = Number(limitRaw);
+    let page;
+    try {
+      page = readTenantSyncChanges(db, tenantId, cursor, limit);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid sync cursor.' });
+      return;
+    }
+    const projected = sanitizeDatabaseForUser(db, auth, Boolean(getEnvSuperAdminPassword()));
+    const changes = page.changes.map((change) => {
+      if (change.aggregateType === 'order') {
+        const order = projected.orders.find((item) => item.id === change.aggregateId);
+        return order ? { ...change, payload: order } : null;
+      }
+      return null;
+    }).filter((change): change is NonNullable<typeof change> => change !== null);
+    res.json({
+      tenantId,
+      changes,
+      nextCursor: page.nextCursor,
+      latestRevision: page.latestRevision,
+      hasMore: page.hasMore,
+      supportedAggregates: ['order'],
+    });
+  });
+
   app.get('/api/bootstrap', (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
@@ -4079,7 +4125,13 @@ export async function startServer() {
       return;
     }
     if (replay.kind === 'replay') {
-      res.status(200).json({ order: replay.order, idempotentReplay: true, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: 1 } });
+      const acceptedChange = appendTenantSyncChange(db, {
+        tenantId: tenant.id, eventId: requestId, aggregateType: 'order', aggregateId: replay.order.id,
+        operation: 'create', actorId: replay.order.cashierId, actorRole: auth.role,
+        occurredAt: replay.order.createdAt, payload: replay.order,
+      });
+      saveDb(db);
+      res.status(200).json({ order: replay.order, idempotentReplay: true, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: acceptedChange.revision } });
       return;
     }
     if ((body.discountMmk || 0) > 0 && !hasPermission(auth, 'applyDiscount')) {
@@ -4487,8 +4539,13 @@ export async function startServer() {
       }
     }
 
+    const acceptedChange = appendTenantSyncChange(db, {
+      tenantId: tenant.id, eventId: requestId, aggregateType: 'order', aggregateId: newOrder.id,
+      operation: 'create', actorId: auth.id, actorRole: auth.role,
+      occurredAt: newOrder.createdAt, payload: newOrder,
+    });
     saveDb(db);
-    res.status(201).json({ order: newOrder, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: 1 } });
+    res.status(201).json({ order: newOrder, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: acceptedChange.revision } });
   });
 
   // Detailed Full / Partial Refund & Exchange Processing
