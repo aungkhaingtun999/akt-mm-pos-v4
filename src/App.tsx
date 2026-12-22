@@ -1135,13 +1135,18 @@ export default function App() {
     if (expenseSyncInFlightRef.current) throw new Error('Expense synchronization is already running on this device.');
     const active = localDatabaseRef.current;
     if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
-        !['store_owner', 'manager'].includes(authUser.role) || active.identity.tenantId !== authUser.tenantId ||
-        active.identity.actorId !== authUser.id) {
-      throw new Error('Expense sync requires an authorized Manager/Owner session and ready local SQLite storage.');
+        active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      throw new Error('Expense sync requires the same authenticated tenant/staff account and ready local SQLite storage.');
+    }
+    const pendingExpenses = await listPendingOfflineExpenses(active.client, active.identity);
+    // Cashiers have no permission to create expenses. An empty actor-scoped queue
+    // is a no-op and must not block their independent checkout synchronization.
+    if (pendingExpenses.length === 0) return;
+    if (!['store_owner', 'manager'].includes(authUser.role)) {
+      throw new Error('Pending expense commands require an authorized Manager/Owner session.');
     }
     expenseSyncInFlightRef.current = true;
     try {
-      const pendingExpenses = await listPendingOfflineExpenses(active.client, active.identity);
       for (const pending of pendingExpenses) {
         let response: Response;
         try {
