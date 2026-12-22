@@ -5100,7 +5100,42 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, table.tenantId, res)) return;
-    const body = req.body as { status?: 'available' | 'occupied' | 'billing'; label?: string; seats?: number };
+    const body = req.body as {
+      status?: 'available' | 'occupied' | 'billing';
+      label?: string;
+      seats?: number;
+      baseStatus?: 'available' | 'occupied' | 'billing';
+      syncEventId?: string;
+    };
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId) ||
+          !body.status || !body.baseStatus) {
+        res.status(400).json({ error: 'Table status sync requires a UUID, base status, and target status.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        tableId: table.id, tenantId: table.tenantId, baseStatus: body.baseStatus, status: body.status,
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === table.tenantId && change.eventId === syncEventId
+      );
+      if (previous) {
+        if (previous.aggregateType !== 'table' || previous.actorId !== auth.id ||
+            previous.aggregateId !== table.id || previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Table status event ID was reused with different details, domain, or actor.' }); return;
+        }
+        res.status(200).json({
+          table, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: table.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+      if (table.status !== body.baseStatus) {
+        res.status(409).json({ error: `Table status changed on another device (expected ${body.baseStatus}, current ${table.status}). Review before retrying.` });
+        return;
+      }
+    }
     if (body.status && ['available', 'occupied', 'billing'].includes(body.status)) {
       table.status = body.status;
       if (body.status === 'available') {
@@ -5109,8 +5144,17 @@ export async function startServer() {
     }
     if (body.label?.trim()) table.label = body.label.trim();
     if (typeof body.seats === 'number' && body.seats > 0) table.seats = Math.round(body.seats);
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: table.tenantId, eventId: syncEventId, aggregateType: 'table',
+        aggregateId: table.id, operation: 'update', actorId: auth.id, actorRole: auth.role,
+        occurredAt: new Date().toISOString(), payload: table, payloadFingerprint: requestFingerprint,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: table.tenantId, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.json({ table });
+    res.json({ table, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.post('/api/tables', (req: AuthenticatedRequest, res) => {
@@ -5180,14 +5224,44 @@ export async function startServer() {
       serviceType?: 'dine_in' | 'takeaway';
       discountMmk?: number;
       items?: CartItem[];
+      syncEventId?: string;
     };
     if (!body.tenantId || !body.items || body.items.length === 0) {
       res.status(400).json({ error: 'Held ticket requires tenant and at least one item.' });
       return;
     }
     if (!assertTenantAccess(auth, body.tenantId, res)) return;
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+        res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        tenantId: body.tenantId, label: body.label?.trim() || body.customerName?.trim() || 'Held Ticket',
+        customerName: body.customerName?.trim() || 'Walk-in Customer', customerPhone: body.customerPhone?.trim() || undefined,
+        tableId: body.tableId || undefined, serviceType: body.serviceType,
+        discountMmk: Math.max(0, Math.round(body.discountMmk || 0)), items: body.items,
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === body.tenantId && change.eventId === syncEventId
+      );
+      if (previous) {
+        if (previous.aggregateType !== 'held_ticket' || previous.actorId !== auth.id ||
+            previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Held ticket sync event ID was reused with different details, domain, or actor.' }); return;
+        }
+        const existingTicket = db.heldTickets.find((item) => item.id === previous.aggregateId);
+        if (!existingTicket) { res.status(409).json({ error: 'Previously accepted held ticket is unavailable.' }); return; }
+        res.status(200).json({
+          ticket: existingTicket, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: body.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+    }
     const ticket: HeldTicket = {
-      id: `hold_${Date.now()}`,
+      id: syncEventId ? `hold_${syncEventId}` : `hold_${Date.now()}`,
       tenantId: body.tenantId,
       label: body.label?.trim() || body.customerName?.trim() || 'Held Ticket',
       customerName: body.customerName?.trim() || 'Walk-in Customer',
@@ -5199,8 +5273,17 @@ export async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.heldTickets.unshift(ticket);
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: body.tenantId, eventId: syncEventId, aggregateType: 'held_ticket',
+        aggregateId: ticket.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+        occurredAt: ticket.createdAt, payload: ticket, payloadFingerprint: requestFingerprint,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: body.tenantId, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.status(201).json({ ticket });
+    res.status(201).json({ ticket, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.delete('/api/held-tickets/:id', (req: AuthenticatedRequest, res) => {
