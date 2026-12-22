@@ -290,6 +290,16 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
 
     // Shift open/close remain online-only commands, but every accepted state
     // transition must be visible to other authorized tenant devices via feed.
+    const beforeInvalidShiftOpen = await readFile(databasePath, 'utf8');
+    const invalidShiftOpen = await fetch(`${baseUrl}/api/shifts/open`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ tenantId: tenantA.id, openingCashMmk: -1 }),
+    });
+    assert.equal(invalidShiftOpen.status, 400, 'negative opening float must be rejected');
+    assert.equal(await readFile(databasePath, 'utf8'), beforeInvalidShiftOpen,
+      'invalid opening float must not create a shift or change the tenant revision');
+
     const beforeShiftOpenRevision = JSON.parse(await readFile(databasePath, 'utf8')).tenantSyncRevisions?.[tenantA.id] || 0;
     const shiftOpenResponse = await fetch(`${baseUrl}/api/shifts/open`, {
       method: 'POST',
@@ -319,6 +329,16 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(openedShiftChange?.operation, 'create');
     assert.equal(openedShiftChange?.payload?.status, 'open');
     assert.equal(openedShiftChange?.payload?.openingCashMmk, 125000);
+
+    const beforeInvalidShiftClose = await readFile(databasePath, 'utf8');
+    const invalidShiftClose = await fetch(`${baseUrl}/api/shifts/${openedShiftId}/close`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ actualCashMmk: -1 }),
+    });
+    assert.equal(invalidShiftClose.status, 400, 'negative closing cash count must be rejected');
+    assert.equal(await readFile(databasePath, 'utf8'), beforeInvalidShiftClose,
+      'invalid closing cash count must not close the shift or change its audit/feed state');
 
     const shiftCloseResponse = await fetch(`${baseUrl}/api/shifts/${openedShiftId}/close`, {
       method: 'POST',
