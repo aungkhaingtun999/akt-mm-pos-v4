@@ -379,12 +379,12 @@ export async function acknowledgePendingOfflineCheckout(
     await client.exec(
       `UPDATE local_sync_outbox
        SET status = 'acknowledged', acknowledged_revision = ?
-       WHERE event_id = ? AND tenant_id = ? AND status = 'pending'`,
-      [receipt.acceptedRevision, checkoutRequestId, identity.tenantId],
+       WHERE event_id = ? AND tenant_id = ? AND device_id = ? AND actor_id = ? AND status = 'pending'`,
+      [receipt.acceptedRevision, checkoutRequestId, identity.tenantId, identity.deviceId, identity.actorId],
     );
     const confirmedRows = await client.select<Record<string, unknown>>(
-      'SELECT status, acknowledged_revision FROM local_sync_outbox WHERE event_id = ? AND tenant_id = ?',
-      [checkoutRequestId, identity.tenantId],
+      'SELECT status, acknowledged_revision FROM local_sync_outbox WHERE event_id = ? AND tenant_id = ? AND device_id = ? AND actor_id = ?',
+      [checkoutRequestId, identity.tenantId, identity.deviceId, identity.actorId],
     );
     if (confirmedRows[0]?.status !== 'acknowledged' ||
         Number(confirmedRows[0]?.acknowledged_revision) !== receipt.acceptedRevision) {
