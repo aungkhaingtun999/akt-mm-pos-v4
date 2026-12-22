@@ -1593,7 +1593,12 @@ export default function App() {
             )}
             {operatorRole !== 'super_admin' && localDatabaseStatus === 'ready' && (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900" role="status">
-                Local SQLite database is open for this tenant and device. {bootstrapSource === 'cache' ? 'Showing the last authenticated local snapshot; server connection is unavailable. POS changes still require server connectivity.' : localSnapshotStatus === 'saving' ? 'Saving the latest bootstrap snapshot…' : localSnapshotStatus === 'saved' ? 'Latest authenticated bootstrap snapshot saved.' : localSnapshotStatus === 'unavailable' ? 'Bootstrap snapshot could not be saved.' : 'Waiting for authenticated bootstrap data.'} POS data is not yet running offline.
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>Local SQLite database is open for this tenant and device. {bootstrapSource === 'cache' ? 'Showing the last authenticated local snapshot; server connection is unavailable. POS changes still require server connectivity.' : localSnapshotStatus === 'saving' ? 'Saving the latest bootstrap snapshot…' : localSnapshotStatus === 'saved' ? 'Latest authenticated bootstrap snapshot saved.' : localSnapshotStatus === 'unavailable' ? 'Bootstrap snapshot could not be saved.' : 'Waiting for authenticated bootstrap data.'} POS data is not yet running offline.</span>
+                  <button type="button" onClick={() => void fetchBootstrap()} disabled={loading} className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50">
+                    {loading ? 'Refreshing…' : 'Refresh workspace'}
+                  </button>
+                </div>
               </div>
             )}
             {operatorRole !== 'super_admin' && localDatabaseStatus === 'unavailable' && (
