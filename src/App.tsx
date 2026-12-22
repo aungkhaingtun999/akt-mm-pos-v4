@@ -572,6 +572,48 @@ export default function App() {
   }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
 
   useEffect(() => {
+    if (localDatabaseStatus !== 'ready' || !authUser || authUser.role === 'super_admin') {
+      setPendingOfflineFloorCommands([]);
+      return;
+    }
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      setPendingOfflineFloorCommands([]);
+      return;
+    }
+    let cancelled = false;
+    void listPendingOfflineFloorCommands(active.client, active.identity).then((pending) => {
+      if (cancelled || localDatabaseRef.current?.client !== active.client) return;
+      setPendingOfflineFloorCommands(pending);
+      setData((previous) => {
+        if (!previous) return previous;
+        let next = previous;
+        for (const item of pending) {
+          const command = item.command;
+          if (command.commandType === 'held_ticket_create') {
+            const ticket: PosDatabase['heldTickets'][number] = {
+              id: item.aggregateId, ...command.ticket, createdAt: item.occurredAt,
+            };
+            next = { ...next, heldTickets: [ticket, ...next.heldTickets.filter((entry) => entry.id !== ticket.id)] };
+          } else if (command.commandType === 'table_status') {
+            next = {
+              ...next,
+              tables: next.tables.map((table) => table.id === command.tableId ? {
+                ...table, status: command.status,
+                ...(command.status === 'available' ? { activeOrderId: undefined } : {}),
+              } : table),
+            };
+          }
+        }
+        return next;
+      });
+    }).catch((error: unknown) => {
+      if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to read pending offline floor commands.');
+    });
+    return () => { cancelled = true; };
+  }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
     if (!bootstrapOfflineEligible || !authToken || !authUser || authUser.role === 'super_admin' || localDatabaseStatus !== 'ready') return;
     const active = localDatabaseRef.current;
     if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) return;
@@ -1200,6 +1242,69 @@ export default function App() {
     }
   };
 
+  const handleSyncPendingFloorCommands = async (): Promise<void> => {
+    if (floorSyncInFlightRef.current) throw new Error('Floor synchronization is already running on this device.');
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
+        active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      throw new Error('Floor sync requires the same authenticated tenant/staff account and ready local SQLite storage.');
+    }
+    const pendingCommands = await listPendingOfflineFloorCommands(active.client, active.identity);
+    if (pendingCommands.length === 0) return;
+    floorSyncInFlightRef.current = true;
+    try {
+      for (const pending of pendingCommands) {
+        let response: Response;
+        try {
+          if (pending.command.commandType === 'held_ticket_create') {
+            response = await fetch('/api/held-tickets', {
+              method: 'POST', headers: authHeaders(),
+              body: JSON.stringify({ ...pending.command.ticket, syncEventId: pending.eventId }),
+            });
+          } else {
+            response = await fetch(`/api/tables/${encodeURIComponent(pending.command.tableId)}`, {
+              method: 'PATCH', headers: authHeaders(),
+              body: JSON.stringify({
+                status: pending.command.status, baseStatus: pending.command.baseStatus,
+                syncEventId: pending.eventId,
+              }),
+            });
+          }
+        } catch {
+          throw Object.assign(new Error(`Connection failed while syncing floor command ${pending.eventId}; it remains safely pending.`), { retryable: true });
+        }
+        const json = await response.json().catch(() => ({})) as {
+          error?: string; syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+        };
+        if (response.status === 401) {
+          await fetchBootstrap(undefined, true);
+          throw new Error('Session expired while syncing a floor command. The original local command remains pending.');
+        }
+        if (!response.ok) {
+          const message = json.error || `Server returned HTTP ${response.status}.`;
+          if (response.status >= 500) {
+            throw Object.assign(new Error(`Floor command ${pending.eventId} remains safely pending: ${message}`), { retryable: true });
+          }
+          throw new Error(`Floor command ${pending.eventId} needs review and was not discarded: ${message}`);
+        }
+        if (!json.syncReceipt || json.syncReceipt.eventId !== pending.eventId ||
+            json.syncReceipt.tenantId !== active.identity.tenantId ||
+            typeof json.syncReceipt.acceptedRevision !== 'number' ||
+            !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+          throw new Error(`Floor command ${pending.eventId} received no matching server receipt; it remains pending.`);
+        }
+        await acknowledgePendingOfflineFloorCommand(active.client, active.identity, pending.eventId, {
+          eventId: json.syncReceipt.eventId, tenantId: json.syncReceipt.tenantId,
+          acceptedRevision: json.syncReceipt.acceptedRevision,
+        });
+        setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+      }
+      await fetchBootstrap(undefined, true);
+    } finally {
+      floorSyncInFlightRef.current = false;
+    }
+  };
+
   const handleSyncPendingOfflineWork = async (): Promise<Order[]> => {
     if (offlineWorkSyncInFlightRef.current) {
       throw new Error('Offline synchronization is already running on this device.');
@@ -1210,6 +1315,7 @@ export default function App() {
       // references that customer can pass the server's existing validation.
       await handleSyncPendingCustomerCommands();
       await handleSyncPendingExpenses();
+      await handleSyncPendingFloorCommands();
       const orders = await handleSyncPendingCheckouts();
       await handleSyncPendingInventoryApprovals();
       return orders;
@@ -1223,7 +1329,7 @@ export default function App() {
 
   useEffect(() => {
     if (!authToken || !authUser || authUser.role === 'super_admin' ||
-        localDatabaseStatus !== 'ready' || (pendingOfflineCheckouts.length === 0 && pendingOfflineInventoryApprovals.length === 0 && pendingOfflineCustomerCommands.length === 0 && pendingOfflineExpenses.length === 0)) return;
+        localDatabaseStatus !== 'ready' || (pendingOfflineCheckouts.length === 0 && pendingOfflineInventoryApprovals.length === 0 && pendingOfflineCustomerCommands.length === 0 && pendingOfflineExpenses.length === 0 && pendingOfflineFloorCommands.length === 0)) return;
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
 
     let cancelled = false;
@@ -1272,7 +1378,7 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       clearRetry();
     };
-  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pendingOfflineCheckouts.length, pendingOfflineInventoryApprovals.length, pendingOfflineCustomerCommands.length, pendingOfflineExpenses.length]);
+  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pendingOfflineCheckouts.length, pendingOfflineInventoryApprovals.length, pendingOfflineCustomerCommands.length, pendingOfflineExpenses.length, pendingOfflineFloorCommands.length]);
 
   const handleHoldTicket = async (payload: {
     tenantId: string; label: string; customerName: string; customerPhone?: string;
