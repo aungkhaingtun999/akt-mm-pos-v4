@@ -17,6 +17,7 @@ import {
 } from '../src/lib/local-pos-database.ts';
 import type { SyncEvent } from '../src/lib/offline-sync-contract.ts';
 import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout } from '../src/lib/offline-checkout.ts';
+import { acknowledgePendingOfflineInventoryApproval, listPendingOfflineInventoryApprovals, queuePendingOfflineInventoryApproval } from '../src/lib/offline-inventory-approvals.ts';
 import {
   getLocalBootstrapSnapshot,
   initializeLocalBootstrapSnapshotSchema,
@@ -217,6 +218,28 @@ async function run(): Promise<void> {
     if (await getTenantSyncCursor(clients[0]!, identities[0]!) !== 5 ||
         await getTenantSyncCursor(clients[0]!, sameDeviceCashier) !== 2) {
       throw new Error('Downsync cursors were not isolated by authenticated actor on the same device.');
+    }
+    const pendingApproval = {
+      requestId: crypto.randomUUID(),
+      tenantId: identities[0]!.tenantId,
+      action: 'stock_adjustment' as const,
+      productId: 'browser-test-product',
+      summary: 'Browser OPFS offline Maker approval',
+      payload: { productId: 'browser-test-product', variantId: 'browser-test-variant', delta: 2 },
+      createdAt: new Date().toISOString(),
+    };
+    await queuePendingOfflineInventoryApproval(clients[0]!, identities[0]!, pendingApproval);
+    const ownerPendingApprovals = await listPendingOfflineInventoryApprovals(clients[0]!, identities[0]!);
+    const cashierPendingApprovals = await listPendingOfflineInventoryApprovals(clients[0]!, sameDeviceCashier);
+    if (ownerPendingApprovals.length !== 1 || ownerPendingApprovals[0]?.requestId !== pendingApproval.requestId ||
+        cashierPendingApprovals.length !== 0) {
+      throw new Error('Offline Maker approval intent was not private to its authenticated actor/device.');
+    }
+    await acknowledgePendingOfflineInventoryApproval(clients[0]!, identities[0]!, pendingApproval.requestId, {
+      eventId: pendingApproval.requestId, tenantId: identities[0]!.tenantId, acceptedRevision: 1,
+    });
+    if ((await listPendingOfflineInventoryApprovals(clients[0]!, identities[0]!)).length !== 0) {
+      throw new Error('Acknowledged offline Maker approval remained in the private pending queue.');
     }
     const actorAEvent: SyncEvent<{ marker: string }> = {
       eventId: crypto.randomUUID(),
