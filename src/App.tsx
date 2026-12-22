@@ -60,8 +60,8 @@ import { ReceiptModal } from './components/ReceiptModal';
 import { IndexedDbDeviceIdentityStore } from './lib/indexeddb-device-identity-store';
 import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-device-identity';
 import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
-import { advanceTenantSyncCursor, getTenantSyncCursor, initializeLocalPosSchema } from './lib/local-pos-database';
-import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot } from './lib/local-bootstrap-snapshot';
+import { getTenantSyncCursor, initializeLocalPosSchema } from './lib/local-pos-database';
+import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot, saveLocalBootstrapSnapshotWithSyncCursor } from './lib/local-bootstrap-snapshot';
 import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout, recordPendingOfflineCheckoutSyncError, type PendingOfflineCheckout } from './lib/offline-checkout';
 
 type NavSection =
@@ -206,7 +206,7 @@ export default function App() {
     await fetchAuthStatus();
   }, [authToken, fetchAuthStatus]);
 
-  const fetchBootstrap = useCallback(async (): Promise<boolean> => {
+  const fetchBootstrap = useCallback(async (syncCursorToCommit?: number): Promise<boolean> => {
     if (!authToken) return false;
     let allowCachedFallback = true;
     try {
@@ -234,6 +234,9 @@ export default function App() {
       const json = (await res.json()) as BootstrapPayload;
       const activeLocal = localDatabaseRef.current;
       const currentUser = json.currentUser;
+      if (syncCursorToCommit !== undefined && !activeLocal) {
+        throw new Error('Cannot commit a tenant sync cursor without the active local SQLite database.');
+      }
       if (activeLocal && currentUser &&
           currentUser.tenantId === activeLocal.identity.tenantId &&
           currentUser.id === activeLocal.identity.actorId &&
@@ -247,10 +250,14 @@ export default function App() {
         };
         const snapshotWrite = localSnapshotWriteQueue.current
           .catch(() => undefined)
-          .then(() => saveLocalBootstrapSnapshot(activeLocal.client, activeLocal.identity, snapshot));
+          .then(() => syncCursorToCommit === undefined
+            ? saveLocalBootstrapSnapshot(activeLocal.client, activeLocal.identity, snapshot)
+            : saveLocalBootstrapSnapshotWithSyncCursor(activeLocal.client, activeLocal.identity, snapshot, syncCursorToCommit));
         localSnapshotWriteQueue.current = snapshotWrite;
         await snapshotWrite;
         if (localDatabaseRef.current?.client === activeLocal.client) setLocalSnapshotStatus('saved');
+      } else if (syncCursorToCommit !== undefined) {
+        throw new Error('Server bootstrap identity does not match the active local tenant/staff account.');
       }
       bootstrapSourceRef.current = 'server';
       setBootstrapSource('server');
@@ -323,15 +330,14 @@ export default function App() {
     // A restored server database can legitimately have an older revision than
     // this device. Refresh the authenticated snapshot before resetting cursor.
     if (latestRevision < cursor) {
-      if (!await fetchBootstrap()) return false;
+      if (!await fetchBootstrap(latestRevision)) return false;
       nextCursor = latestRevision;
     } else if (hasVisibleChanges || latestRevision > cursor) {
       // The current application reads shared state from its authenticated
       // bootstrap snapshot. Refresh that snapshot before committing the cursor.
-      if (!await fetchBootstrap()) return false;
+      if (!await fetchBootstrap(nextCursor)) return false;
     }
 
-    await advanceTenantSyncCursor(active.client, active.identity, nextCursor);
     return true;
   }, [authToken, authUser, localDatabaseStatus, fetchBootstrap]);
 
