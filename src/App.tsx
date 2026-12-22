@@ -1986,20 +1986,28 @@ export default function App() {
 
   const handleOpenShift = async (cashierName: string, openingCashMmk: number) => {
     if (!activeTenant) return;
-    await fetch('/api/shifts/open', {
+    const response = await fetch('/api/shifts/open', {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ tenantId: activeTenant.id, cashierName, openingCashMmk }),
     });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || 'Unable to open cash shift. Reconnect and retry.');
+    }
     await fetchBootstrap();
   };
 
   const handleCloseShift = async (shiftId: string, actualCashMmk: number) => {
-    await fetch(`/api/shifts/${shiftId}/close`, {
+    const response = await fetch(`/api/shifts/${shiftId}/close`, {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ actualCashMmk }),
     });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || 'Unable to close cash shift. Reconnect and retry.');
+    }
     await fetchBootstrap();
   };
 
