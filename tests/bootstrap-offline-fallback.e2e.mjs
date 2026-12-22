@@ -65,7 +65,9 @@ try {
   const initialBootstrap = page.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET');
   await page.getByRole('button', { name: 'Continue' }).click();
-  assert.equal((await initialBootstrap).status(), 200, 'Initial authenticated bootstrap must succeed.');
+  const initialBootstrapResponse = await initialBootstrap;
+  assert.equal(initialBootstrapResponse.status(), 200, 'Initial authenticated bootstrap must succeed.');
+  const initialBootstrapData = await initialBootstrapResponse.json();
   await page.getByText('Latest authenticated bootstrap snapshot saved.', { exact: false }).waitFor();
   await page.getByRole('button', { name: 'Refresh workspace' }).waitFor();
 
@@ -78,15 +80,67 @@ try {
   await page.getByText(/Showing the last authenticated local snapshot; server connection is unavailable\. POS changes still require server connectivity\./).waitFor();
   assert.equal(intercepted, 1, 'The controlled 503 bootstrap request should be intercepted once.');
   assert.equal(await page.locator('input[placeholder*="Sign-In ID"]').count(), 0, 'A 503 must not sign the authenticated user out.');
-  assert.deepEqual(mutations, [], 'Offline fallback test must not perform POS mutations.');
+  assert.deepEqual(mutations, [], 'A bootstrap 503 must not perform a POS mutation.');
+
+  // Exercise the real POS checkout path while the authenticated session is alive,
+  // but abort the order request to simulate a dropped connection at checkout.
+  const offlineProduct = initialBootstrapData.products.find((product) =>
+    product.tenantId === tenantId && product.variants.some((variant) =>
+      variant.inventoryQty > 0 && variant.priceMmk > 0
+    )
+  );
+  assert.ok(offlineProduct, 'Expected an in-stock product for the offline checkout browser test.');
+  await page.getByPlaceholder('Search item name or SKU...').fill(offlineProduct.title);
+  await page.getByRole('button').filter({ hasText: offlineProduct.title }).first().click();
+  await page.getByText(offlineProduct.title, { exact: true }).last().waitFor({ state: 'visible' });
+  let abortedOrderRequests = 0;
+  await page.route('**/api/orders', async (route) => {
+    abortedOrderRequests += 1;
+    await route.abort('failed');
+  });
+  const offlineOrderRequest = page.waitForRequest((request) =>
+    request.url().endsWith('/api/orders') && request.method() === 'POST'
+  );
+  await page.getByRole('button', { name: 'Complete Sale', exact: true }).click();
+  await offlineOrderRequest;
+  await page.getByText(/PENDING SYNC — Checkout/).waitFor({ timeout: 15000 });
+  const pendingNotice = await page.getByText(/PENDING SYNC — Checkout/).textContent();
+  const checkoutRequestId = pendingNotice?.match(/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i)?.[0];
+  assert.ok(checkoutRequestId, 'Pending checkout feedback must expose its stable checkout request ID.');
+  const pendingPanel = page.getByRole('region', { name: 'Pending offline checkouts' });
+  await pendingPanel.getByText(checkoutRequestId, { exact: true }).waitFor();
+  await pendingPanel.getByText('NOT SERVER ORDERS', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/Order .* completed\./).count(), 0, 'A locally queued checkout must not show completed-order feedback.');
+  assert.equal(abortedOrderRequests, 1, 'Exactly one server checkout request should be aborted by the test.');
+  assert.equal(mutations.length, 1, 'The only attempted mutation should be the deliberately aborted /api/orders request.');
+  console.log('E2E: POS network-loss checkout was saved locally as Pending Sync without a completed receipt.');
+
+  // Auth is intentionally memory-only. Reload requires a fresh online login,
+  // after which the same OPFS pending checkout must still be visible.
+  await page.unroute('**/api/orders');
   await page.unroute('**/api/bootstrap');
+  await page.reload({ waitUntil: 'commit' });
+  await page.locator('input[placeholder*="Sign-In ID"]').waitFor();
+  await page.locator('input[placeholder*="Sign-In ID"]').fill(signInId);
+  await page.locator('input[type="password"]').fill(password);
+  const reauthenticatedBootstrap = page.waitForResponse((response) =>
+    response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  assert.equal((await reauthenticatedBootstrap).status(), 200, 'Online re-authentication after reload must succeed.');
+  const reloadedPendingPanel = page.getByRole('region', { name: 'Pending offline checkouts' });
+  await reloadedPendingPanel.getByText(checkoutRequestId, { exact: true }).waitFor({ timeout: 15000 });
+  console.log('E2E: pending checkout survived full app reload and fresh authenticated login.');
+
+  // A 401 must still clear the session and cached workspace; it must not trigger
+  // another order mutation or erase the durable local pending intent.
   await page.route('**/api/bootstrap', async (route) => {
     await route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'session expired' }) });
   });
+  const mutationCountBefore401 = mutations.length;
   await page.getByRole('button', { name: 'Refresh workspace' }).click();
   await page.locator('input[placeholder*="Sign-In ID"]').waitFor();
   assert.equal(await page.getByText(/Showing the last authenticated local snapshot/).count(), 0, 'A 401 must clear cached workspace data.');
-  assert.deepEqual(mutations, [], 'Authentication rejection must not perform POS mutations.');
+  assert.equal(mutations.length, mutationCountBefore401, 'A 401 must not trigger another POS mutation.');
   assert.deepEqual(pageErrors, [], `Browser runtime errors: ${pageErrors.join('; ')}`);
   console.log('BOOTSTRAP OFFLINE FALLBACK BROWSER E2E PASS');
   console.log('Verified: authenticated 503 uses actor-scoped local snapshot; 401 clears session and cached UI; no POS mutations.');
