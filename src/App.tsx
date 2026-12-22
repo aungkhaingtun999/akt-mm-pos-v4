@@ -1386,12 +1386,15 @@ export default function App() {
         throw new Error('Server did not return a matching customer sync receipt; local command remains pending for a safe retry.');
       }
       if (active && active.identity.tenantId === pending.tenantId && active.identity.actorId === authUser?.id) {
-        await acknowledgePendingOfflineCustomerCommand(active.client, active.identity, pending.eventId, {
-          eventId: json.syncReceipt.eventId,
-          tenantId: json.syncReceipt.tenantId,
-          acceptedRevision: json.syncReceipt.acceptedRevision,
-        });
-        setPendingOfflineCustomerCommands(await listPendingOfflineCustomerCommands(active.client, active.identity));
+        const existingPending = await listPendingOfflineCustomerCommands(active.client, active.identity);
+        if (existingPending.some((item) => item.eventId === pending.eventId)) {
+          await acknowledgePendingOfflineCustomerCommand(active.client, active.identity, pending.eventId, {
+            eventId: json.syncReceipt.eventId,
+            tenantId: json.syncReceipt.tenantId,
+            acceptedRevision: json.syncReceipt.acceptedRevision,
+          });
+          setPendingOfflineCustomerCommands(await listPendingOfflineCustomerCommands(active.client, active.identity));
+        }
       }
       await fetchBootstrap(undefined, true);
     } catch (error) {
