@@ -10,7 +10,7 @@ import {
   listPendingSyncEvents,
 } from '../src/lib/local-pos-database.ts';
 import type { SyncEvent } from '../src/lib/offline-sync-contract.ts';
-import { queuePendingOfflineCheckout } from '../src/lib/offline-checkout.ts';
+import { listPendingOfflineCheckouts, queuePendingOfflineCheckout } from '../src/lib/offline-checkout.ts';
 import {
   getLocalBootstrapSnapshot,
   initializeLocalBootstrapSnapshotSchema,
@@ -240,6 +240,10 @@ async function run(): Promise<void> {
       checkoutConflict = error instanceof Error && error.message.includes('Conflicting retry');
     }
     if (!checkoutConflict) throw new Error('Offline checkout retry accepted a changed request payload.');
+    const visiblePendingCheckouts = await listPendingOfflineCheckouts(clients[0]!, identities[0]!);
+    if (visiblePendingCheckouts.length !== 1 || visiblePendingCheckouts[0]?.checkoutRequestId !== offlineCheckoutRequest.checkoutRequestId) throw new Error('Pending checkout list did not return exactly the current actor/device checkout intent.');
+    const otherActorPending = await listPendingOfflineCheckouts(clients[0]!, { ...identities[0]!, actorId: 'browser-test-cashier-a' });
+    if (otherActorPending.length !== 0) throw new Error('Pending checkout list exposed another actor checkout intent.');
 
     stage = 'verifying actor-scoped bootstrap snapshots in one tenant/device database';
     const ownerIdentity = identities[0]!;

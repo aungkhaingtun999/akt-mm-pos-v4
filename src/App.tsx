@@ -62,7 +62,7 @@ import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-
 import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
 import { initializeLocalPosSchema } from './lib/local-pos-database';
 import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot } from './lib/local-bootstrap-snapshot';
-import { queuePendingOfflineCheckout } from './lib/offline-checkout';
+import { listPendingOfflineCheckouts, queuePendingOfflineCheckout, type PendingOfflineCheckout } from './lib/offline-checkout';
 
 type NavSection =
   | 'pos'
@@ -99,6 +99,7 @@ export default function App() {
   const [localDatabaseStatus, setLocalDatabaseStatus] = useState<'idle' | 'opening' | 'ready' | 'unavailable'>('idle');
   const [localDatabaseError, setLocalDatabaseError] = useState<string | null>(null);
   const [localSnapshotStatus, setLocalSnapshotStatus] = useState<'idle' | 'saving' | 'saved' | 'unavailable'>('idle');
+  const [pendingOfflineCheckouts, setPendingOfflineCheckouts] = useState<PendingOfflineCheckout[]>([]);
   const localDatabaseRef = useRef<{ client: OpfsSqliteWorkerClient; identity: Awaited<ReturnType<typeof createTenantDatabaseIdentity>> } | null>(null);
   const localSnapshotWriteQueue = useRef<Promise<void>>(Promise.resolve());
 
@@ -333,6 +334,19 @@ export default function App() {
       void closeClient();
     };
   }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
+    if (localDatabaseStatus !== 'ready' || !authUser || authUser.role === 'super_admin') { setPendingOfflineCheckouts([]); return; }
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) { setPendingOfflineCheckouts([]); return; }
+    let cancelled = false;
+    void listPendingOfflineCheckouts(active.client, active.identity).then((pending) => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) setPendingOfflineCheckouts(pending);
+    }).catch((error: unknown) => {
+      if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to read pending offline checkouts.');
+    });
+    return () => { cancelled = true; };
+  }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
 
   useEffect(() => {
     if (!bootstrapOfflineEligible || !authToken || !authUser || authUser.role === 'super_admin' || localDatabaseStatus !== 'ready') return;
@@ -583,6 +597,7 @@ export default function App() {
       }
       const createdAt = new Date().toISOString();
       await queuePendingOfflineCheckout(active.client, active.identity, payload, createdAt);
+      setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
       return { kind: 'pending_offline_checkout' as const, checkoutRequestId: payload.checkoutRequestId, createdAt };
     };
 
@@ -1657,6 +1672,7 @@ export default function App() {
                 copy={copy}
                 canApplyDiscount={activePermissions.applyDiscount}
                 maintenanceReadOnly={Boolean(data.platformConfig?.maintenanceReadOnly)}
+                pendingOfflineCheckouts={pendingOfflineCheckouts}
                 onCompleteOrder={handleCompleteOrder}
                 onHoldTicket={handleHoldTicket}
                 onDeleteHeldTicket={handleDeleteHeldTicket}

@@ -1,7 +1,7 @@
 import type { PaymentMethod, SelectedModifier } from '../types/pos.ts';
 import type { TenantDatabaseIdentity } from './tenant-device-identity.ts';
 import type { SyncEvent } from './offline-sync-contract.ts';
-import { commitLocalMutationIdempotent } from './local-pos-database.ts';
+import { commitLocalMutationIdempotent, listPendingSyncEvents } from './local-pos-database.ts';
 import type { OpfsSqliteWorkerClient } from './opfs-sqlite-worker-client.ts';
 
 export interface OfflineCheckoutRequest {
@@ -144,4 +144,13 @@ export async function queuePendingOfflineCheckout(
   const event = createPendingOfflineCheckoutEvent(identity, request, createdAt);
   await commitLocalMutationIdempotent(client, identity, event);
   return event;
+}
+
+
+/** List only this authenticated actor's pending checkout intents on this tenant/device DB. */
+export async function listPendingOfflineCheckouts(client: OpfsSqliteWorkerClient, identity: TenantDatabaseIdentity, limit = 100): Promise<PendingOfflineCheckout[]> {
+  const events = await listPendingSyncEvents<PendingOfflineCheckout>(client, identity.tenantId, limit);
+  return events.filter((event) => event.actorId === identity.actorId && event.deviceId === identity.deviceId)
+    .map((event) => event.payload)
+    .filter((payload) => Boolean(payload) && payload.kind === 'pending_offline_checkout' && payload.status === 'pending_sync' && payload.tenantId === identity.tenantId && payload.actorId === identity.actorId && payload.deviceId === identity.deviceId);
 }

@@ -35,6 +35,7 @@ import { formatMmk, formatTimeShort } from '../lib/format';
 import { calculatePriceFromRules } from '../core/pricing-rules';
 import { roundMmk } from '../core/pricing';
 import BarcodeCameraScanner from './BarcodeCameraScanner';
+import type { PendingOfflineCheckout } from '../lib/offline-checkout';
 
 type PendingCheckoutResult = {
   kind: 'pending_offline_checkout';
@@ -53,6 +54,7 @@ interface PosTerminalProps {
   copy: CopyDict;
   canApplyDiscount: boolean;
   maintenanceReadOnly: boolean;
+  pendingOfflineCheckouts: PendingOfflineCheckout[];
   onCompleteOrder: (payload: {
     checkoutRequestId: string;
     tenantId: string;
@@ -104,6 +106,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   copy,
   canApplyDiscount,
   maintenanceReadOnly,
+  pendingOfflineCheckouts,
   onCompleteOrder,
   onHoldTicket,
   onDeleteHeldTicket,
@@ -1125,6 +1128,24 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                 </div>
               )}
             </div>
+
+            {pendingOfflineCheckouts.length > 0 && (
+              <section aria-label="Pending offline checkouts" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-xs text-amber-950">
+                <div className="flex items-center justify-between gap-2"><div className="font-semibold">Pending Sync ({pendingOfflineCheckouts.length})</div><span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-semibold">NOT SERVER ORDERS</span></div>
+                <p className="mt-1 text-[11px]">These checkout intents are saved on this device. Payment, stock and order completion have not been confirmed by the server.</p>
+                <ul className="mt-2 space-y-2">
+                  {pendingOfflineCheckouts.slice(0, 5).map((pending) => (
+                    <li key={pending.checkoutRequestId} className="border-t border-amber-200 pt-2">
+                      <div className="font-medium">{pending.request.customerName || 'Walk-in Customer'} · {pending.request.items.length} line(s)</div>
+                      <div className="mt-0.5 break-all font-mono text-[10px]">{pending.checkoutRequestId}</div>
+                      <div className="mt-0.5 text-[10px] text-amber-800">Saved {formatTimeShort(pending.createdAt)} · awaiting server validation</div>
+                    </li>
+                  ))}
+                </ul>
+                {pendingOfflineCheckouts.length > 5 && <p className="mt-2 text-[10px]">Showing 5 of {pendingOfflineCheckouts.length} pending checkouts.</p>}
+                <p className="mt-2 font-medium">Do not clear this browser's site data or remove this device profile before synchronization is implemented.</p>
+              </section>
+            )}
 
             {feedback && (
               <div
