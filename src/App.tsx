@@ -65,6 +65,7 @@ import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, save
 import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout, recordPendingOfflineCheckoutSyncError, type PendingOfflineCheckout } from './lib/offline-checkout';
 import { acknowledgePendingOfflineInventoryApproval, listPendingOfflineInventoryApprovals, queuePendingOfflineInventoryApproval, type PendingOfflineInventoryApproval } from './lib/offline-inventory-approvals';
 import { acknowledgePendingOfflineCustomerCommand, listPendingOfflineCustomerCommands, queuePendingOfflineCustomerCommand, type OfflineCustomerCommand, type PendingOfflineCustomerCommand } from './lib/offline-customer-commands';
+import { acknowledgePendingOfflineExpense, listPendingOfflineExpenses, queuePendingOfflineExpense, type PendingOfflineExpense } from './lib/offline-expenses';
 
 type NavSection =
   | 'pos'
@@ -104,6 +105,8 @@ export default function App() {
   const [pendingOfflineCheckouts, setPendingOfflineCheckouts] = useState<PendingOfflineCheckout[]>([]);
   const [pendingOfflineInventoryApprovals, setPendingOfflineInventoryApprovals] = useState<PendingOfflineInventoryApproval[]>([]);
   const [pendingOfflineCustomerCommands, setPendingOfflineCustomerCommands] = useState<PendingOfflineCustomerCommand[]>([]);
+  const [pendingOfflineExpenses, setPendingOfflineExpenses] = useState<PendingOfflineExpense[]>([]);
+  const expenseSyncInFlightRef = useRef(false);
   const customerCommandSyncInFlightRef = useRef(false);
   const inventoryApprovalSyncInFlightRef = useRef(false);
   const offlineWorkSyncInFlightRef = useRef(false);
@@ -1533,14 +1536,68 @@ export default function App() {
     amountMmk: number;
     paidFromCashDrawer: boolean;
   }) => {
-    const res = await fetch('/api/expenses', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Unable to record expense.');
-    await fetchBootstrap();
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineExpense = {
+      eventId, tenantId: payload.tenantId, aggregateId: `exp_${eventId}`,
+      occurredAt: new Date().toISOString(),
+      expense: {
+        category: payload.category, title: payload.title.trim(),
+        amountMmk: Math.round(payload.amountMmk), paidFromCashDrawer: false,
+      },
+    };
+    const body = { ...payload, syncEventId: eventId };
+    const active = localDatabaseRef.current;
+    try {
+      const response = await fetch('/api/expenses', {
+        method: 'POST', headers: authHeaders(), body: JSON.stringify(body),
+      });
+      const json = await response.json().catch(() => ({})) as {
+        error?: string;
+        syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (!response.ok) {
+        if (response.status < 500) throw new Error(json.error || 'Unable to record expense.');
+        throw Object.assign(new Error(json.error || 'Expense service is temporarily unavailable.'), { retryable: true });
+      }
+      if (!json.syncReceipt || json.syncReceipt.eventId !== eventId ||
+          json.syncReceipt.tenantId !== payload.tenantId ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' ||
+          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+        throw new Error('Expense response did not include a matching sync receipt.');
+      }
+      if (active && active.identity.tenantId === payload.tenantId && active.identity.actorId === authUser?.id) {
+        const queued = await listPendingOfflineExpenses(active.client, active.identity);
+        if (queued.some((item) => item.eventId === eventId)) {
+          await acknowledgePendingOfflineExpense(active.client, active.identity, eventId, {
+            eventId, tenantId: payload.tenantId, acceptedRevision: json.syncReceipt.acceptedRevision,
+          });
+          setPendingOfflineExpenses(await listPendingOfflineExpenses(active.client, active.identity));
+        }
+      }
+      await fetchBootstrap(undefined, true);
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          authUser.role === 'cashier' || active.identity.tenantId !== payload.tenantId ||
+          active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) throw error;
+      if (payload.paidFromCashDrawer) {
+        throw new Error('Cash-drawer expenses cannot be queued offline because they must be attributed to the original open shift. Reconnect before recording this expense.');
+      }
+      await queuePendingOfflineExpense(active.client, active.identity, pending);
+      setPendingOfflineExpenses(await listPendingOfflineExpenses(active.client, active.identity));
+      const localExpense: PosDatabase['expenses'][number] = {
+        id: pending.aggregateId, tenantId: payload.tenantId, category: payload.category,
+        title: payload.title.trim(), amountMmk: Math.round(payload.amountMmk),
+        paidFromCashDrawer: false, recordedBy: authUser.name, createdAt: pending.occurredAt,
+      };
+      setData((previous) => previous ? {
+        ...previous,
+        expenses: [localExpense, ...previous.expenses.filter((item) => item.id !== localExpense.id)],
+      } : previous);
+      setLocalDatabaseError('Expense saved privately on this device. It will sync when online.');
+    }
   };
 
   const handleDeleteExpense = async (expenseId: string) => {
