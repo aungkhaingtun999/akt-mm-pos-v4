@@ -1,4 +1,4 @@
-import type { HeldTicket, KitchenStatus, Order, RestaurantTable } from '../types/pos.ts';
+import type { HeldTicket, KitchenStatus, RestaurantTable } from '../types/pos.ts';
 import type { TenantDatabaseIdentity } from './tenant-device-identity.ts';
 import type { OpfsSqliteWorkerClient } from './opfs-sqlite-worker-client.ts';
 import {
