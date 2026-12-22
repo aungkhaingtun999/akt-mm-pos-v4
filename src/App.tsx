@@ -2083,7 +2083,7 @@ export default function App() {
                 canApplyDiscount={activePermissions.applyDiscount}
                 maintenanceReadOnly={Boolean(data.platformConfig?.maintenanceReadOnly)}
                 pendingOfflineCheckouts={pendingOfflineCheckouts}
-                onSyncPendingCheckouts={handleSyncPendingCheckouts}
+                onSyncPendingCheckouts={handleSyncPendingOfflineWork}
                 onCompleteOrder={handleCompleteOrder}
                 onHoldTicket={handleHoldTicket}
                 onDeleteHeldTicket={handleDeleteHeldTicket}
