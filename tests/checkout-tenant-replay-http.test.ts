@@ -360,6 +360,23 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(await readFile(databasePath, 'utf8'), beforeConflictingClose,
       'conflicting close retry must not mutate the accepted shift or feed revision');
 
+    const beforeStaleShiftCheckout = await readFile(databasePath, 'utf8');
+    const staleShiftCheckout = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ...makeBody(tenantA.id, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+        shiftId: openedShiftId,
+      }),
+    });
+    assert.equal(staleShiftCheckout.status, 409,
+      'offline checkout must not be reassigned to another active shift when its original shift is closed');
+    const staleShiftCheckoutBody = await staleShiftCheckout.json() as { code?: string; error?: string };
+    assert.equal(staleShiftCheckoutBody.code, 'CHECKOUT_SHIFT_CONFLICT');
+    assert.match(staleShiftCheckoutBody.error || '', /will not be moved to another shift/i);
+    assert.equal(await readFile(databasePath, 'utf8'), beforeStaleShiftCheckout,
+      'stale shift checkout conflict must not mutate stock, orders, cash or sync feed');
+
     const shiftCloseFeedResponse = await fetch(
       `${baseUrl}/api/sync/changes?cursor=${shiftOpenResult.syncReceipt?.acceptedRevision || 0}&limit=200`,
       { headers: { authorization: `Bearer ${token}` } },
