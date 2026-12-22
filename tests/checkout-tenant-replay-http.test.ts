@@ -181,6 +181,27 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
       entry.tenantId === tenantA.id && entry.productId === syncProduct.id && entry.variantId === syncVariant.id && entry.type === 'sale'
     ).length, beforeSyncSaleLedger + 1, 'Accepted offline checkout must create one sale ledger row.');
 
+    const downlinkResponse = await fetch(
+      `${baseUrl}/api/sync/changes?cursor=${beforeSyncRevision}&limit=200`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    assert.equal(downlinkResponse.status, 200, 'Authenticated tenant staff must be able to read their tenant change feed.');
+    const downlink = await downlinkResponse.json() as {
+      tenantId?: string;
+      changes?: Array<{ eventId: string; aggregateType: string; aggregateId: string; payload?: unknown }>;
+      nextCursor?: number;
+      latestRevision?: number;
+      supportedAggregates?: string[];
+    };
+    assert.equal(downlink.tenantId, tenantA.id);
+    assert.ok((downlink.nextCursor || 0) > beforeSyncRevision, 'Downlink cursor must advance beyond the prior tenant revision.');
+    assert.ok(downlink.changes?.some((change) => change.eventId === syncRequestId && change.aggregateType === 'order'),
+      'Downlink must include the accepted canonical order.');
+    assert.ok(downlink.changes?.some((change) => change.aggregateType === 'product' && change.aggregateId === syncProduct.id),
+      'Downlink must include the updated product stock snapshot.');
+    assert.ok(downlink.changes?.some((change) => change.aggregateType === 'stock_movement'),
+      'Downlink must include the accepted stock movement.');
+
     const replayResponse = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
