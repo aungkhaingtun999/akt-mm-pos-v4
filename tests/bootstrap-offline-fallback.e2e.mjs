@@ -137,7 +137,13 @@ try {
   assert.equal((await reauthenticatedBootstrap).status(), 200, 'Online re-authentication after reload must succeed.');
   const reloadedPendingPanel = page.getByRole('region', { name: 'Pending offline checkouts' });
   await reloadedPendingPanel.getByText(checkoutRequestId, { exact: true }).waitFor({ timeout: 15000 });
-  console.log('E2E: pending checkout survived full app reload and fresh authenticated login.');
+  const heldConflictResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith('/api/orders') && response.request().method() === 'POST');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  const heldConflictResponse = await heldConflictResponsePromise;
+  assert.equal(heldConflictResponse.status(), 409, 'A server conflict must leave the original local intent pending.');
+  await reloadedPendingPanel.getByText(/Needs review · HTTP 409/).waitFor();
+  console.log('E2E: pending checkout survived reload; reconnect conflict was retained for cashier review.');
 
   // A 401 must still clear the session and cached workspace; it must not trigger
   // another order mutation or erase the durable local pending intent.
@@ -157,15 +163,16 @@ try {
   await page.locator('input[type="password"]').fill(password);
   const post401Bootstrap = page.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET');
-  const automaticSyncResponsePromise = page.waitForResponse((response) =>
-    response.url().endsWith('/api/orders') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Continue' }).click();
   assert.equal((await post401Bootstrap).status(), 200, 'Fresh login after a 401 should succeed.');
   const post401PendingPanel = page.getByRole('region', { name: 'Pending offline checkouts' });
   await post401PendingPanel.getByText(checkoutRequestId, { exact: true }).waitFor({ timeout: 15000 });
+  const automaticSyncResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith('/api/orders') && response.request().method() === 'POST');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
 
-  // Explicitly replay the saved intent through the existing server checkout
-  // validator. The server must create one canonical Order and return a receipt.
+  // Automatic reconnect replay uses the existing server checkout validator.
+  // The server must create one canonical Order and return a receipt.
   const beforeServerSyncDb = JSON.parse(await readFile(dbFile, 'utf8'));
   const beforeServerSyncOrders = beforeServerSyncDb.orders.length;
   const beforeServerSyncProduct = beforeServerSyncDb.products.find((product) => product.id === offlineProduct.id);
