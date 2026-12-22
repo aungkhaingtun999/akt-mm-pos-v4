@@ -5396,10 +5396,6 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, customer.tenantId, res)) return;
-    if (db.platformConfig?.maintenanceReadOnly) {
-      res.status(403).json({ error: 'Platform is in global maintenance read-only mode.' });
-      return;
-    }
 
     const body = req.body as {
       type?: 'repayment' | 'credit_sale' | 'manual_adjustment';
@@ -5407,11 +5403,44 @@ export async function startServer() {
       deltaSign?: 1 | -1;
       paymentChannel?: 'cash' | 'kbzpay' | 'wavepay' | 'bank_transfer';
       note?: string;
+      syncEventId?: string;
     };
 
     const actionType =
       body.type === 'credit_sale' || body.type === 'manual_adjustment' ? body.type : 'repayment';
     const amt = Math.round(Number(body.amountMmk) || 0);
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+        res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        customerId: customer.id, tenantId: customer.tenantId, type: actionType,
+        amountMmk: amt, deltaSign: body.deltaSign === -1 ? -1 : 1,
+        paymentChannel: body.paymentChannel || 'cash', note: body.note?.trim() || '',
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === customer.tenantId && change.eventId === syncEventId &&
+        change.aggregateType === 'customer_credit'
+      );
+      if (previous) {
+        if (previous.actorId !== auth.id || previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Credit sync event ID was already used with different details or actor.' }); return;
+        }
+        const transaction = db.creditTransactions.find((item) => item.id === previous.aggregateId);
+        if (!transaction) { res.status(409).json({ error: 'Previously accepted credit transaction is unavailable.' }); return; }
+        res.status(200).json({
+          customer, transaction, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: customer.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+    }
+    if (db.platformConfig?.maintenanceReadOnly) {
+      res.status(403).json({ error: 'Platform is in global maintenance read-only mode.' });
+      return;
+    }
     if (amt <= 0) {
       res.status(400).json({ error: 'Amount must be greater than 0 MMK.' });
       return;
@@ -5460,8 +5489,22 @@ export async function startServer() {
         action: 'Credit Repayment Collected',
         detail: `${customer.name} paid ${amt.toLocaleString()} Ks via ${channel}; bal ${customer.creditBalanceMmk.toLocaleString()} Ks.`,
       });
+      let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+      if (syncEventId && requestFingerprint) {
+        const accepted = appendTenantSyncChange(db, {
+          tenantId: customer.tenantId, eventId: syncEventId, aggregateType: 'customer_credit',
+          aggregateId: tx.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+          occurredAt: tx.createdAt, payload: tx, payloadFingerprint: requestFingerprint,
+        });
+        appendTenantSyncChange(db, {
+          tenantId: customer.tenantId, eventId: `${syncEventId}:customer`,
+          aggregateType: 'customer', aggregateId: customer.id, operation: 'update',
+          actorId: auth.id, actorRole: auth.role, occurredAt: tx.createdAt, payload: customer,
+        });
+        syncReceipt = { eventId: syncEventId, tenantId: customer.tenantId, acceptedRevision: accepted.revision };
+      }
       saveDb(db);
-      res.status(201).json({ customer, transaction: tx });
+      res.status(201).json({ customer, transaction: tx, ...(syncReceipt ? { syncReceipt } : {}) });
       return;
     }
 
@@ -5497,8 +5540,22 @@ export async function startServer() {
       action: 'Credit Balance Adjusted',
       detail: `${customer.name} ${sign > 0 ? '+' : '-'}${amt.toLocaleString()} Ks -> bal ${customer.creditBalanceMmk.toLocaleString()} Ks.`,
     });
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: customer.tenantId, eventId: syncEventId, aggregateType: 'customer_credit',
+        aggregateId: tx.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+        occurredAt: tx.createdAt, payload: tx, payloadFingerprint: requestFingerprint,
+      });
+      appendTenantSyncChange(db, {
+        tenantId: customer.tenantId, eventId: `${syncEventId}:customer`,
+        aggregateType: 'customer', aggregateId: customer.id, operation: 'update',
+        actorId: auth.id, actorRole: auth.role, occurredAt: tx.createdAt, payload: customer,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: customer.tenantId, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.status(201).json({ customer, transaction: tx });
+    res.status(201).json({ customer, transaction: tx, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.delete('/api/customers/:id', (req: AuthenticatedRequest, res) => {
