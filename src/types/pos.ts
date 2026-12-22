@@ -549,7 +549,7 @@ export interface TenantSyncChange {
   tenantId: string;
   revision: number;
   eventId: string;
-  aggregateType: 'order' | 'stock_movement' | 'product' | 'customer' | 'shift' | 'expense' | 'staff' | 'table';
+  aggregateType: 'order' | 'stock_movement' | 'product' | 'customer' | 'shift' | 'expense' | 'staff' | 'table' | 'approval_request';
   aggregateId: string;
   operation: 'create' | 'update' | 'delete';
   actorId: string;
