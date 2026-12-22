@@ -59,6 +59,7 @@ interface PosTerminalProps {
   onCompleteOrder: (payload: {
     checkoutRequestId: string;
     tenantId: string;
+    shiftId?: string | null;
     customerId?: string;
     customerName: string;
     customerPhone?: string;
@@ -404,6 +405,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       const order = await onCompleteOrder({
         checkoutRequestId,
         tenantId: tenant.id,
+        shiftId: activeShift?.id ?? null,
         customerId: selectedCustomer?.id || undefined,
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim() || undefined,
