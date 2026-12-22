@@ -5424,7 +5424,7 @@ export async function startServer() {
         change.tenantId === customer.tenantId && change.eventId === syncEventId
       );
       if (previous) {
-        if (previous.aggregateType !== 'customer_credit' || previous.actorId !== auth.id || previous.aggregateId === customer.id || previous.payloadFingerprint !== requestFingerprint) {
+        if (previous.aggregateType !== 'customer_credit' || previous.actorId !== auth.id || previous.payloadFingerprint !== requestFingerprint) {
           res.status(409).json({ error: 'Credit sync event ID was already used with a different domain, details, or actor.' }); return;
         }
         const transaction = db.creditTransactions.find((item) => item.id === previous.aggregateId);
