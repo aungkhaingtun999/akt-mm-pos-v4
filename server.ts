@@ -5928,7 +5928,8 @@ export async function startServer() {
       res.status(400).json({ error: 'You already have an open shift for this store. Another cashier may have their own active shift.' });
       return;
     }
-    const openingInput = body.openingCashMmk ?? 0;
+    const hasOpeningCash = Object.prototype.hasOwnProperty.call(body, 'openingCashMmk');
+    const openingInput = hasOpeningCash ? body.openingCashMmk : 0;
     if (typeof openingInput !== 'number' || !Number.isFinite(openingInput) || openingInput < 0) {
       res.status(400).json({ error: 'Opening cash must be a finite non-negative MMK amount.' });
       return;
@@ -5989,7 +5990,8 @@ export async function startServer() {
     }
     if (!assertTenantAccess(auth, shift.tenantId, res)) return;
     const body = req.body as { actualCashMmk?: number };
-    const actualInput = body.actualCashMmk ?? shift.expectedCashMmk;
+    const hasActualCash = Object.prototype.hasOwnProperty.call(body, 'actualCashMmk');
+    const actualInput = hasActualCash ? body.actualCashMmk : shift.expectedCashMmk;
     if (typeof actualInput !== 'number' || !Number.isFinite(actualInput) || actualInput < 0) {
       res.status(400).json({ error: 'Closing cash count must be a finite non-negative MMK amount.' });
       return;
