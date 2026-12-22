@@ -434,14 +434,16 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       setCustomerPhone('');
       setCustomerAddress('');
       setPaymentReferenceNo('');
-      if ('kind' in order && order.kind === 'pending_offline_checkout') {
+      const pendingResult = order as PendingCheckoutResult;
+      if (pendingResult.kind === 'pending_offline_checkout') {
         setFeedback({
           type: 'pending',
-          message: `PENDING SYNC — Checkout ${order.checkoutRequestId} was saved to this device. It is NOT a completed order and payment is NOT server-confirmed. Keep this device data intact and reconnect to sync.`,
+          message: `PENDING SYNC — Checkout ${pendingResult.checkoutRequestId} was saved to this device. It is NOT a completed order and payment is NOT server-confirmed. Keep this device data intact and reconnect to sync.`,
         });
       } else {
-        setFeedback({ type: 'success', message: `Order ${order.displayId} completed.` });
-        onShowReceipt(order);
+        const completedOrder = order as Order;
+        setFeedback({ type: 'success', message: `Order ${completedOrder.displayId} completed.` });
+        onShowReceipt(completedOrder);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to complete order.';
