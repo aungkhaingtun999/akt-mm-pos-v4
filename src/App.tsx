@@ -649,6 +649,10 @@ export default function App() {
         order?: { id?: string; displayId?: string; tenantId?: string; checkoutRequestId?: string; totalMmk?: number };
         syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
       };
+      if (response.status === 401) {
+        await fetchBootstrap();
+        throw new Error('Your session expired while syncing. Sign in again; the pending checkout remains safely stored on this device.');
+      }
       if (!response.ok) {
         throw new Error(`Checkout ${checkout.checkoutRequestId} remains Pending Sync: ${json.error || `server returned HTTP ${response.status}`}`);
       }

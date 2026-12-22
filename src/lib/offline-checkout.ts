@@ -238,7 +238,8 @@ export async function acknowledgePendingOfflineCheckout(
 
     if (outbox.status === 'acknowledged') {
       if (Number(outbox.acknowledged_revision) === receipt.acceptedRevision &&
-          currentPayload.status === 'synced' && currentPayload.serverOrderId === order.id) {
+          currentPayload.status === 'synced' && currentPayload.serverOrderId === order.id &&
+          currentPayload.serverDisplayId === order.displayId && Number(currentPayload.serverTotalMmk) === order.totalMmk) {
         await client.exec('COMMIT');
         return;
       }
