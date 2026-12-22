@@ -219,7 +219,7 @@ export async function getLocalRecord<TPayload = unknown>(
 export async function listPendingSyncEvents<TPayload = unknown>(
   client: OpfsSqliteWorkerClient,
   tenantId: string,
-  limit = 100,
+  limit = 1000,
 ): Promise<SyncEvent<TPayload>[]> {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
     throw new Error('Outbox page size must be between 1 and 1000.');

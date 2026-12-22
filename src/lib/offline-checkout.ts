@@ -217,7 +217,7 @@ export async function queuePendingOfflineCheckout(
 
 
 /** List only this authenticated actor's pending checkout intents on this tenant/device DB. */
-export async function listPendingOfflineCheckouts(client: OpfsSqliteWorkerClient, identity: TenantDatabaseIdentity, limit = 100): Promise<PendingOfflineCheckout[]> {
+export async function listPendingOfflineCheckouts(client: OpfsSqliteWorkerClient, identity: TenantDatabaseIdentity, limit = 1000): Promise<PendingOfflineCheckout[]> {
   const events = await listPendingSyncEvents<PendingOfflineCheckout>(client, identity.tenantId, limit);
   const scopedEvents = events.filter((event) =>
     event.actorId === identity.actorId && event.deviceId === identity.deviceId &&
