@@ -260,8 +260,8 @@ interface AcceptedServerOrder {
 
 /**
  * Atomically acknowledges a server-accepted create-order event and stores the
- * server's canonical order identity beside the local intent. Order creation is
- * revision 1 because the local event is a create with baseRevision 0.
+ * server's canonical order identity beside the local intent. Tenant revisions
+ * are global across domains, so any positive server-accepted revision is valid.
  */
 export async function acknowledgePendingOfflineCheckout(
   client: OpfsSqliteWorkerClient,
@@ -272,7 +272,8 @@ export async function acknowledgePendingOfflineCheckout(
   syncedAt = new Date().toISOString(),
 ): Promise<void> {
   if (!UUID_PATTERN.test(checkoutRequestId)) throw new Error('Checkout request ID must be a UUID.');
-  if (receipt.eventId !== checkoutRequestId || receipt.tenantId !== identity.tenantId || receipt.acceptedRevision !== 1) {
+  if (receipt.eventId !== checkoutRequestId || receipt.tenantId !== identity.tenantId ||
+      !Number.isSafeInteger(receipt.acceptedRevision) || receipt.acceptedRevision <= 0) {
     throw new Error('Server sync receipt does not match the pending checkout create event.');
   }
   if (!order || typeof order.id !== 'string' || !order.id.trim() ||
