@@ -137,6 +137,7 @@ export function createPendingOfflineCheckoutEvent(
     operation: 'create',
     baseRevision: 0,
     occurredAt: createdAt,
+    schemaVersion: 1,
     payload: pending,
   };
 }
