@@ -156,8 +156,10 @@ try {
   // validator. The server must create one canonical Order and return a receipt.
   const beforeServerSyncDb = JSON.parse(await readFile(dbFile, 'utf8'));
   const beforeServerSyncOrders = beforeServerSyncDb.orders.length;
-  const beforeServerSyncVariant = beforeServerSyncDb.products.find((product) => product.id === offlineProduct.id)!
-    .variants.find((variant) => variant.id === offlineProduct.variants[0].id)!;
+  const beforeServerSyncProduct = beforeServerSyncDb.products.find((product) => product.id === offlineProduct.id);
+  assert.ok(beforeServerSyncProduct, 'Offline checkout product must exist in the server database before sync.');
+  const beforeServerSyncVariant = beforeServerSyncProduct.variants.find((variant) => variant.id === offlineProduct.variants[0].id);
+  assert.ok(beforeServerSyncVariant, 'Offline checkout variant must exist in the server database before sync.');
   const beforeServerSyncStock = beforeServerSyncVariant.inventoryQty;
   const beforeServerSyncSaleLedger = beforeServerSyncDb.itemLedger.filter((entry) =>
     entry.productId === offlineProduct.id && entry.variantId === offlineProduct.variants[0].id && entry.type === 'sale'
@@ -177,8 +179,10 @@ try {
   const afterServerSyncDb = JSON.parse(await readFile(dbFile, 'utf8'));
   assert.equal(afterServerSyncDb.orders.length, beforeServerSyncOrders + 1);
   assert.equal(afterServerSyncDb.orders.filter((order) => order.checkoutRequestId === checkoutRequestId).length, 1);
-  const afterServerSyncVariant = afterServerSyncDb.products.find((product) => product.id === offlineProduct.id)!
-    .variants.find((variant) => variant.id === offlineProduct.variants[0].id)!;
+  const afterServerSyncProduct = afterServerSyncDb.products.find((product) => product.id === offlineProduct.id);
+  assert.ok(afterServerSyncProduct, 'Offline checkout product must remain in the server database after sync.');
+  const afterServerSyncVariant = afterServerSyncProduct.variants.find((variant) => variant.id === offlineProduct.variants[0].id);
+  assert.ok(afterServerSyncVariant, 'Offline checkout variant must remain in the server database after sync.');
   assert.equal(afterServerSyncVariant.inventoryQty, beforeServerSyncStock - 1, 'Server sync must deduct stock exactly once.');
   assert.equal(afterServerSyncDb.itemLedger.filter((entry) =>
     entry.productId === offlineProduct.id && entry.variantId === offlineProduct.variants[0].id && entry.type === 'sale'
