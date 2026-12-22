@@ -1,6 +1,14 @@
 import { OpfsSqliteWorkerClient } from '../src/lib/opfs-sqlite-worker-client.ts';
 import { IndexedDbDeviceIdentityStore } from '../src/lib/indexeddb-device-identity-store.ts';
 import { createTenantDatabaseIdentity, getOrCreateDeviceId } from '../src/lib/tenant-device-identity.ts';
+import {
+  acknowledgeLocalSyncEvent,
+  commitLocalMutation,
+  getLocalRecord,
+  initializeLocalPosSchema,
+  listPendingSyncEvents,
+} from '../src/lib/local-pos-database.ts';
+import type { SyncEvent } from '../src/lib/offline-sync-contract.ts';
 
 const output = document.querySelector<HTMLOutputElement>('#result');
 if (!output) throw new Error('Test result output is missing.');
@@ -48,6 +56,7 @@ async function run(): Promise<void> {
       const client = new OpfsSqliteWorkerClient();
       await client.open(identity);
       clients.push(client);
+      await initializeLocalPosSchema(client);
     }
 
     stage = 'creating tenant/device isolation probe tables';
@@ -80,14 +89,78 @@ async function run(): Promise<void> {
           ['tenant-device-marker', expectedMarkers[index]!],
         );
       }
-      output!.dataset.status = 'written';
-      output!.textContent = 'written';
-    } else if (allMatch) {
-      output!.dataset.status = 'persisted';
-      output!.textContent = 'persisted';
-    } else {
+    } else if (!allMatch) {
       throw new Error('Tenant/device databases contain missing, mixed, or cross-contaminated marker values.');
     }
+
+    stage = 'verifying durable local POS records and outbox';
+    const orderEvent: SyncEvent<{ displayId: string; totalMmk: number }> = {
+      eventId: '123e4567-e89b-42d3-a456-426614174020',
+      tenantId: identities[0]!.tenantId,
+      deviceId: identities[0]!.deviceId,
+      actorId: identities[0]!.actorId,
+      aggregateType: 'order',
+      aggregateId: 'browser-test-order-1',
+      operation: 'create',
+      baseRevision: 0,
+      occurredAt: '2026-12-22T00:00:00.000Z',
+      payload: { displayId: 'BROWSER-TEST-001', totalMmk: 12500 },
+    };
+
+    let localOrder = await getLocalRecord<{ displayId: string; totalMmk: number }>(
+      clients[0]!, orderEvent.tenantId, 'order', orderEvent.aggregateId,
+    );
+    const hadLocalOrder = Boolean(localOrder);
+    if (!localOrder) {
+      await commitLocalMutation(clients[0]!, identities[0]!, orderEvent);
+      localOrder = await getLocalRecord<{ displayId: string; totalMmk: number }>(
+        clients[0]!, orderEvent.tenantId, 'order', orderEvent.aggregateId,
+      );
+    }
+    if (!localOrder || localOrder.payload.displayId !== orderEvent.payload.displayId ||
+        localOrder.payload.totalMmk !== orderEvent.payload.totalMmk || localOrder.localRevision !== 1) {
+      throw new Error('Local order record did not persist with the expected tenant-scoped payload.');
+    }
+
+    const pending = await listPendingSyncEvents<{ displayId: string; totalMmk: number }>(
+      clients[0]!, orderEvent.tenantId,
+    );
+    if (!pending.some((event) => event.eventId === orderEvent.eventId)) {
+      throw new Error('Local order outbox event was not persisted as pending.');
+    }
+
+    let wrongTenantReceiptRejected = false;
+    try {
+      await acknowledgeLocalSyncEvent(clients[0]!, {
+        eventId: orderEvent.eventId,
+        tenantId: 'another-tenant',
+        acceptedRevision: 1,
+      });
+    } catch {
+      wrongTenantReceiptRejected = true;
+    }
+    if (!wrongTenantReceiptRejected) throw new Error('Outbox accepted a receipt from another tenant.');
+
+    const isolatedRecordA = await getLocalRecord(clients[1]!, orderEvent.tenantId, 'order', orderEvent.aggregateId);
+    const isolatedRecordB = await getLocalRecord(clients[2]!, orderEvent.tenantId, 'order', orderEvent.aggregateId);
+    if (isolatedRecordA || isolatedRecordB) {
+      throw new Error('Local POS record leaked across device or tenant database boundaries.');
+    }
+
+    let duplicateRejected = false;
+    try {
+      await commitLocalMutation(clients[0]!, identities[0]!, orderEvent);
+    } catch {
+      duplicateRejected = true;
+    }
+    if (!duplicateRejected) throw new Error('Duplicate outbox event ID was not rejected atomically.');
+    const afterDuplicate = await getLocalRecord(clients[0]!, orderEvent.tenantId, 'order', orderEvent.aggregateId);
+    if (afterDuplicate?.localRevision !== 1) {
+      throw new Error('Rejected duplicate event changed the local POS record.');
+    }
+
+    output!.dataset.status = hadLocalOrder ? 'persisted' : 'written';
+    output!.textContent = hadLocalOrder ? 'persisted' : 'written';
   } catch (error) {
     throw new Error(`${stage}: ${error instanceof Error ? error.message : 'Unknown SQLite error.'}`);
   } finally {

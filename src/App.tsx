@@ -60,6 +60,7 @@ import { ReceiptModal } from './components/ReceiptModal';
 import { IndexedDbDeviceIdentityStore } from './lib/indexeddb-device-identity-store';
 import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-device-identity';
 import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
+import { initializeLocalPosSchema } from './lib/local-pos-database';
 
 type NavSection =
   | 'pos'
@@ -267,6 +268,7 @@ export default function App() {
           await closeClient();
           return;
         }
+        await initializeLocalPosSchema(client);
         await client.exec(
           'CREATE TABLE IF NOT EXISTS _akt_mm_local_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
         );
