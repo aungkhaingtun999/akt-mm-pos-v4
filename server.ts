@@ -4142,7 +4142,9 @@ export async function startServer() {
       return;
     }
     if (replay.kind === 'replay') {
-      const acceptedChange = appendTenantSyncChange(db, {
+      const acceptedChange = (db.tenantSyncChanges || []).find(
+        (change) => change.tenantId === tenant.id && change.eventId === requestId,
+      ) || appendTenantSyncChange(db, {
         tenantId: tenant.id, eventId: requestId, aggregateType: 'order', aggregateId: replay.order.id,
         operation: 'create', actorId: replay.order.cashierId || auth.id, actorRole: auth.role,
         occurredAt: replay.order.createdAt, payload: replay.order,
