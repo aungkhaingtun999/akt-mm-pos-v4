@@ -5,7 +5,8 @@ export type SyncAggregateType =
   | 'customer'
   | 'shift'
   | 'expense'
-  | 'staff';
+  | 'staff'
+  | 'table';
 
 export type SyncOperation = 'create' | 'update' | 'delete';
 
