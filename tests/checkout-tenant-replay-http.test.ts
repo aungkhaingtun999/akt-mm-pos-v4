@@ -472,6 +472,56 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.ok(customerFeed.changes?.some((change) => change.aggregateType === 'customer' && change.aggregateId === offlineCustomerId && change.operation === 'create'));
     assert.ok(customerFeed.changes?.some((change) => change.aggregateType === 'customer' && change.aggregateId === offlineCustomerId && change.operation === 'update'));
     assert.ok(customerFeed.changes?.some((change) => change.aggregateType === 'customer_credit' && change.eventId === creditEvent));
+
+    const expenseEvent = 'caca0004-4444-4444-8444-444444444444';
+    const beforeExpenseRevision = JSON.parse(await readFile(databasePath, 'utf8')).tenantSyncRevisions?.[tenantA.id] || 0;
+    const expenseBody = {
+      tenantId: tenantA.id, category: 'utilities', title: 'Offline Internet Service',
+      amountMmk: 12000, paidFromCashDrawer: false, syncEventId: expenseEvent,
+    };
+    const expenseResponse = await fetch(`${baseUrl}/api/expenses`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(expenseBody),
+    });
+    assert.equal(expenseResponse.status, 201, 'Manager must be able to upload an offline non-cash expense.');
+    const expenseResult = await expenseResponse.json() as {
+      expense?: { id: string; amountMmk: number; paidFromCashDrawer: boolean };
+      syncReceipt?: { eventId: string; tenantId: string; acceptedRevision: number };
+    };
+    assert.equal(expenseResult.expense?.id, `exp_${expenseEvent}`);
+    assert.equal(expenseResult.expense?.amountMmk, 12000);
+    assert.equal(expenseResult.expense?.paidFromCashDrawer, false);
+    assert.equal(expenseResult.syncReceipt?.eventId, expenseEvent);
+
+    const replayExpense = await fetch(`${baseUrl}/api/expenses`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(expenseBody),
+    });
+    assert.equal(replayExpense.status, 200, 'Exact expense retry must return the original expense without double recording.');
+    const replayExpenseResult = await replayExpense.json() as typeof expenseResult;
+    assert.equal(replayExpenseResult.expense?.id, expenseResult.expense?.id);
+    assert.deepEqual(replayExpenseResult.syncReceipt, expenseResult.syncReceipt);
+
+    const conflictingExpense = await fetch(`${baseUrl}/api/expenses`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...expenseBody, amountMmk: 13000 }),
+    });
+    assert.equal(conflictingExpense.status, 409, 'Changed expense amount under the same event ID must be rejected.');
+
+    const expenseFeedResponse = await fetch(
+      `${baseUrl}/api/sync/changes?cursor=${beforeExpenseRevision}&limit=200`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    assert.equal(expenseFeedResponse.status, 200);
+    const expenseFeed = await expenseFeedResponse.json() as {
+      changes?: Array<{ aggregateType: string; aggregateId: string; eventId: string }>;
+    };
+    assert.ok(expenseFeed.changes?.some((change) =>
+      change.aggregateType === 'expense' && change.aggregateId === expenseResult.expense?.id && change.eventId === expenseEvent
+    ), 'Authorized tenant staff must receive the accepted expense through downsync.');
   } finally {
     if (server?.listening) {
       await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
