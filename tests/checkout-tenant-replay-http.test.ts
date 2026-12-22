@@ -335,6 +335,31 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(shiftCloseResult.shift?.varianceMmk, -1000);
     assert.equal(shiftCloseResult.syncReceipt?.tenantId, tenantA.id);
     assert.ok((shiftCloseResult.syncReceipt?.acceptedRevision || 0) > (shiftOpenResult.syncReceipt?.acceptedRevision || 0));
+
+    const exactCloseReplay = await fetch(`${baseUrl}/api/shifts/${openedShiftId}/close`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ actualCashMmk: 124000 }),
+    });
+    assert.equal(exactCloseReplay.status, 200, 'exact same-actor close retry must replay the accepted reconciliation');
+    const exactCloseReplayResult = await exactCloseReplay.json() as {
+      idempotentReplay?: boolean;
+      syncReceipt?: { eventId?: string; acceptedRevision?: number };
+    };
+    assert.equal(exactCloseReplayResult.idempotentReplay, true);
+    assert.equal(exactCloseReplayResult.syncReceipt?.eventId, shiftCloseResult.syncReceipt?.eventId);
+    assert.equal(exactCloseReplayResult.syncReceipt?.acceptedRevision, shiftCloseResult.syncReceipt?.acceptedRevision);
+
+    const beforeConflictingClose = await readFile(databasePath, 'utf8');
+    const conflictingClose = await fetch(`${baseUrl}/api/shifts/${openedShiftId}/close`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ actualCashMmk: 123000 }),
+    });
+    assert.equal(conflictingClose.status, 409, 'a different closing count must not overwrite accepted reconciliation');
+    assert.equal(await readFile(databasePath, 'utf8'), beforeConflictingClose,
+      'conflicting close retry must not mutate the accepted shift or feed revision');
+
     const shiftCloseFeedResponse = await fetch(
       `${baseUrl}/api/sync/changes?cursor=${shiftOpenResult.syncReceipt?.acceptedRevision || 0}&limit=200`,
       { headers: { authorization: `Bearer ${token}` } },
