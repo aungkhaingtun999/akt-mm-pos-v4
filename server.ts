@@ -5054,7 +5054,44 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, order.tenantId, res)) return;
-    const body = req.body as { kitchenStatus?: KitchenStatus; status?: OrderStatus };
+    const body = req.body as {
+      kitchenStatus?: KitchenStatus;
+      status?: OrderStatus;
+      baseKitchenStatus?: KitchenStatus;
+      syncEventId?: string;
+    };
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId) ||
+          !body.kitchenStatus || !body.baseKitchenStatus ||
+          !['pending', 'preparing', 'ready', 'served'].includes(body.kitchenStatus) ||
+          !['pending', 'preparing', 'ready', 'served'].includes(body.baseKitchenStatus)) {
+        res.status(400).json({ error: 'Kitchen status sync requires a UUID, base status, and target status.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        orderId: order.id, tenantId: order.tenantId,
+        baseKitchenStatus: body.baseKitchenStatus, kitchenStatus: body.kitchenStatus,
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === order.tenantId && change.eventId === syncEventId
+      );
+      if (previous) {
+        if (previous.aggregateType !== 'order' || previous.actorId !== auth.id ||
+            previous.aggregateId !== order.id || previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Kitchen status event ID was reused with different details, domain, or actor.' }); return;
+        }
+        res.status(200).json({
+          order, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: order.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+      if ((order.kitchenStatus || 'pending') !== body.baseKitchenStatus) {
+        res.status(409).json({ error: `Kitchen status changed on another device (expected ${body.baseKitchenStatus}, current ${order.kitchenStatus || 'pending'}). Review before retrying.` });
+        return;
+      }
+    }
 
     // Refunds and exchanges must use the dedicated endpoint so refundedItems,
     // settlement, permissions, and stock restocking are processed exactly once.
@@ -5085,8 +5122,25 @@ export async function startServer() {
       });
     }
 
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: order.tenantId, eventId: syncEventId, aggregateType: 'order',
+        aggregateId: order.id, operation: 'update', actorId: auth.id, actorRole: auth.role,
+        occurredAt: new Date().toISOString(), payload: order, payloadFingerprint: requestFingerprint,
+      });
+      if (body.kitchenStatus === 'served' && order.tableId) {
+        const servedTable = db.tables.find((item) => item.id === order.tableId && item.tenantId === order.tenantId);
+        if (servedTable) appendTenantSyncChange(db, {
+          tenantId: order.tenantId, eventId: `${syncEventId}:table:${servedTable.id}`,
+          aggregateType: 'table', aggregateId: servedTable.id, operation: 'update',
+          actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: servedTable,
+        });
+      }
+      syncReceipt = { eventId: syncEventId, tenantId: order.tenantId, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.json({ order });
+    res.json({ order, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.patch('/api/tables/:id', (req: AuthenticatedRequest, res) => {
