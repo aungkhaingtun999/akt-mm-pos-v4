@@ -2448,6 +2448,10 @@ export async function startServer() {
         const customer = projected.customers.find((item) => item.id === change.aggregateId);
         return customer ? { ...change, payload: customer } : null;
       }
+      if (change.aggregateType === 'customer_credit') {
+        const transaction = projected.creditTransactions.find((item) => item.id === change.aggregateId);
+        return transaction ? { ...change, payload: transaction } : null;
+      }
       if (change.aggregateType === 'shift') {
         const shift = projected.shifts.find((item) => item.id === change.aggregateId);
         return shift ? { ...change, payload: shift } : null;
@@ -2470,7 +2474,7 @@ export async function startServer() {
       nextCursor: page.nextCursor,
       latestRevision: page.latestRevision,
       hasMore: page.hasMore,
-      supportedAggregates: ['order', 'product', 'stock_movement', 'customer', 'shift', 'table', 'approval_request'],
+      supportedAggregates: ['order', 'product', 'stock_movement', 'customer', 'shift', 'table', 'approval_request', 'customer_credit'],
     });
   });
 
