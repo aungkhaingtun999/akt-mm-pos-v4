@@ -19,6 +19,7 @@ import type { SyncEvent } from '../src/lib/offline-sync-contract.ts';
 import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout } from '../src/lib/offline-checkout.ts';
 import { acknowledgePendingOfflineInventoryApproval, listPendingOfflineInventoryApprovals, queuePendingOfflineInventoryApproval } from '../src/lib/offline-inventory-approvals.ts';
 import { acknowledgePendingOfflineCustomerCommand, listPendingOfflineCustomerCommands, queuePendingOfflineCustomerCommand } from '../src/lib/offline-customer-commands.ts';
+import { acknowledgePendingOfflineExpense, listPendingOfflineExpenses, queuePendingOfflineExpense } from '../src/lib/offline-expenses.ts';
 import {
   getLocalBootstrapSnapshot,
   initializeLocalBootstrapSnapshotSchema,
@@ -268,6 +269,29 @@ async function run(): Promise<void> {
     });
     if ((await listPendingOfflineCustomerCommands(clients[0]!, identities[0]!)).length !== 0) {
       throw new Error('Acknowledged customer command remained in the private pending queue.');
+    }
+    const pendingExpense = {
+      eventId: crypto.randomUUID(),
+      tenantId: identities[0]!.tenantId,
+      aggregateId: `exp_${crypto.randomUUID()}`,
+      occurredAt: new Date().toISOString(),
+      expense: {
+        category: 'utilities' as const, title: 'Offline Browser Internet Expense',
+        amountMmk: 5000, paidFromCashDrawer: false as const,
+      },
+    };
+    await queuePendingOfflineExpense(clients[0]!, identities[0]!, pendingExpense);
+    const ownerPendingExpenses = await listPendingOfflineExpenses(clients[0]!, identities[0]!);
+    const cashierPendingExpenses = await listPendingOfflineExpenses(clients[0]!, sameDeviceCashier);
+    if (ownerPendingExpenses.length !== 1 || ownerPendingExpenses[0]?.eventId !== pendingExpense.eventId ||
+        cashierPendingExpenses.length !== 0) {
+      throw new Error('Offline expense command was not isolated to its authorized actor on the shared device.');
+    }
+    await acknowledgePendingOfflineExpense(clients[0]!, identities[0]!, pendingExpense.eventId, {
+      eventId: pendingExpense.eventId, tenantId: identities[0]!.tenantId, acceptedRevision: 1,
+    });
+    if ((await listPendingOfflineExpenses(clients[0]!, identities[0]!)).length !== 0) {
+      throw new Error('Acknowledged offline expense remained in the private pending queue.');
     }
     const actorAEvent: SyncEvent<{ marker: string }> = {
       eventId: crypto.randomUUID(),
