@@ -20,6 +20,7 @@ import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePe
 import { acknowledgePendingOfflineInventoryApproval, listPendingOfflineInventoryApprovals, queuePendingOfflineInventoryApproval } from '../src/lib/offline-inventory-approvals.ts';
 import { acknowledgePendingOfflineCustomerCommand, listPendingOfflineCustomerCommands, queuePendingOfflineCustomerCommand } from '../src/lib/offline-customer-commands.ts';
 import { acknowledgePendingOfflineExpense, listPendingOfflineExpenses, queuePendingOfflineExpense } from '../src/lib/offline-expenses.ts';
+import { acknowledgePendingOfflineFloorCommand, listPendingOfflineFloorCommands, queuePendingOfflineFloorCommand } from '../src/lib/offline-floor-commands.ts';
 import {
   getLocalBootstrapSnapshot,
   initializeLocalBootstrapSnapshotSchema,
@@ -292,6 +293,38 @@ async function run(): Promise<void> {
     });
     if ((await listPendingOfflineExpenses(clients[0]!, identities[0]!)).length !== 0) {
       throw new Error('Acknowledged offline expense remained in the private pending queue.');
+    }
+    const pendingHeldTicket = {
+      eventId: crypto.randomUUID(),
+      tenantId: identities[0]!.tenantId,
+      aggregateId: `hold_${crypto.randomUUID()}`,
+      operation: 'create' as const,
+      occurredAt: new Date().toISOString(),
+      command: {
+        commandType: 'held_ticket_create' as const,
+        ticket: {
+          tenantId: identities[0]!.tenantId, label: 'Private offline held ticket',
+          customerName: 'Browser Guest', discountMmk: 0,
+          items: [{
+            cartKey: 'browser-held-line', productId: 'browser-product', variantId: 'browser-variant',
+            title: 'Browser Product', variantTitle: 'Default', sku: 'BROWSER-1',
+            unitPriceMmk: 1000, quantity: 1, modifiers: [],
+          }],
+        },
+      },
+    };
+    await queuePendingOfflineFloorCommand(clients[0]!, identities[0]!, pendingHeldTicket);
+    const ownerPendingFloor = await listPendingOfflineFloorCommands(clients[0]!, identities[0]!);
+    const cashierPendingFloor = await listPendingOfflineFloorCommands(clients[0]!, sameDeviceCashier);
+    if (ownerPendingFloor.length !== 1 || ownerPendingFloor[0]?.eventId !== pendingHeldTicket.eventId ||
+        cashierPendingFloor.length !== 0) {
+      throw new Error('Offline held ticket was not private to its authenticated actor on the shared device.');
+    }
+    await acknowledgePendingOfflineFloorCommand(clients[0]!, identities[0]!, pendingHeldTicket.eventId, {
+      eventId: pendingHeldTicket.eventId, tenantId: identities[0]!.tenantId, acceptedRevision: 1,
+    });
+    if ((await listPendingOfflineFloorCommands(clients[0]!, identities[0]!)).length !== 0) {
+      throw new Error('Acknowledged offline held ticket remained in the private pending queue.');
     }
     const actorAEvent: SyncEvent<{ marker: string }> = {
       eventId: crypto.randomUUID(),
