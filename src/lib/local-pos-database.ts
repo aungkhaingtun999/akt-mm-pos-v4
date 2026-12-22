@@ -103,6 +103,15 @@ export async function initializeLocalPosSchema(client: OpfsSqliteWorkerClient): 
         AND o.aggregate_type = r.aggregate_type
         AND o.aggregate_id = r.aggregate_id
        WHERE o.status = 'pending'
+         AND o.event_id = (
+           SELECT latest.event_id FROM local_sync_outbox latest
+           WHERE latest.tenant_id = r.tenant_id
+             AND latest.aggregate_type = r.aggregate_type
+             AND latest.aggregate_id = r.aggregate_id
+             AND latest.status = 'pending'
+           ORDER BY latest.occurred_at DESC, latest.event_id DESC
+           LIMIT 1
+         )
        ON CONFLICT (tenant_id, device_id, actor_id, aggregate_type, aggregate_id)
        DO UPDATE SET payload_json = excluded.payload_json,
                      local_revision = excluded.local_revision,
