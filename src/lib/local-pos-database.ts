@@ -454,7 +454,7 @@ export async function acknowledgeLocalSyncEventForIdentity(
   await client.exec('BEGIN IMMEDIATE');
   try {
     const rows = await client.select<SqlRow>(
-      'SELECT tenant_id, device_id, actor_id, base_revision, status, acknowledged_revision FROM local_sync_outbox WHERE event_id = ?',
+      'SELECT tenant_id, device_id, actor_id, aggregate_type, aggregate_id, base_revision, status, acknowledged_revision FROM local_sync_outbox WHERE event_id = ?',
       [receipt.eventId],
     );
     const row = rows[0];
@@ -480,13 +480,7 @@ export async function acknowledgeLocalSyncEventForIdentity(
     if (removePrivatePendingRecord) {
       await client.exec(
         'DELETE FROM local_pending_records WHERE tenant_id = ? AND device_id = ? AND actor_id = ? AND aggregate_type = ? AND aggregate_id = ?',
-        [identity.tenantId, identity.deviceId, identity.actorId, rows[0] ? String((await client.select<SqlRow>(
-          'SELECT aggregate_type FROM local_sync_outbox WHERE event_id = ?',
-          [receipt.eventId],
-        ))[0]?.aggregate_type || '') : '', rows[0] ? String((await client.select<SqlRow>(
-          'SELECT aggregate_id FROM local_sync_outbox WHERE event_id = ?',
-          [receipt.eventId],
-        ))[0]?.aggregate_id || '') : ''],
+        [identity.tenantId, identity.deviceId, identity.actorId, String(row.aggregate_type), String(row.aggregate_id)],
       );
     }
     await client.exec('COMMIT');
