@@ -39,6 +39,10 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     const tenantB = initial.tenants.find((tenant) => tenant.id === 'ten_shwe_bistro');
     const maker = initial.staff.find((member) => member.id === 'stf_mm_mgr');
     assert.ok(tenantA && tenantB && maker, 'seed tenants and Tenant A staff must exist');
+    initial.tables.push({
+      id: 'tbl_http_sync_fixture', tenantId: tenantA.id,
+      label: 'Offline Sync Table', seats: 4, status: 'available',
+    });
 
     const makeBody = (tenantId: string, checkoutRequestId: string) => ({
       tenantId,
