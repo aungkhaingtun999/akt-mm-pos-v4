@@ -2420,7 +2420,7 @@ export async function startServer() {
     }
     const cursorRaw = typeof req.query.cursor === 'string' ? req.query.cursor : '0';
     const limitRaw = typeof req.query.limit === 'string' ? req.query.limit : '100';
-    if (!/^\\d+$/.test(cursorRaw) || !/^\\d+$/.test(limitRaw)) {
+    if (!/^\d+$/.test(cursorRaw) || !/^\d+$/.test(limitRaw)) {
       res.status(400).json({ error: 'Sync cursor and page size must be non-negative whole numbers.' });
       return;
     }
