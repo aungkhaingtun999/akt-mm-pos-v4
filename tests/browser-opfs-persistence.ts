@@ -117,6 +117,7 @@ async function run(): Promise<void> {
       operation: 'create',
       baseRevision: 0,
       occurredAt: '2026-12-22T00:00:00.000Z',
+      schemaVersion: 1,
       payload: { displayId: 'BROWSER-TEST-001', totalMmk: 12500 },
     };
 
@@ -214,6 +215,7 @@ async function run(): Promise<void> {
       tenantId: identities[0]!.tenantId, deviceId: identities[0]!.deviceId,
       actorId: identities[0]!.actorId, aggregateType: 'customer', aggregateId: `actor-a-customer-${crypto.randomUUID()}`,
       operation: 'create', baseRevision: 0, occurredAt: '2026-12-22T00:05:00.000Z',
+      schemaVersion: 1,
       payload: { marker: 'owner-private-pending' },
     };
     const actorBEvent: SyncEvent<{ marker: string }> = {
