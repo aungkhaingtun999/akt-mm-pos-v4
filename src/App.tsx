@@ -206,13 +206,13 @@ export default function App() {
     await fetchAuthStatus();
   }, [authToken, fetchAuthStatus]);
 
-  const fetchBootstrap = useCallback(async (syncCursorToCommit?: number): Promise<boolean> => {
+  const fetchBootstrap = useCallback(async (syncCursorToCommit?: number, quiet = false): Promise<boolean> => {
     if (!authToken) return false;
     let allowCachedFallback = true;
     try {
       setLoadError(null);
       setBootstrapOfflineEligible(false);
-      setLoading(true);
+      if (!quiet) setLoading(true);
       const res = await fetch('/api/bootstrap', {
         headers: { Authorization: `Bearer ${authToken}` },
       });
@@ -277,7 +277,7 @@ export default function App() {
       }
       return false;
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   }, [authToken, fetchAuthStatus]);
 
@@ -300,7 +300,7 @@ export default function App() {
         headers: { Authorization: `Bearer ${authToken}` },
       });
       if (response.status === 401) {
-        await fetchBootstrap();
+        await fetchBootstrap(undefined, true);
         return false;
       }
       if (!response.ok) throw new Error(`Tenant sync downlink failed (HTTP ${response.status}).`);
@@ -330,12 +330,12 @@ export default function App() {
     // A restored server database can legitimately have an older revision than
     // this device. Refresh the authenticated snapshot before resetting cursor.
     if (latestRevision < cursor) {
-      if (!await fetchBootstrap(latestRevision)) return false;
+      if (!await fetchBootstrap(latestRevision, true)) return false;
       nextCursor = latestRevision;
     } else if (hasVisibleChanges || latestRevision > cursor) {
       // The current application reads shared state from its authenticated
       // bootstrap snapshot. Refresh that snapshot before committing the cursor.
-      if (!await fetchBootstrap(nextCursor)) return false;
+      if (!await fetchBootstrap(nextCursor, true)) return false;
     }
 
     return true;
