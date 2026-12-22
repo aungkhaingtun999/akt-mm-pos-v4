@@ -468,6 +468,25 @@ export default function App() {
   }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
 
   useEffect(() => {
+    if (localDatabaseStatus !== 'ready' || !authUser || authUser.role === 'super_admin') {
+      setPendingOfflineInventoryApprovals([]);
+      return;
+    }
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      setPendingOfflineInventoryApprovals([]);
+      return;
+    }
+    let cancelled = false;
+    void listPendingOfflineInventoryApprovals(active.client, active.identity).then((pending) => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) setPendingOfflineInventoryApprovals(pending);
+    }).catch((error: unknown) => {
+      if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to read pending offline inventory approvals.');
+    });
+    return () => { cancelled = true; };
+  }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
     if (!bootstrapOfflineEligible || !authToken || !authUser || authUser.role === 'super_admin' || localDatabaseStatus !== 'ready') return;
     const active = localDatabaseRef.current;
     if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) return;
@@ -886,12 +905,87 @@ export default function App() {
     }
   };
 
-  const automaticSyncHandlerRef = useRef(handleSyncPendingCheckouts);
-  automaticSyncHandlerRef.current = handleSyncPendingCheckouts;
+  const handleSyncPendingInventoryApprovals = async (): Promise<void> => {
+    if (inventoryApprovalSyncInFlightRef.current) {
+      throw new Error('Inventory approval synchronization is already running on this device.');
+    }
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
+        active.identity.tenantId !== authUser.tenantId ||
+        active.identity.actorId !== authUser.id) {
+      throw new Error('Inventory approval sync requires the same authenticated tenant/staff account and ready local SQLite storage.');
+    }
+    inventoryApprovalSyncInFlightRef.current = true;
+    try {
+      const pending = await listPendingOfflineInventoryApprovals(active.client, active.identity);
+      for (const request of pending) {
+        let response: Response;
+        try {
+          response = await fetch('/api/inventory-approvals', {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({
+              action: request.action, tenantId: request.tenantId, productId: request.productId,
+              summary: request.summary, payload: request.payload, syncEventId: request.requestId,
+            }),
+          });
+        } catch {
+          throw Object.assign(
+            new Error(`Connection failed while syncing inventory approval ${request.requestId}. It remains safely stored as Pending Sync.`),
+            { retryable: true },
+          );
+        }
+        const json = await response.json().catch(() => ({})) as {
+          error?: string;
+          request?: { id?: string; tenantId?: string };
+          syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+        };
+        if (response.status === 401) {
+          await fetchBootstrap(undefined, true);
+          throw new Error('Your session expired while syncing an inventory approval. Sign in again; the request remains safely stored.');
+        }
+        if (!response.ok) {
+          const reason = json.error || `Server returned HTTP ${response.status}.`;
+          throw Object.assign(
+            new Error(`Inventory approval ${request.requestId} needs review (HTTP ${response.status}): ${reason}. Original request remains unchanged.`),
+            { retryable: response.status >= 500 },
+          );
+        }
+        if (!json.request || json.request.tenantId !== active.identity.tenantId ||
+            !json.syncReceipt || json.syncReceipt.eventId !== request.requestId ||
+            json.syncReceipt.tenantId !== active.identity.tenantId ||
+            typeof json.syncReceipt.acceptedRevision !== 'number' ||
+            !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+          throw new Error(`Server response for inventory approval ${request.requestId} did not include a matching request and sync receipt. The local item remains pending for a safe retry.`);
+        }
+        await acknowledgePendingOfflineInventoryApproval(active.client, active.identity, request.requestId, {
+          eventId: json.syncReceipt.eventId,
+          tenantId: json.syncReceipt.tenantId,
+          acceptedRevision: json.syncReceipt.acceptedRevision,
+        });
+        setPendingOfflineInventoryApprovals(await listPendingOfflineInventoryApprovals(active.client, active.identity));
+      }
+      if (pending.length > 0) {
+        await fetchInventoryApprovals();
+        await fetchBootstrap(undefined, true);
+      }
+    } finally {
+      inventoryApprovalSyncInFlightRef.current = false;
+    }
+  };
+
+  const handleSyncPendingOfflineWork = async (): Promise<Order[]> => {
+    const orders = await handleSyncPendingCheckouts();
+    await handleSyncPendingInventoryApprovals();
+    return orders;
+  };
+
+  const automaticSyncHandlerRef = useRef(handleSyncPendingOfflineWork);
+  automaticSyncHandlerRef.current = handleSyncPendingOfflineWork;
 
   useEffect(() => {
     if (!authToken || !authUser || authUser.role === 'super_admin' ||
-        localDatabaseStatus !== 'ready' || pendingOfflineCheckouts.length === 0) return;
+        localDatabaseStatus !== 'ready' || (pendingOfflineCheckouts.length === 0 && pendingOfflineInventoryApprovals.length === 0)) return;
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
 
     let cancelled = false;
@@ -937,7 +1031,7 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       clearRetry();
     };
-  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pendingOfflineCheckouts.length]);
+  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pendingOfflineCheckouts.length, pendingOfflineInventoryApprovals.length]);
 
   const handleHoldTicket = async (payload: {
     tenantId: string;
