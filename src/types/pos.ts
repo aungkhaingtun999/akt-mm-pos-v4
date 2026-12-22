@@ -556,6 +556,7 @@ export interface TenantSyncChange {
   actorRole: OperatorRole;
   occurredAt: string;
   payload: unknown;
+  payloadFingerprint?: string;
 }
 
 export interface PosDatabase {
