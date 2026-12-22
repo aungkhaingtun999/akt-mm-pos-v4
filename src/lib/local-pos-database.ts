@@ -56,6 +56,7 @@ const LOCAL_SCHEMA = `
     operation TEXT NOT NULL CHECK (operation IN ('create', 'update', 'delete')),
     base_revision INTEGER NOT NULL CHECK (base_revision >= 0),
     occurred_at TEXT NOT NULL,
+    schema_version INTEGER NOT NULL DEFAULT 1 CHECK (schema_version = 1),
     payload_json TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending'
       CHECK (status IN ('pending', 'in_flight', 'acknowledged')),
@@ -86,6 +87,10 @@ function parsePayload(value: unknown): unknown {
 /** Create the browser-local operational schema and recover interrupted sends. */
 export async function initializeLocalPosSchema(client: OpfsSqliteWorkerClient): Promise<void> {
   await client.exec(LOCAL_SCHEMA);
+  const outboxColumns = await client.select<SqlRow>('PRAGMA table_info(local_sync_outbox)');
+  if (!outboxColumns.some((column) => column.name === 'schema_version')) {
+    await client.exec('ALTER TABLE local_sync_outbox ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 1 CHECK (schema_version = 1)');
+  }
   await client.exec("UPDATE local_sync_outbox SET status = 'pending' WHERE status = 'in_flight'");
   // Migrate unaccepted records out of the shared accepted-data table. This is
   // safe to repeat and preserves each pending row's original actor/device scope.
@@ -160,7 +165,7 @@ async function commitLocalMutationInternal<TPayload>(
     if (allowExactRetry) {
       const existingRows = await client.select<SqlRow>(
         `SELECT tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
-                operation, base_revision, occurred_at, payload_json
+                operation, base_revision, occurred_at, schema_version, payload_json
          FROM local_sync_outbox WHERE event_id = ?`,
         [event.eventId],
       );
@@ -175,6 +180,7 @@ async function commitLocalMutationInternal<TPayload>(
           existing.operation === event.operation &&
           Number(existing.base_revision) === event.baseRevision &&
           existing.occurred_at === event.occurredAt &&
+          Number(existing.schema_version) === event.schemaVersion &&
           existing.payload_json === payloadJson;
         if (!exactMatch) {
           throw new Error('Conflicting retry: event ID already exists with different payload or identity.');
@@ -208,8 +214,8 @@ async function commitLocalMutationInternal<TPayload>(
     await client.exec(
       `INSERT INTO local_sync_outbox
         (event_id, tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
-         operation, base_revision, occurred_at, payload_json, status, attempts)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0)`,
+         operation, base_revision, occurred_at, schema_version, payload_json, status, attempts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0)`,
       [
         event.eventId,
         event.tenantId,
@@ -220,6 +226,7 @@ async function commitLocalMutationInternal<TPayload>(
         event.operation,
         event.baseRevision,
         event.occurredAt,
+        event.schemaVersion,
         payloadJson,
       ],
     );
@@ -319,7 +326,7 @@ export async function listPendingSyncEvents<TPayload = unknown>(
   }
   const rows = await client.select<SqlRow>(
     `SELECT event_id, tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
-            operation, base_revision, occurred_at, payload_json
+            operation, base_revision, occurred_at, schema_version, payload_json
      FROM local_sync_outbox
      WHERE tenant_id = ? AND status = 'pending'
      ORDER BY occurred_at, event_id
@@ -336,6 +343,7 @@ export async function listPendingSyncEvents<TPayload = unknown>(
     operation: row.operation as SyncEvent['operation'],
     baseRevision: Number(row.base_revision),
     occurredAt: String(row.occurred_at),
+    schemaVersion: Number(row.schema_version),
     payload: parsePayload(row.payload_json) as TPayload,
   }));
 }
@@ -417,6 +425,7 @@ export async function claimPendingSyncEvents<TPayload = unknown>(
       operation: row.operation as SyncEvent['operation'],
       baseRevision: Number(row.base_revision),
       occurredAt: String(row.occurred_at),
+      schemaVersion: Number(row.schema_version),
       payload: parsePayload(row.payload_json) as TPayload,
     }));
   } catch (error) {
