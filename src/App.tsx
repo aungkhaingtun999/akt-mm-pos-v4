@@ -1534,12 +1534,61 @@ export default function App() {
   };
 
   const handleAdvanceKitchen = async (orderId: string, kitchenStatus: KitchenStatus) => {
-    await fetch(`/api/orders/${orderId}/status`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify({ kitchenStatus }),
-    });
-    await fetchBootstrap();
+    const order = data?.orders.find((item) => item.id === orderId && item.tenantId === authUser?.tenantId);
+    if (!order) throw new Error('Order is not available in the authenticated tenant snapshot.');
+    const baseKitchenStatus = order.kitchenStatus || 'pending';
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineFloorCommand = {
+      eventId, tenantId: order.tenantId, aggregateId: order.id,
+      operation: 'update', occurredAt: new Date().toISOString(),
+      command: { commandType: 'order_kitchen_status', orderId, baseStatus: baseKitchenStatus, status: kitchenStatus },
+    };
+    const active = localDatabaseRef.current;
+    try {
+      const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+        method: 'PATCH', headers: authHeaders(),
+        body: JSON.stringify({ kitchenStatus, baseKitchenStatus, syncEventId: eventId }),
+      });
+      const json = await response.json().catch(() => ({})) as {
+        error?: string; syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (!response.ok) {
+        if (response.status < 500) throw new Error(json.error || `Kitchen status update rejected (HTTP ${response.status}).`);
+        throw Object.assign(new Error(json.error || 'Kitchen status service is unavailable.'), { retryable: true });
+      }
+      if (!json.syncReceipt || json.syncReceipt.eventId !== eventId ||
+          json.syncReceipt.tenantId !== order.tenantId ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' ||
+          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+        throw new Error('Kitchen status response did not include a matching sync receipt.');
+      }
+      if (active && active.identity.tenantId === order.tenantId && active.identity.actorId === authUser?.id) {
+        const queued = await listPendingOfflineFloorCommands(active.client, active.identity);
+        if (queued.some((item) => item.eventId === eventId)) {
+          await acknowledgePendingOfflineFloorCommand(active.client, active.identity, eventId, {
+            eventId, tenantId: order.tenantId, acceptedRevision: json.syncReceipt.acceptedRevision,
+          });
+          setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+        }
+      }
+      await fetchBootstrap(undefined, true);
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          active.identity.tenantId !== order.tenantId || active.identity.actorId !== authUser.id) throw error;
+      await queuePendingOfflineFloorCommand(active.client, active.identity, pending);
+      setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+      setData((previous) => previous ? {
+        ...previous,
+        orders: previous.orders.map((item) => item.id === orderId ? { ...item, kitchenStatus } : item),
+        tables: kitchenStatus === 'served' && order.tableId
+          ? previous.tables.map((item) => item.id === order.tableId ? { ...item, status: 'available', activeOrderId: undefined } : item)
+          : previous.tables,
+      } : previous);
+      setLocalDatabaseError('Kitchen status saved privately on this device. Server will validate it against the latest order state when online.');
+    }
   };
 
   const handleRefundOrder = async (
