@@ -8,6 +8,7 @@ on:
       - fix/plan-api-validation-20261214
       - feature/fifo-inventory-batches-expiry-20261217
       - feature/tenant-device-sqlite-sync-20261221
+      - feature/tenant-wide-offline-sync-20261222
   pull_request:
     branches:
       - main
