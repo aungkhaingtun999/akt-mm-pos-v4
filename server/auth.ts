@@ -225,6 +225,8 @@ export function sanitizeDatabaseForUser(
     return {
       ...db,
       refundIdempotencyRecords: undefined,
+      tenantSyncRevisions: undefined,
+      tenantSyncChanges: undefined,
       tenants: db.tenants.map((tenant) => ({ ...tenant, assignedPlan: planForTenant(tenant) })),
       locations: (db.locations || []),
       staff: db.staff.map(sanitizeStaff),
