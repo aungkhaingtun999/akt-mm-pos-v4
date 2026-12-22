@@ -373,6 +373,105 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     ), 'Maker must receive the approved product stock snapshot.');
     assert.ok(makerFeed.changes?.some((change) => change.aggregateType === 'stock_movement'),
       'Maker must receive the approved stock ledger movement.');
+
+    const customerCreateEvent = 'caca0001-1111-4111-8111-111111111111';
+    const beforeCustomerRevision = JSON.parse(await readFile(databasePath, 'utf8')).tenantSyncRevisions?.[tenantA.id] || 0;
+    const customerCreateBody = {
+      tenantId: tenantA.id, name: 'Offline Sync Customer', phone: '09123456789',
+      email: 'offline-sync@example.test', notes: 'Created while disconnected',
+      creditBalanceMmk: 5000, creditLimitMmk: 15000, syncEventId: customerCreateEvent,
+    };
+    const customerCreateResponse = await fetch(`${baseUrl}/api/customers`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(customerCreateBody),
+    });
+    assert.equal(customerCreateResponse.status, 201, 'Customer creation must accept a client-generated offline event ID.');
+    const customerCreateResult = await customerCreateResponse.json() as {
+      customer?: { id: string; tenantId: string; creditBalanceMmk: number };
+      syncReceipt?: { eventId: string; tenantId: string; acceptedRevision: number };
+    };
+    const offlineCustomerId = customerCreateResult.customer?.id;
+    assert.equal(offlineCustomerId, `cust_${customerCreateEvent}`, 'Customer ID must remain stable across offline retries.');
+    assert.equal(customerCreateResult.customer?.creditBalanceMmk, 5000);
+    assert.equal(customerCreateResult.syncReceipt?.eventId, customerCreateEvent);
+    assert.equal(customerCreateResult.syncReceipt?.tenantId, tenantA.id);
+
+    const replayCustomerCreate = await fetch(`${baseUrl}/api/customers`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(customerCreateBody),
+    });
+    assert.equal(replayCustomerCreate.status, 200, 'Exact customer create retry must return the original accepted customer.');
+    const replayCustomerResult = await replayCustomerCreate.json() as typeof customerCreateResult;
+    assert.equal(replayCustomerResult.customer?.id, offlineCustomerId);
+    assert.deepEqual(replayCustomerResult.syncReceipt, customerCreateResult.syncReceipt);
+
+    const changedCustomerCreate = await fetch(`${baseUrl}/api/customers`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...customerCreateBody, phone: '09999999999' }),
+    });
+    assert.equal(changedCustomerCreate.status, 409, 'Changed customer details under the same event ID must be rejected.');
+
+    const customerUpdateEvent = 'caca0002-2222-4222-8222-222222222222';
+    const customerUpdateResponse = await fetch(`${baseUrl}/api/customers/${encodeURIComponent(offlineCustomerId!)}`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Offline Sync Customer Updated', notes: 'Updated after reconnect', syncEventId: customerUpdateEvent }),
+    });
+    assert.equal(customerUpdateResponse.status, 200, 'Customer profile update must publish a sync receipt.');
+    const customerUpdateResult = await customerUpdateResponse.json() as {
+      customer?: { name: string };
+      syncReceipt?: { eventId: string; tenantId: string; acceptedRevision: number };
+    };
+    assert.equal(customerUpdateResult.customer?.name, 'Offline Sync Customer Updated');
+    assert.equal(customerUpdateResult.syncReceipt?.eventId, customerUpdateEvent);
+
+    const creditEvent = 'caca0003-3333-4333-8333-333333333333';
+    const creditResponse = await fetch(`${baseUrl}/api/customers/${encodeURIComponent(offlineCustomerId!)}/credit`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'repayment', amountMmk: 500, paymentChannel: 'kbzpay', note: 'Offline repayment after reconnect', syncEventId: creditEvent }),
+    });
+    assert.equal(creditResponse.status, 201, 'Customer credit repayment must be accepted with an idempotent sync event ID.');
+    const creditResult = await creditResponse.json() as {
+      customer?: { creditBalanceMmk: number };
+      transaction?: { id: string; amountMmk: number; balanceAfterMmk: number };
+      syncReceipt?: { eventId: string; tenantId: string; acceptedRevision: number };
+    };
+    assert.equal(creditResult.customer?.creditBalanceMmk, 4500);
+    assert.equal(creditResult.transaction?.balanceAfterMmk, 4500);
+    assert.equal(creditResult.syncReceipt?.eventId, creditEvent);
+
+    const replayCredit = await fetch(`${baseUrl}/api/customers/${encodeURIComponent(offlineCustomerId!)}/credit`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'repayment', amountMmk: 500, paymentChannel: 'kbzpay', note: 'Offline repayment after reconnect', syncEventId: creditEvent }),
+    });
+    assert.equal(replayCredit.status, 200, 'Exact credit retry must not charge the customer twice.');
+    const replayCreditResult = await replayCredit.json() as typeof creditResult;
+    assert.equal(replayCreditResult.transaction?.id, creditResult.transaction?.id);
+    assert.equal(replayCreditResult.customer?.creditBalanceMmk, 4500);
+
+    const conflictingCreditReplay = await fetch(`${baseUrl}/api/customers/${encodeURIComponent(offlineCustomerId!)}/credit`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'repayment', amountMmk: 600, paymentChannel: 'kbzpay', note: 'Changed amount', syncEventId: creditEvent }),
+    });
+    assert.equal(conflictingCreditReplay.status, 409, 'Changed amount under an accepted credit event ID must be rejected.');
+
+    const customerFeedResponse = await fetch(
+      `${baseUrl}/api/sync/changes?cursor=${beforeCustomerRevision}&limit=200`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    assert.equal(customerFeedResponse.status, 200);
+    const customerFeed = await customerFeedResponse.json() as {
+      changes?: Array<{ aggregateType: string; aggregateId: string; eventId: string; operation: string }>;
+    };
+    assert.ok(customerFeed.changes?.some((change) => change.aggregateType === 'customer' && change.aggregateId === offlineCustomerId && change.operation === 'create'));
+    assert.ok(customerFeed.changes?.some((change) => change.aggregateType === 'customer' && change.aggregateId === offlineCustomerId && change.operation === 'update'));
+    assert.ok(customerFeed.changes?.some((change) => change.aggregateType === 'customer_credit' && change.eventId === creditEvent));
   } finally {
     if (server?.listening) {
       await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
