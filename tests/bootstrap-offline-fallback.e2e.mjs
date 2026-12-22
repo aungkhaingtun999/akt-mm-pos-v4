@@ -110,13 +110,22 @@ try {
   await pendingPanel.getByText(checkoutRequestId, { exact: true }).waitFor();
   await pendingPanel.getByText('NOT SERVER ORDERS', { exact: true }).waitFor();
   assert.equal(await page.getByText(/Order .* completed\./).count(), 0, 'A locally queued checkout must not show completed-order feedback.');
-  assert.equal(abortedOrderRequests, 1, 'Exactly one server checkout request should be aborted by the test.');
-  assert.equal(mutations.length, 1, 'The only attempted mutation should be the deliberately aborted /api/orders request.');
+  assert.ok(abortedOrderRequests >= 1, 'The deliberately dropped checkout request must be observed.');
+  assert.equal(mutations.length, abortedOrderRequests, 'Every attempted mutation before reconnect must be an intercepted /api/orders retry.');
   console.log('E2E: POS network-loss checkout was saved locally as Pending Sync without a completed receipt.');
 
   // Auth is intentionally memory-only. Reload requires a fresh online login,
   // after which the same OPFS pending checkout must still be visible.
   await page.unroute('**/api/orders');
+  // Hold the first authenticated reconnect with a deterministic conflict so
+  // the pending intent can be checked across the following 401 transition.
+  await page.route('**/api/orders', async (route) => {
+    await route.fulfill({
+      status: 409,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: 'Test-only stock conflict; intent must remain pending.' }),
+    });
+  });
   await page.unroute('**/api/bootstrap');
   await page.reload({ waitUntil: 'commit' });
   await page.locator('input[placeholder*="Sign-In ID"]').waitFor();
@@ -141,7 +150,8 @@ try {
   assert.equal(await page.getByText(/Showing the last authenticated local snapshot/).count(), 0, 'A 401 must clear cached workspace data.');
   assert.equal(mutations.length, mutationCountBefore401, 'A 401 must not trigger another POS mutation.');
 
-  // Re-authenticate after the 401 and prove the durable pending intent remains.
+  // Re-authenticate after the 401 and allow the automatic retry to reach the server.
+  await page.unroute('**/api/orders');
   await page.unroute('**/api/bootstrap');
   await page.locator('input[placeholder*="Sign-In ID"]').fill(signInId);
   await page.locator('input[type="password"]').fill(password);
