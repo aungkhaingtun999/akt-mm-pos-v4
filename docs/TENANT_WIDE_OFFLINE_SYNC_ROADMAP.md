@@ -2,11 +2,25 @@
 
 ## Status and scope
 
-This document defines the implementation contract for tenant-wide offline operation. It is not a claim that the system is complete. PR #87 remains a draft foundation and is not merged or deployed.
+This document defines the implementation contract for tenant-wide offline operation. It is not a claim that the system is complete. PR #87 remains unchanged; PR #88 is the active Draft implementation and is not merged or deployed.
 
 Target repository: `aungkhaingtun999/akt-mm-pos-v4`
 
 Starting point: `feature/tenant-device-sqlite-sync-20261221` at `cf4efee180f5ee8c51442c73af4274f11fd1399a`.
+
+## Current implementation progress (22-12-2026)
+
+Current branch: `feature/tenant-wide-offline-sync-20261222`.
+
+- Local pending aggregate intents are separated into `local_pending_records`, scoped by tenant + device + actor; the OPFS regression scenario verifies same-device actor isolation.
+- Sync event contract now requires schema version 1, and the local outbox persists that version with a repeatable SQLite migration.
+- The server now persists tenant-scoped monotonic accepted revisions and an idempotent change feed in the same database snapshot as accepted checkout operations.
+- The existing authenticated `POST /api/orders` command publishes the accepted order plus related product, stock-movement, customer, shift, and table changes. It continues to use the established checkout pricing, stock, permission, and idempotency validation; no generic client-state patch endpoint was added.
+- Authenticated `GET /api/sync/changes` reads a bounded tenant cursor page and projects records through the current user's sanitized bootstrap permissions. Platform Super Admin is excluded from this endpoint and the private sync feed is omitted from Super Admin bootstrap.
+- The client polls the change feed while online and after reconnect. For now it refreshes the existing authenticated bootstrap snapshot rather than applying individual change records into each local aggregate table. The actor/device cursor and refreshed snapshot are committed together in one SQLite transaction.
+- Checkout sync receipts now accept the actual server-allocated revision rather than assuming every accepted event has revision 1.
+
+This is a working first downsync slice, not tenant-wide completion. Offline mutation/outbox wiring for inventory, customer/credit, expenses, shifts, tables, refunds, catalog approvals, and other domains is still outstanding. Individual change application, cursor-expiry recovery, complete permission tests, and full multi-device acceptance remain release blockers.
 
 ## Non-negotiable architecture
 
