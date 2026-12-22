@@ -39,6 +39,8 @@ export interface PendingOfflineCheckout {
   createdAt: string;
   /** Original checkout intent; the server must revalidate all prices, stock and permissions. */
   request: OfflineCheckoutRequest;
+  /** Last server/network rejection; metadata only, never changes the original checkout intent. */
+  lastSyncError?: { status: number | null; message: string; detectedAt: string };
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -135,6 +137,67 @@ export function createPendingOfflineCheckoutEvent(
 
 
 /** Persist a checkout intent and its outbox event atomically; exact retries are no-ops. */
+/** Persist a sync failure as review metadata without changing the original checkout intent or outbox event. */
+export async function recordPendingOfflineCheckoutSyncError(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  checkoutRequestId: string,
+  failure: { status: number | null; message: string },
+  detectedAt = new Date().toISOString(),
+): Promise<void> {
+  if (!UUID_PATTERN.test(checkoutRequestId)) throw new Error('Checkout request ID must be a UUID.');
+  if (failure.status !== null && (!Number.isSafeInteger(failure.status) || failure.status < 0 || failure.status > 599)) {
+    throw new Error('Sync failure status is invalid.');
+  }
+  const message = typeof failure.message === 'string' ? failure.message.trim().slice(0, 1000) : '';
+  if (!message || Number.isNaN(Date.parse(detectedAt))) throw new Error('Sync failure message and timestamp are required.');
+
+  await client.exec('BEGIN IMMEDIATE');
+  try {
+    const outboxRows = await client.select<Record<string, unknown>>(
+      `SELECT tenant_id, device_id, actor_id, aggregate_type, aggregate_id, operation, status
+       FROM local_sync_outbox WHERE event_id = ?`,
+      [checkoutRequestId],
+    );
+    const outbox = outboxRows[0];
+    if (!outbox || outbox.tenant_id !== identity.tenantId || outbox.device_id !== identity.deviceId ||
+        outbox.actor_id !== identity.actorId || outbox.aggregate_type !== 'order' ||
+        outbox.aggregate_id !== checkoutRequestId || outbox.operation !== 'create' || outbox.status !== 'pending') {
+      throw new Error('Only this authenticated actor/device pending checkout can receive sync failure metadata.');
+    }
+
+    const rows = await client.select<Record<string, unknown>>(
+      `SELECT payload_json FROM local_pos_records
+       WHERE tenant_id = ? AND aggregate_type = 'order' AND aggregate_id = ?`,
+      [identity.tenantId, checkoutRequestId],
+    );
+    const row = rows[0];
+    if (!row || typeof row.payload_json !== 'string') throw new Error('Pending checkout local record is missing.');
+    let payload: Record<string, unknown>;
+    try { payload = JSON.parse(row.payload_json) as Record<string, unknown>; }
+    catch { throw new Error('Pending checkout local record contains invalid JSON.'); }
+    if (payload.kind !== 'pending_offline_checkout' || payload.status !== 'pending_sync' ||
+        payload.checkoutRequestId !== checkoutRequestId || payload.tenantId !== identity.tenantId ||
+        payload.actorId !== identity.actorId || payload.deviceId !== identity.deviceId) {
+      throw new Error('Pending checkout local record identity or state is invalid.');
+    }
+
+    const updated = {
+      ...payload,
+      lastSyncError: { status: failure.status, message, detectedAt },
+    };
+    await client.exec(
+      `UPDATE local_pos_records SET payload_json = ?, local_revision = local_revision + 1, updated_at = ?
+       WHERE tenant_id = ? AND aggregate_type = 'order' AND aggregate_id = ?`,
+      [JSON.stringify(updated), detectedAt, identity.tenantId, checkoutRequestId],
+    );
+    await client.exec('COMMIT');
+  } catch (error) {
+    try { await client.exec('ROLLBACK'); } catch { /* preserve the original failure */ }
+    throw error;
+  }
+}
+
 export async function queuePendingOfflineCheckout(
   client: OpfsSqliteWorkerClient,
   identity: TenantDatabaseIdentity,

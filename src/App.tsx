@@ -62,7 +62,7 @@ import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-
 import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
 import { initializeLocalPosSchema } from './lib/local-pos-database';
 import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot } from './lib/local-bootstrap-snapshot';
-import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout, type PendingOfflineCheckout } from './lib/offline-checkout';
+import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout, recordPendingOfflineCheckoutSyncError, type PendingOfflineCheckout } from './lib/offline-checkout';
 
 type NavSection =
   | 'pos'
@@ -642,6 +642,11 @@ export default function App() {
           body: JSON.stringify(checkout.request),
         });
       } catch {
+        await recordPendingOfflineCheckoutSyncError(active.client, active.identity, checkout.checkoutRequestId, {
+          status: null,
+          message: 'Connection failed. Reconnect and retry; the original checkout intent is unchanged.',
+        });
+        setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
         throw new Error(`Connection failed while syncing checkout ${checkout.checkoutRequestId}. It remains safely stored as Pending Sync.`);
       }
       const json = await response.json().catch(() => ({})) as {
@@ -654,7 +659,13 @@ export default function App() {
         throw new Error('Your session expired while syncing. Sign in again; the pending checkout remains safely stored on this device.');
       }
       if (!response.ok) {
-        throw new Error(`Checkout ${checkout.checkoutRequestId} remains Pending Sync: ${json.error || `server returned HTTP ${response.status}`}`);
+        const reason = json.error || `Server returned HTTP ${response.status}.`;
+        await recordPendingOfflineCheckoutSyncError(active.client, active.identity, checkout.checkoutRequestId, {
+          status: response.status,
+          message: reason,
+        });
+        setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+        throw new Error(`Checkout ${checkout.checkoutRequestId} needs review (HTTP ${response.status}): ${reason}. Original intent remains unchanged; no local order or payment was finalized.`);
       }
       if (!json.order || !json.syncReceipt ||
           json.syncReceipt.eventId !== checkout.checkoutRequestId ||

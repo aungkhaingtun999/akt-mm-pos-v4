@@ -1168,6 +1168,11 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       <div className="font-medium">{pending.request.customerName || 'Walk-in Customer'} · {pending.request.items.length} line(s)</div>
                       <div className="mt-0.5 break-all font-mono text-[10px]">{pending.checkoutRequestId}</div>
                       <div className="mt-0.5 text-[10px] text-amber-800">Saved {formatTimeShort(pending.createdAt)} · awaiting server validation</div>
+                      {pending.lastSyncError && (
+                        <div className="mt-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-800">
+                          <span className="font-semibold">Needs review{pending.lastSyncError.status === null ? ' · connection' : ` · HTTP ${pending.lastSyncError.status}`}:</span> {pending.lastSyncError.message}
+                        </div>
+                      )}
                     </li>
                   ))}
                 </ul>

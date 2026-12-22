@@ -94,3 +94,65 @@ test('rejects malformed request IDs and mismatched modifiers', () => {
     /modifiers are invalid/,
   );
 });
+
+
+test('records a server conflict as metadata without changing the original checkout request', async () => {
+  const { recordPendingOfflineCheckoutSyncError } = await import('../src/lib/offline-checkout.ts');
+  const originalPayload = {
+    kind: 'pending_offline_checkout',
+    status: 'pending_sync',
+    checkoutRequestId: request.checkoutRequestId,
+    tenantId: identity.tenantId,
+    actorId: identity.actorId,
+    deviceId: identity.deviceId,
+    createdAt,
+    request,
+  };
+  const statements: Array<{ sql: string; params?: unknown[] }> = [];
+  let selectCount = 0;
+  const client = {
+    exec: async (sql: string, params?: unknown[]) => { statements.push({ sql, params }); },
+    select: async () => {
+      selectCount += 1;
+      if (selectCount === 1) return [{
+        tenant_id: identity.tenantId, device_id: identity.deviceId, actor_id: identity.actorId,
+        aggregate_type: 'order', aggregate_id: request.checkoutRequestId, operation: 'create', status: 'pending',
+      }];
+      return [{ payload_json: JSON.stringify(originalPayload) }];
+    },
+  } as never;
+  await recordPendingOfflineCheckoutSyncError(client, identity, request.checkoutRequestId, {
+    status: 409, message: 'Stock changed; review this checkout.',
+  }, '2026-12-22T04:05:00.000Z');
+  const update = statements.find((entry) => entry.sql.includes('UPDATE local_pos_records'));
+  assert.ok(update);
+  const updated = JSON.parse(String(update.params?.[0])) as Record<string, unknown>;
+  assert.deepEqual(updated.request, request, 'the original checkout intent must remain byte-for-byte equivalent as data');
+  assert.deepEqual(updated.lastSyncError, {
+    status: 409,
+    message: 'Stock changed; review this checkout.',
+    detectedAt: '2026-12-22T04:05:00.000Z',
+  });
+  assert.equal(updated.status, 'pending_sync');
+  assert.equal(statements.at(-1)?.sql, 'COMMIT');
+});
+
+test('does not attach sync errors to another actor or an already acknowledged checkout', async () => {
+  const { recordPendingOfflineCheckoutSyncError } = await import('../src/lib/offline-checkout.ts');
+  const statements: string[] = [];
+  const client = {
+    exec: async (sql: string) => { statements.push(sql); },
+    select: async () => [{
+      tenant_id: identity.tenantId, device_id: identity.deviceId, actor_id: 'other-staff',
+      aggregate_type: 'order', aggregate_id: request.checkoutRequestId, operation: 'create', status: 'pending',
+    }],
+  } as never;
+  await assert.rejects(
+    recordPendingOfflineCheckoutSyncError(client, identity, request.checkoutRequestId, {
+      status: 409, message: 'Conflict',
+    }, createdAt),
+    /authenticated actor\/device/,
+  );
+  assert.ok(statements.includes('ROLLBACK'));
+  assert.equal(statements.some((sql) => sql.includes('UPDATE local_pos_records')), false);
+});
