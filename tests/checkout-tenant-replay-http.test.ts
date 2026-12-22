@@ -522,6 +522,82 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.ok(expenseFeed.changes?.some((change) =>
       change.aggregateType === 'expense' && change.aggregateId === expenseResult.expense?.id && change.eventId === expenseEvent
     ), 'Authorized tenant staff must receive the accepted expense through downsync.');
+
+    const heldTicketEvent = 'caca0005-5555-4555-8555-555555555555';
+    const beforeHeldTicketRevision = JSON.parse(await readFile(databasePath, 'utf8')).tenantSyncRevisions?.[tenantA.id] || 0;
+    const heldTicketBody = {
+      tenantId: tenantA.id, label: 'Offline held bill', customerName: 'Offline Guest',
+      discountMmk: 0, items: [{
+        cartKey: 'offline-held-line', productId: syncProduct.id, variantId: syncVariant.id,
+        title: syncProduct.name, variantTitle: syncVariant.variants[0]?.name || 'Default',
+        sku: syncVariant.sku, unitPriceMmk: 1000, quantity: 1, modifiers: [],
+      }],
+      syncEventId: heldTicketEvent,
+    };
+    const heldTicketResponse = await fetch(`${baseUrl}/api/held-tickets`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(heldTicketBody),
+    });
+    assert.equal(heldTicketResponse.status, 201, 'Held ticket must be accepted with a client-generated sync event ID.');
+    const heldTicketResult = await heldTicketResponse.json() as {
+      ticket?: { id: string; label: string };
+      syncReceipt?: { eventId: string; tenantId: string; acceptedRevision: number };
+    };
+    assert.equal(heldTicketResult.ticket?.id, `hold_${heldTicketEvent}`);
+    assert.equal(heldTicketResult.syncReceipt?.eventId, heldTicketEvent);
+
+    const heldTicketReplay = await fetch(`${baseUrl}/api/held-tickets`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(heldTicketBody),
+    });
+    assert.equal(heldTicketReplay.status, 200, 'Exact held ticket retry must not create a duplicate ticket.');
+    const heldTicketReplayResult = await heldTicketReplay.json() as typeof heldTicketResult;
+    assert.equal(heldTicketReplayResult.ticket?.id, heldTicketResult.ticket?.id);
+
+    const tableForSync = initial.tables.find((table) => table.tenantId === tenantA.id);
+    assert.ok(tableForSync, 'Tenant A must have a table fixture for conflict-aware sync.');
+    const tableEvent = 'caca0006-6666-4666-8666-666666666666';
+    const targetTableStatus = tableForSync.status === 'available' ? 'occupied' : 'available';
+    const tableUpdateResponse = await fetch(`${baseUrl}/api/tables/${encodeURIComponent(tableForSync.id)}`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ status: targetTableStatus, baseStatus: tableForSync.status, syncEventId: tableEvent }),
+    });
+    assert.equal(tableUpdateResponse.status, 200, 'Table status must accept a matching base status and return a sync receipt.');
+    const tableUpdateResult = await tableUpdateResponse.json() as {
+      table?: { id: string; status: string };
+      syncReceipt?: { eventId: string; tenantId: string; acceptedRevision: number };
+    };
+    assert.equal(tableUpdateResult.table?.status, targetTableStatus);
+    assert.equal(tableUpdateResult.syncReceipt?.eventId, tableEvent);
+
+    const staleTableEvent = 'caca0007-7777-4777-8777-777777777777';
+    const staleTableResponse = await fetch(`${baseUrl}/api/tables/${encodeURIComponent(tableForSync.id)}`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        status: tableForSync.status === 'available' ? 'billing' : 'occupied',
+        baseStatus: tableForSync.status, syncEventId: staleTableEvent,
+      }),
+    });
+    assert.equal(staleTableResponse.status, 409, 'A stale table base status must be rejected rather than overwriting another device change.');
+
+    const floorFeedResponse = await fetch(
+      `${baseUrl}/api/sync/changes?cursor=${beforeHeldTicketRevision}&limit=200`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    assert.equal(floorFeedResponse.status, 200);
+    const floorFeed = await floorFeedResponse.json() as {
+      changes?: Array<{ aggregateType: string; aggregateId: string; eventId: string }>;
+    };
+    assert.ok(floorFeed.changes?.some((change) =>
+      change.aggregateType === 'held_ticket' && change.aggregateId === heldTicketResult.ticket?.id && change.eventId === heldTicketEvent
+    ), 'Authorized tenant users must receive accepted held tickets through downsync.');
+    assert.ok(floorFeed.changes?.some((change) =>
+      change.aggregateType === 'table' && change.aggregateId === tableForSync.id && change.eventId === tableEvent
+    ), 'Authorized tenant users must receive accepted table status changes through downsync.');
   } finally {
     if (server?.listening) {
       await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
