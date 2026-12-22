@@ -326,6 +326,29 @@ async function run(): Promise<void> {
     if ((await listPendingOfflineFloorCommands(clients[0]!, identities[0]!)).length !== 0) {
       throw new Error('Acknowledged offline held ticket remained in the private pending queue.');
     }
+    const pendingKitchenStatus = {
+      eventId: crypto.randomUUID(),
+      tenantId: identities[0]!.tenantId,
+      aggregateId: 'browser-test-order',
+      operation: 'update' as const,
+      occurredAt: new Date().toISOString(),
+      command: {
+        commandType: 'order_kitchen_status' as const,
+        orderId: 'browser-test-order',
+        baseStatus: 'pending' as const,
+        status: 'preparing' as const,
+      },
+    };
+    await queuePendingOfflineFloorCommand(clients[0]!, identities[0]!, pendingKitchenStatus);
+    const ownerPendingKitchen = await listPendingOfflineFloorCommands(clients[0]!, identities[0]!);
+    const cashierPendingKitchen = await listPendingOfflineFloorCommands(clients[0]!, sameDeviceCashier);
+    if (ownerPendingKitchen.length !== 1 || ownerPendingKitchen[0]?.eventId !== pendingKitchenStatus.eventId ||
+        cashierPendingKitchen.length !== 0) {
+      throw new Error('Offline kitchen status intent was not private to its authenticated actor on the shared device.');
+    }
+    await acknowledgePendingOfflineFloorCommand(clients[0]!, identities[0]!, pendingKitchenStatus.eventId, {
+      eventId: pendingKitchenStatus.eventId, tenantId: identities[0]!.tenantId, acceptedRevision: 1,
+    });
     const actorAEvent: SyncEvent<{ marker: string }> = {
       eventId: crypto.randomUUID(),
       tenantId: identities[0]!.tenantId, deviceId: identities[0]!.deviceId,
