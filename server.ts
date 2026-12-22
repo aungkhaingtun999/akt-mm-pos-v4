@@ -4270,7 +4270,7 @@ export async function startServer() {
         });
         return;
       }
-    } else {
+    } else if (body.shiftId === undefined) {
       // Compatibility for older online clients. New POS clients always send
       // an explicit shift ID or null; legacy pending offline intents are
       // blocked by the client until their original shift is reviewed.
@@ -4278,6 +4278,9 @@ export async function startServer() {
         shift.tenantId === tenant.id && shift.status === 'open' &&
         (shift.cashierId === auth.id || (!shift.cashierId && shift.cashierName === auth.name))
       );
+    } else {
+      res.status(400).json({ error: 'Checkout shift ID must be a string or null.' });
+      return;
     }
 
     if ((body.discountMmk || 0) > 0 && !hasPermission(auth, 'applyDiscount')) {
