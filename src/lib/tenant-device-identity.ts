@@ -1,8 +1,11 @@
 import type { AuthUser } from '../types/pos.ts';
 
+export type IdFactory = () => string;
+
 export interface DeviceIdentityStore {
   get(key: string): Promise<string | null>;
   put(key: string, value: string): Promise<void>;
+  getOrCreate(key: string, create: IdFactory): Promise<string>;
 }
 
 export interface TenantDatabaseIdentity {
@@ -11,8 +14,6 @@ export interface TenantDatabaseIdentity {
   actorId: string;
   databaseFileName: string;
 }
-
-export type IdFactory = () => string;
 
 const DEVICE_ID_KEY = 'akt-mm:offline-device-id:v1';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
@@ -34,24 +35,22 @@ async function databaseFileName(tenantId: string, deviceId: string): Promise<str
 }
 
 /**
- * A device ID is browser-profile scoped and stored by the supplied durable store
- * (the production adapter will use IndexedDB, never localStorage).
+ * A device ID is browser-profile scoped and stored in durable IndexedDB.
+ * Atomic get-or-create prevents concurrent first-launch tabs from creating two IDs.
  */
 export async function getOrCreateDeviceId(
   store: DeviceIdentityStore,
   createId: IdFactory = () => globalThis.crypto.randomUUID(),
 ): Promise<string> {
-  const existing = await store.get(DEVICE_ID_KEY);
-  if (existing !== null) {
-    if (!UUID_PATTERN.test(existing)) throw new Error('Stored device identity is invalid; refusing to replace it silently.');
-    return existing;
+  const stored = await store.getOrCreate(DEVICE_ID_KEY, () => {
+    const created = createId();
+    if (!UUID_PATTERN.test(created)) throw new Error('Device ID factory must return a UUID.');
+    return created;
+  });
+  if (!UUID_PATTERN.test(stored)) {
+    throw new Error('Stored device identity is invalid; refusing to replace it silently.');
   }
-  const created = createId();
-  if (!UUID_PATTERN.test(created)) throw new Error('Device ID factory must return a UUID.');
-  await store.put(DEVICE_ID_KEY, created);
-  const confirmed = await store.get(DEVICE_ID_KEY);
-  if (confirmed !== created) throw new Error('Device identity could not be durably confirmed.');
-  return created;
+  return stored;
 }
 
 export async function createTenantDatabaseIdentity(
