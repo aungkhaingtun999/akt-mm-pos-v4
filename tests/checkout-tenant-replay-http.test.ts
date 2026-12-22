@@ -297,6 +297,7 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
         action: 'stock_adjustment', tenantId: tenantA.id, productId: syncProduct.id,
         summary: 'Offline sync feed stock adjustment test',
         payload: { productId: syncProduct.id, variantId: syncVariant.id, delta: 1, note: 'Sync feed integration test' },
+        syncEventId: 'abababab-abab-4bab-8bab-abababababab',
       }),
     });
     assert.equal(approvalResponse.status, 201, 'Maker must be able to submit an inventory approval request.');
@@ -308,6 +309,32 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.ok(approvalId, 'Maker approval request must be persisted.');
     assert.equal(approvalResult.syncReceipt?.tenantId, tenantA.id);
     assert.ok((approvalResult.syncReceipt?.acceptedRevision || 0) > beforeApprovalRevision);
+
+    const exactApprovalReplay = await fetch(`${baseUrl}/api/inventory-approvals`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: 'stock_adjustment', tenantId: tenantA.id, productId: syncProduct.id,
+        summary: 'Offline sync feed stock adjustment test',
+        payload: { productId: syncProduct.id, variantId: syncVariant.id, delta: 1, note: 'Sync feed integration test' },
+        syncEventId: 'abababab-abab-4bab-8bab-abababababab',
+      }),
+    });
+    assert.equal(exactApprovalReplay.status, 200, 'Exact offline Maker request replay must return the original server approval.');
+    const replayedApproval = await exactApprovalReplay.json() as typeof approvalResult;
+    assert.equal(replayedApproval.request?.id, approvalId);
+    assert.deepEqual(replayedApproval.syncReceipt, approvalResult.syncReceipt);
+    const conflictingApprovalReplay = await fetch(`${baseUrl}/api/inventory-approvals`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: 'stock_adjustment', tenantId: tenantA.id, productId: syncProduct.id,
+        summary: 'Offline sync feed stock adjustment test',
+        payload: { productId: syncProduct.id, variantId: syncVariant.id, delta: 2, note: 'Changed sync payload' },
+        syncEventId: 'abababab-abab-4bab-8bab-abababababab',
+      }),
+    });
+    assert.equal(conflictingApprovalReplay.status, 409, 'Changed inventory payload under the same sync event ID must be rejected.');
 
     const checkerFeedResponse = await fetch(
       `${baseUrl}/api/sync/changes?cursor=${beforeApprovalRevision}&limit=200`,
