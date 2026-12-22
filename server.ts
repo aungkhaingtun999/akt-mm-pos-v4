@@ -2440,6 +2440,7 @@ export async function startServer() {
         return order ? { ...change, payload: order } : null;
       }
       if (change.aggregateType === 'product') {
+        if (change.operation === 'delete') return change;
         const product = projected.products.find((item) => item.id === change.aggregateId);
         return product ? { ...change, payload: product } : null;
       }
