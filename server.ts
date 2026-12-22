@@ -2439,6 +2439,23 @@ export async function startServer() {
         const order = projected.orders.find((item) => item.id === change.aggregateId);
         return order ? { ...change, payload: order } : null;
       }
+      if (change.aggregateType === 'product') {
+        const product = projected.products.find((item) => item.id === change.aggregateId);
+        return product ? { ...change, payload: product } : null;
+      }
+      if (change.aggregateType === 'customer') {
+        const customer = projected.customers.find((item) => item.id === change.aggregateId);
+        return customer ? { ...change, payload: customer } : null;
+      }
+      if (change.aggregateType === 'shift') {
+        const shift = projected.shifts.find((item) => item.id === change.aggregateId);
+        return shift ? { ...change, payload: shift } : null;
+      }
+      if (change.aggregateType === 'table') {
+        const table = projected.tables.find((item) => item.id === change.aggregateId);
+        return table ? { ...change, payload: table } : null;
+      }
+      if (change.aggregateType === 'stock_movement') return change;
       return null;
     }).filter((change): change is NonNullable<typeof change> => change !== null);
     res.json({
@@ -2447,7 +2464,7 @@ export async function startServer() {
       nextCursor: page.nextCursor,
       latestRevision: page.latestRevision,
       hasMore: page.hasMore,
-      supportedAggregates: ['order'],
+      supportedAggregates: ['order', 'product', 'stock_movement', 'customer', 'shift', 'table'],
     });
   });
 
@@ -4544,6 +4561,54 @@ export async function startServer() {
       operation: 'create', actorId: auth.id, actorRole: auth.role,
       occurredAt: newOrder.createdAt, payload: newOrder,
     });
+    // Publish the accepted order and every related shared-state mutation in the
+    // same persisted database snapshot. Replays are deduplicated by stable event IDs.
+    for (const productId of [...new Set(lineItems.map((item) => item.productId))]) {
+      const product = db.products.find((item) => item.id === productId && item.tenantId === tenant.id);
+      if (product) {
+        appendTenantSyncChange(db, {
+          tenantId: tenant.id, eventId: `${requestId}:product:${product.id}`,
+          aggregateType: 'product', aggregateId: product.id, operation: 'update',
+          actorId: auth.id, actorRole: auth.role, occurredAt: newOrder.createdAt, payload: product,
+        });
+      }
+    }
+    for (const line of lineItems) {
+      const product = db.products.find((item) => item.id === line.productId && item.tenantId === tenant.id);
+      const variant = product?.variants.find((item) => item.id === line.variantId);
+      if (product && variant) {
+        appendTenantSyncChange(db, {
+          tenantId: tenant.id, eventId: `${requestId}:stock:${line.id}`,
+          aggregateType: 'stock_movement', aggregateId: `${newOrder.id}:${line.id}`,
+          operation: 'create', actorId: auth.id, actorRole: auth.role,
+          occurredAt: newOrder.createdAt,
+          payload: {
+            productId: product.id, variantId: variant.id, quantityDelta: -line.quantity,
+            balanceAfter: variant.inventoryQty, referenceId: displayId, orderId: newOrder.id,
+            orderLineId: line.id, actorId: auth.id,
+          },
+        });
+      }
+    }
+    if (linkedCustomerId) {
+      const changedCustomer = db.customers.find((item) => item.id === linkedCustomerId && item.tenantId === tenant.id);
+      if (changedCustomer) appendTenantSyncChange(db, {
+        tenantId: tenant.id, eventId: `${requestId}:customer:${changedCustomer.id}`,
+        aggregateType: 'customer', aggregateId: changedCustomer.id, operation: 'update',
+        actorId: auth.id, actorRole: auth.role, occurredAt: newOrder.createdAt, payload: changedCustomer,
+      });
+    }
+    if (openShift) appendTenantSyncChange(db, {
+      tenantId: tenant.id, eventId: `${requestId}:shift:${openShift.id}`,
+      aggregateType: 'shift', aggregateId: openShift.id, operation: 'update',
+      actorId: auth.id, actorRole: auth.role, occurredAt: newOrder.createdAt, payload: openShift,
+    });
+    if (table) appendTenantSyncChange(db, {
+      tenantId: tenant.id, eventId: `${requestId}:table:${table.id}`,
+      aggregateType: 'table', aggregateId: table.id, operation: 'update',
+      actorId: auth.id, actorRole: auth.role, occurredAt: newOrder.createdAt, payload: table,
+    });
+
     saveDb(db);
     res.status(201).json({ order: newOrder, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: acceptedChange.revision } });
   });
