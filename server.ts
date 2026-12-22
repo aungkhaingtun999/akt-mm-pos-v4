@@ -5864,9 +5864,11 @@ export async function startServer() {
     const hasOrderHistory = db.orders.some((order) =>
       order.tenantId === removedCust.tenantId && order.customerId === removedCust.id
     );
-    if ((removedCust.creditBalanceMmk || 0) > 0 || hasCreditHistory || hasOrderHistory) {
+    const hasLoyaltyHistory = (removedCust.loyaltyPoints || 0) > 0 ||
+      (removedCust.totalSpentMmk || 0) > 0 || (removedCust.visitCount || 0) > 0;
+    if ((removedCust.creditBalanceMmk || 0) > 0 || hasCreditHistory || hasOrderHistory || hasLoyaltyHistory) {
       res.status(409).json({
-        error: 'Customer has credit or transaction history and cannot be deleted. Preserve the customer record; use an approved archive workflow instead.',
+        error: 'Customer has credit, loyalty, or transaction history and cannot be deleted. Preserve the customer record; use an approved archive workflow instead.',
       });
       return;
     }
