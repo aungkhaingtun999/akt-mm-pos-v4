@@ -5467,6 +5467,11 @@ export async function startServer() {
         if (openShift) {
           openShift.expectedCashMmk += amt;
           openShift.creditCollectedCashMmk = (openShift.creditCollectedCashMmk || 0) + amt;
+          if (syncEventId) appendTenantSyncChange(db, {
+            tenantId: customer.tenantId, eventId: `${syncEventId}:shift:${openShift.id}`,
+            aggregateType: 'shift', aggregateId: openShift.id, operation: 'update',
+            actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: openShift,
+          });
         }
       }
       const tx: CreditTransaction = {
