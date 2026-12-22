@@ -580,10 +580,12 @@ export default function App() {
     splitDigitalMmk?: number;
     upfrontPaidMmk?: number;
     discountMmk: number;
+    expectedTotalMmk?: number;
     items: Array<{
       productId: string;
       variantId: string;
       quantity: number;
+      expectedUnitPriceMmk?: number;
       modifiers: SelectedModifier[];
       note?: string;
     }>;
@@ -641,6 +643,21 @@ export default function App() {
     const pending = await listPendingOfflineCheckouts(active.client, active.identity);
     const syncedOrders: Order[] = [];
     for (const checkout of pending) {
+      const hasApprovedPriceSnapshot =
+        typeof checkout.request.expectedTotalMmk === 'number' &&
+        Number.isFinite(checkout.request.expectedTotalMmk) &&
+        checkout.request.items.every((item) =>
+          typeof item.expectedUnitPriceMmk === 'number' && Number.isFinite(item.expectedUnitPriceMmk)
+        );
+      if (!hasApprovedPriceSnapshot) {
+        const reason = 'This saved checkout predates price snapshots. Review the cart and current total before creating a new checkout; it will not be replayed automatically.';
+        await recordPendingOfflineCheckoutSyncError(active.client, active.identity, checkout.checkoutRequestId, {
+          status: 428,
+          message: reason,
+        });
+        setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+        throw new Error(reason);
+      }
       let response: Response;
       try {
         response = await fetch('/api/orders', {

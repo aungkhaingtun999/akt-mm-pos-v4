@@ -20,10 +20,14 @@ export interface OfflineCheckoutRequest {
   splitDigitalMmk?: number;
   upfrontPaidMmk?: number;
   discountMmk: number;
+  /** Cashier-visible total at the time the checkout intent was created; server must match before accepting offline replay. */
+  expectedTotalMmk?: number;
   items: Array<{
     productId: string;
     variantId: string;
     quantity: number;
+    /** Cashier-visible unit price including selected modifiers at checkout time. */
+    expectedUnitPriceMmk?: number;
     modifiers: SelectedModifier[];
     note?: string;
   }>;
@@ -78,6 +82,7 @@ export function createPendingOfflineCheckoutEvent(
     throw new Error('Checkout customer name and discount are required.');
   }
   finiteNonNegative(request.discountMmk, 'Discount');
+  if (request.expectedTotalMmk !== undefined) finiteNonNegative(request.expectedTotalMmk, 'Expected total');
   if (!PAYMENT_METHODS.includes(request.paymentMethod)) {
     throw new Error('Unsupported checkout payment method.');
   }
@@ -97,6 +102,7 @@ export function createPendingOfflineCheckoutEvent(
         typeof item.variantId !== 'string' || !item.variantId.trim()) {
       throw new Error('Every offline checkout line requires a product and variant ID.');
     }
+    if (item.expectedUnitPriceMmk !== undefined) finiteNonNegative(item.expectedUnitPriceMmk, 'Expected unit price');
     if (!Number.isSafeInteger(item.quantity) || item.quantity <= 0) {
       throw new Error('Offline checkout quantities must be positive whole numbers.');
     }

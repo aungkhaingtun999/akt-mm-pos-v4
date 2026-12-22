@@ -420,10 +420,12 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
             : undefined,
         upfrontPaidMmk: paymentMethod === 'credit' ? upfrontPaidMmk : undefined,
         discountMmk,
-        items: cart.map((item) => ({
+        expectedTotalMmk: totalMmk,
+        items: pricedCart.map((item) => ({
           productId: item.productId,
           variantId: item.variantId,
           quantity: item.quantity,
+          expectedUnitPriceMmk: item.unitPriceMmk,
           modifiers: item.modifiers,
           note: item.note,
         })),

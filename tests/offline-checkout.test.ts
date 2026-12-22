@@ -156,3 +156,26 @@ test('does not attach sync errors to another actor or an already acknowledged ch
   assert.ok(statements.includes('ROLLBACK'));
   assert.equal(statements.some((sql) => sql.includes('UPDATE local_pos_records')), false);
 });
+
+
+test('validates optional cashier-visible price snapshots without treating them as authoritative totals', () => {
+  const event = createPendingOfflineCheckoutEvent(identity, {
+    ...request,
+    expectedTotalMmk: 1250,
+    items: [{ ...request.items[0]!, expectedUnitPriceMmk: 625 }],
+  }, createdAt);
+  assert.equal(event.payload.request.expectedTotalMmk, 1250);
+  assert.equal(event.payload.request.items[0]?.expectedUnitPriceMmk, 625);
+  assert.equal('totalMmk' in event.payload, false);
+  assert.throws(
+    () => createPendingOfflineCheckoutEvent(identity, { ...request, expectedTotalMmk: -1 }, createdAt),
+    /Expected total must be a finite non-negative amount/,
+  );
+  assert.throws(
+    () => createPendingOfflineCheckoutEvent(identity, {
+      ...request,
+      items: [{ ...request.items[0]!, expectedUnitPriceMmk: Number.NaN }],
+    }, createdAt),
+    /Expected unit price must be a finite non-negative amount/,
+  );
+});
