@@ -1,0 +1,277 @@
+import type { TenantDatabaseIdentity } from './tenant-device-identity.ts';
+import type { OpfsSqliteWorkerClient } from './opfs-sqlite-worker-client.ts';
+import {
+  validateSyncEvent,
+  type SyncEvent,
+  type SyncReceipt,
+} from './offline-sync-contract.ts';
+
+type SqlRow = Record<string, unknown>;
+
+export interface LocalPosRecord<TPayload = unknown> {
+  tenantId: string;
+  aggregateType: SyncEvent['aggregateType'];
+  aggregateId: string;
+  payload: TPayload;
+  localRevision: number;
+  deleted: boolean;
+  updatedAt: string;
+}
+
+const LOCAL_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS local_pos_records (
+    tenant_id TEXT NOT NULL,
+    aggregate_type TEXT NOT NULL,
+    aggregate_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    local_revision INTEGER NOT NULL CHECK (local_revision > 0),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, aggregate_type, aggregate_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS local_sync_outbox (
+    event_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    aggregate_type TEXT NOT NULL,
+    aggregate_id TEXT NOT NULL,
+    operation TEXT NOT NULL CHECK (operation IN ('create', 'update', 'delete')),
+    base_revision INTEGER NOT NULL CHECK (base_revision >= 0),
+    occurred_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK (status IN ('pending', 'in_flight', 'acknowledged')),
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    last_attempt_at TEXT,
+    acknowledged_revision INTEGER
+  );
+
+  CREATE INDEX IF NOT EXISTS local_sync_outbox_pending_idx
+    ON local_sync_outbox (tenant_id, status, occurred_at, event_id);
+
+  CREATE TABLE IF NOT EXISTS local_sync_state (
+    tenant_id TEXT PRIMARY KEY,
+    cloud_revision INTEGER NOT NULL DEFAULT 0 CHECK (cloud_revision >= 0),
+    updated_at TEXT NOT NULL
+  );
+`;
+
+function parsePayload(value: unknown): unknown {
+  if (typeof value !== 'string') throw new Error('Local POS payload is missing or invalid.');
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    throw new Error('Local POS payload contains invalid JSON.');
+  }
+}
+
+/** Create the browser-local operational schema and recover interrupted sends. */
+export async function initializeLocalPosSchema(client: OpfsSqliteWorkerClient): Promise<void> {
+  await client.exec(LOCAL_SCHEMA);
+  await client.exec("UPDATE local_sync_outbox SET status = 'pending' WHERE status = 'in_flight'");
+}
+
+/**
+ * Atomically writes the local aggregate and its sync event.
+ * Tenant, device and actor scope must match the authenticated database identity.
+ */
+async function commitLocalMutationInternal<TPayload>(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  event: SyncEvent<TPayload>,
+  allowExactRetry: boolean,
+): Promise<void> {
+  validateSyncEvent(event);
+  if (event.tenantId !== identity.tenantId ||
+      event.deviceId !== identity.deviceId ||
+      event.actorId !== identity.actorId) {
+    throw new Error('Local mutation identity does not match the authenticated tenant/device/actor.');
+  }
+
+  const payloadJson = JSON.stringify(event.payload);
+  if (payloadJson === undefined) throw new Error('Local POS payload must be JSON serializable.');
+
+  await client.exec('BEGIN IMMEDIATE');
+  try {
+    if (allowExactRetry) {
+      const existingRows = await client.select<SqlRow>(
+        `SELECT tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
+                operation, base_revision, occurred_at, payload_json
+         FROM local_sync_outbox WHERE event_id = ?`,
+        [event.eventId],
+      );
+      const existing = existingRows[0];
+      if (existing) {
+        const exactMatch =
+          existing.tenant_id === event.tenantId &&
+          existing.device_id === event.deviceId &&
+          existing.actor_id === event.actorId &&
+          existing.aggregate_type === event.aggregateType &&
+          existing.aggregate_id === event.aggregateId &&
+          existing.operation === event.operation &&
+          Number(existing.base_revision) === event.baseRevision &&
+          existing.occurred_at === event.occurredAt &&
+          existing.payload_json === payloadJson;
+        if (!exactMatch) {
+          throw new Error('Conflicting retry: event ID already exists with different payload or identity.');
+        }
+        await client.exec('COMMIT');
+        return;
+      }
+    }
+
+    await client.exec(
+      `INSERT INTO local_pos_records
+        (tenant_id, aggregate_type, aggregate_id, payload_json, local_revision, is_deleted, updated_at)
+       VALUES (?, ?, ?, ?, 1, ?, ?)
+       ON CONFLICT (tenant_id, aggregate_type, aggregate_id) DO UPDATE SET
+         payload_json = excluded.payload_json,
+         local_revision = local_pos_records.local_revision + 1,
+         is_deleted = excluded.is_deleted,
+         updated_at = excluded.updated_at`,
+      [
+        event.tenantId,
+        event.aggregateType,
+        event.aggregateId,
+        payloadJson,
+        event.operation === 'delete' ? 1 : 0,
+        event.occurredAt,
+      ],
+    );
+    await client.exec(
+      `INSERT INTO local_sync_outbox
+        (event_id, tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
+         operation, base_revision, occurred_at, payload_json, status, attempts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0)`,
+      [
+        event.eventId,
+        event.tenantId,
+        event.deviceId,
+        event.actorId,
+        event.aggregateType,
+        event.aggregateId,
+        event.operation,
+        event.baseRevision,
+        event.occurredAt,
+        payloadJson,
+      ],
+    );
+    await client.exec('COMMIT');
+  } catch (error) {
+    try { await client.exec('ROLLBACK'); } catch { /* preserve the original failure */ }
+    throw error;
+  }
+}
+
+/**
+ * Atomically writes the local aggregate and its sync event.
+ * Duplicate event IDs are rejected; use the idempotent variant only for
+ * request retries where exact event equality is required.
+ */
+export async function commitLocalMutation<TPayload>(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  event: SyncEvent<TPayload>,
+): Promise<void> {
+  return commitLocalMutationInternal(client, identity, event, false);
+}
+
+/**
+ * Atomically writes a local aggregate and outbox event, treating an exact
+ * duplicate event as a no-op. Any payload or identity difference conflicts.
+ */
+export async function commitLocalMutationIdempotent<TPayload>(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  event: SyncEvent<TPayload>,
+): Promise<void> {
+  return commitLocalMutationInternal(client, identity, event, true);
+}
+
+export async function getLocalRecord<TPayload = unknown>(
+  client: OpfsSqliteWorkerClient,
+  tenantId: string,
+  aggregateType: SyncEvent['aggregateType'],
+  aggregateId: string,
+): Promise<LocalPosRecord<TPayload> | null> {
+  const rows = await client.select<SqlRow>(
+    `SELECT tenant_id, aggregate_type, aggregate_id, payload_json,
+            local_revision, is_deleted, updated_at
+     FROM local_pos_records
+     WHERE tenant_id = ? AND aggregate_type = ? AND aggregate_id = ?`,
+    [tenantId, aggregateType, aggregateId],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    tenantId: String(row.tenant_id),
+    aggregateType: row.aggregate_type as SyncEvent['aggregateType'],
+    aggregateId: String(row.aggregate_id),
+    payload: parsePayload(row.payload_json) as TPayload,
+    localRevision: Number(row.local_revision),
+    deleted: Number(row.is_deleted) === 1,
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export async function listPendingSyncEvents<TPayload = unknown>(
+  client: OpfsSqliteWorkerClient,
+  tenantId: string,
+  limit = 1000,
+): Promise<SyncEvent<TPayload>[]> {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
+    throw new Error('Outbox page size must be between 1 and 1000.');
+  }
+  const rows = await client.select<SqlRow>(
+    `SELECT event_id, tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
+            operation, base_revision, occurred_at, payload_json
+     FROM local_sync_outbox
+     WHERE tenant_id = ? AND status = 'pending'
+     ORDER BY occurred_at, event_id
+     LIMIT ?`,
+    [tenantId, limit],
+  );
+  return rows.map((row) => ({
+    eventId: String(row.event_id),
+    tenantId: String(row.tenant_id),
+    deviceId: String(row.device_id),
+    actorId: String(row.actor_id),
+    aggregateType: row.aggregate_type as SyncEvent['aggregateType'],
+    aggregateId: String(row.aggregate_id),
+    operation: row.operation as SyncEvent['operation'],
+    baseRevision: Number(row.base_revision),
+    occurredAt: String(row.occurred_at),
+    payload: parsePayload(row.payload_json) as TPayload,
+  }));
+}
+
+/** Mark an event acknowledged only when its receipt matches its tenant and advances revision. */
+export async function acknowledgeLocalSyncEvent(
+  client: OpfsSqliteWorkerClient,
+  receipt: SyncReceipt,
+): Promise<void> {
+  const rows = await client.select<SqlRow>(
+    'SELECT tenant_id, base_revision, status, acknowledged_revision FROM local_sync_outbox WHERE event_id = ?',
+    [receipt.eventId],
+  );
+  const row = rows[0];
+  if (!row || row.tenant_id !== receipt.tenantId) {
+    throw new Error('Sync receipt does not match a local outbox event and tenant.');
+  }
+  if (!Number.isSafeInteger(receipt.acceptedRevision) ||
+      receipt.acceptedRevision <= Number(row.base_revision)) {
+    throw new Error('Accepted cloud revision must advance beyond the event base revision.');
+  }
+  if (row.status === 'acknowledged') {
+    if (Number(row.acknowledged_revision) !== receipt.acceptedRevision) {
+      throw new Error('Conflicting acknowledgement for an already acknowledged event.');
+    }
+    return;
+  }
+  await client.exec(
+    "UPDATE local_sync_outbox SET status = 'acknowledged', acknowledged_revision = ? WHERE event_id = ? AND tenant_id = ?",
+    [receipt.acceptedRevision, receipt.eventId, receipt.tenantId],
+  );
+}

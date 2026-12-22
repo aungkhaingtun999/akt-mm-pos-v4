@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Boxes,
@@ -57,6 +57,12 @@ import { RentalAdminApp } from './components/RentalAdminApp';
 import { RoleSwitcherModal } from './components/RoleSwitcherModal';
 import { LoginScreen } from './components/LoginScreen';
 import { ReceiptModal } from './components/ReceiptModal';
+import { IndexedDbDeviceIdentityStore } from './lib/indexeddb-device-identity-store';
+import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-device-identity';
+import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
+import { initializeLocalPosSchema } from './lib/local-pos-database';
+import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot } from './lib/local-bootstrap-snapshot';
+import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout, recordPendingOfflineCheckoutSyncError, type PendingOfflineCheckout } from './lib/offline-checkout';
 
 type NavSection =
   | 'pos'
@@ -90,6 +96,14 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [localDatabaseStatus, setLocalDatabaseStatus] = useState<'idle' | 'opening' | 'ready' | 'unavailable'>('idle');
+  const [localDatabaseError, setLocalDatabaseError] = useState<string | null>(null);
+  const [localSnapshotStatus, setLocalSnapshotStatus] = useState<'idle' | 'saving' | 'saved' | 'unavailable'>('idle');
+  const [pendingOfflineCheckouts, setPendingOfflineCheckouts] = useState<PendingOfflineCheckout[]>([]);
+  const localDatabaseRef = useRef<{ client: OpfsSqliteWorkerClient; identity: Awaited<ReturnType<typeof createTenantDatabaseIdentity>> } | null>(null);
+  const localSnapshotWriteQueue = useRef<Promise<void>>(Promise.resolve());
+  const pendingSyncInFlightRef = useRef(false);
+  const automaticSyncStateRef = useRef<{ attempts: number; timer: number | null }>({ attempts: 0, timer: null });
 
   const [urlStoreId] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
@@ -102,6 +116,9 @@ export default function App() {
   const [approvalsError, setApprovalsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [bootstrapOfflineEligible, setBootstrapOfflineEligible] = useState(false);
+  const [bootstrapSource, setBootstrapSource] = useState<'none' | 'server' | 'cache'>('none');
+  const bootstrapSourceRef = useRef<'none' | 'server' | 'cache'>('none');
 
   const [activeTenantId, setActiveTenantId] = useState<string>(urlStoreId || 'ten_mingalar_mart');
   const [activeSection, setActiveSection] = useState<NavSection>('pos');
@@ -172,6 +189,9 @@ export default function App() {
 
   const handleSignOut = useCallback(async () => {
     const tok = authToken;
+    bootstrapSourceRef.current = 'none';
+    setBootstrapSource('none');
+    setBootstrapOfflineEligible(false);
     setAuthToken(null);
     setAuthUser(null);
     setData(null);
@@ -188,21 +208,33 @@ export default function App() {
 
   const fetchBootstrap = useCallback(async () => {
     if (!authToken) return;
+    let allowCachedFallback = true;
     try {
       setLoadError(null);
+      setBootstrapOfflineEligible(false);
       setLoading(true);
       const res = await fetch('/api/bootstrap', {
         headers: { Authorization: `Bearer ${authToken}` },
       });
       if (res.status === 401) {
+        allowCachedFallback = false;
+        bootstrapSourceRef.current = 'none';
+        setBootstrapSource('none');
+        setBootstrapOfflineEligible(false);
         setAuthToken(null);
         setAuthUser(null);
         setData(null);
         await fetchAuthStatus();
         return;
       }
-      if (!res.ok) throw new Error('Failed to load workspace data.');
+      if (!res.ok) {
+        if (res.status < 500) allowCachedFallback = false;
+        throw new Error(res.status >= 500 ? 'Server is temporarily unavailable.' : 'Failed to load workspace data.');
+      }
       const json = (await res.json()) as BootstrapPayload;
+      bootstrapSourceRef.current = 'server';
+      setBootstrapSource('server');
+      setBootstrapOfflineEligible(false);
       setData(json);
       if (json.currentUser) {
         setAuthUser(json.currentUser);
@@ -211,7 +243,10 @@ export default function App() {
         json.tenants.some((t) => t.id === prev) ? prev : json.tenants[0]?.id || ''
       );
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to connect to server.');
+      setBootstrapOfflineEligible(allowCachedFallback);
+      if (bootstrapSourceRef.current !== 'cache') {
+        setLoadError(err instanceof Error ? err.message : 'Unable to connect to server.');
+      }
     } finally {
       setLoading(false);
     }
@@ -222,6 +257,167 @@ export default function App() {
       fetchBootstrap();
     }
   }, [authToken, fetchBootstrap]);
+
+  useEffect(() => {
+    if (!authToken || !authUser || authUser.role === 'super_admin') {
+      localDatabaseRef.current = null;
+      setLocalDatabaseStatus('idle');
+      setLocalDatabaseError(null);
+      setLocalSnapshotStatus('idle');
+      return;
+    }
+
+    let cancelled = false;
+    let opening = false;
+    let closeRequested = false;
+    let closePromise: Promise<void> | null = null;
+    const client = new OpfsSqliteWorkerClient();
+    const closeClient = () => {
+      closeRequested = true;
+      if (opening) return Promise.resolve();
+      if (!closePromise) {
+        closePromise = client.close().catch(() => undefined);
+      }
+      return closePromise;
+    };
+
+    setLocalDatabaseStatus('opening');
+    setLocalDatabaseError(null);
+
+    void (async () => {
+      try {
+        const identityStore = new IndexedDbDeviceIdentityStore();
+        const deviceId = await getOrCreateDeviceId(identityStore);
+        const identity = await createTenantDatabaseIdentity(authUser, deviceId);
+        opening = true;
+        try {
+          await client.open(identity);
+        } finally {
+          opening = false;
+        }
+        if (cancelled || closeRequested) {
+          await closeClient();
+          return;
+        }
+        await initializeLocalPosSchema(client);
+        await initializeLocalBootstrapSnapshotSchema(client);
+        localDatabaseRef.current = { client, identity };
+        await client.exec(
+          'CREATE TABLE IF NOT EXISTS _akt_mm_local_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+        );
+        await client.exec(
+          'INSERT OR REPLACE INTO _akt_mm_local_metadata (key, value) VALUES (?, ?)',
+          ['tenant_id', identity.tenantId],
+        );
+        await client.exec(
+          'INSERT OR REPLACE INTO _akt_mm_local_metadata (key, value) VALUES (?, ?)',
+          ['device_id', identity.deviceId],
+        );
+
+        if (cancelled) {
+          if (localDatabaseRef.current?.client === client) localDatabaseRef.current = null;
+          await closeClient();
+          return;
+        }
+        setLocalDatabaseStatus('ready');
+      } catch (error) {
+        if (localDatabaseRef.current?.client === client) localDatabaseRef.current = null;
+        if (!cancelled) {
+          setLocalDatabaseStatus('unavailable');
+          setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to open local SQLite storage.');
+        }
+        await closeClient();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (localDatabaseRef.current?.client === client) localDatabaseRef.current = null;
+      void closeClient();
+    };
+  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
+    if (localDatabaseStatus !== 'ready' || !authUser || authUser.role === 'super_admin') { setPendingOfflineCheckouts([]); return; }
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) { setPendingOfflineCheckouts([]); return; }
+    let cancelled = false;
+    void listPendingOfflineCheckouts(active.client, active.identity).then((pending) => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) setPendingOfflineCheckouts(pending);
+    }).catch((error: unknown) => {
+      if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to read pending offline checkouts.');
+    });
+    return () => { cancelled = true; };
+  }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
+    if (!bootstrapOfflineEligible || !authToken || !authUser || authUser.role === 'super_admin' || localDatabaseStatus !== 'ready') return;
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) return;
+
+    let cancelled = false;
+    void getLocalBootstrapSnapshot(active.client, active.identity).then((snapshot) => {
+      if (cancelled) return;
+      const cachedUser = snapshot?.payload.currentUser as { id?: unknown; tenantId?: unknown; role?: unknown } | undefined;
+      if (!snapshot || snapshot.role !== authUser.role || cachedUser?.id !== authUser.id ||
+          cachedUser.tenantId !== authUser.tenantId || cachedUser.role !== authUser.role) {
+        throw new Error('No valid cached workspace snapshot exists for this authenticated staff account.');
+      }
+      const cachedData = snapshot.payload as unknown as BootstrapPayload;
+      if (!Array.isArray(cachedData.tenants) || cachedData.tenants.length !== 1 || cachedData.tenants[0]?.id !== authUser.tenantId) {
+        throw new Error('Cached workspace tenant scope is invalid.');
+      }
+      bootstrapSourceRef.current = 'cache';
+      setBootstrapSource('cache');
+      setData(cachedData);
+      setActiveTenantId(authUser.tenantId || '');
+      setLoadError(null);
+      setBootstrapOfflineEligible(false);
+    }).catch((error: unknown) => {
+      if (!cancelled) {
+        setBootstrapOfflineEligible(false);
+        setLoadError(error instanceof Error ? 'Server unavailable; offline cache unavailable: ' + error.message : 'Server unavailable; offline cache unavailable.');
+      }
+    });
+    return () => { cancelled = true; };
+  }, [bootstrapOfflineEligible, data, authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus]);
+
+  useEffect(() => {
+    const active = localDatabaseRef.current;
+    const currentUser = data?.currentUser;
+    if (bootstrapSource !== 'server' || localDatabaseStatus !== 'ready' || !active || !data || !currentUser ||
+        currentUser.role === 'super_admin' ||
+        currentUser.tenantId !== active.identity.tenantId ||
+        currentUser.id !== active.identity.actorId ||
+        !['store_owner', 'manager', 'cashier'].includes(currentUser.role)) {
+      return;
+    }
+
+    let cancelled = false;
+    setLocalSnapshotStatus('saving');
+    const snapshot = {
+      tenantId: active.identity.tenantId,
+      actorId: active.identity.actorId,
+      role: currentUser.role as 'store_owner' | 'manager' | 'cashier',
+      fetchedAt: new Date().toISOString(),
+      payload: data as unknown as Record<string, unknown>,
+    };
+    const write = localSnapshotWriteQueue.current
+      .catch(() => undefined)
+      .then(() => saveLocalBootstrapSnapshot(active.client, active.identity, snapshot));
+    localSnapshotWriteQueue.current = write;
+    void write.then(() => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) {
+        setLocalSnapshotStatus('saved');
+      }
+    }).catch((error: unknown) => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) {
+        setLocalSnapshotStatus('unavailable');
+        setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to save the local bootstrap snapshot.');
+      }
+    });
+    return () => { cancelled = true; };
+  }, [data, localDatabaseStatus, bootstrapSource]);
 
   const activeTenant = useMemo(() => {
     if (!data) return undefined;
@@ -384,24 +580,215 @@ export default function App() {
     splitDigitalMmk?: number;
     upfrontPaidMmk?: number;
     discountMmk: number;
+    expectedTotalMmk?: number;
     items: Array<{
       productId: string;
       variantId: string;
       quantity: number;
+      expectedUnitPriceMmk?: number;
       modifiers: SelectedModifier[];
       note?: string;
     }>;
-  }): Promise<Order> => {
-    const res = await fetch('/api/orders', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Checkout failed.');
-    await fetchBootstrap();
-    return json.order as Order;
+  }): Promise<Order | { kind: 'pending_offline_checkout'; checkoutRequestId: string; createdAt: string }> => {
+    const queueLocally = async (cause: Error) => {
+      const active = localDatabaseRef.current;
+      if (!active || localDatabaseStatus !== 'ready' || !authUser ||
+          !['store_owner', 'manager', 'cashier'].includes(authUser.role) ||
+          active.identity.tenantId !== payload.tenantId ||
+          active.identity.actorId !== authUser.id ||
+          active.identity.tenantId !== authUser.tenantId) {
+        throw new Error(`${cause.message} Local offline checkout storage is not ready for this authenticated tenant and staff account; the cart has not been saved.`);
+      }
+      const createdAt = new Date().toISOString();
+      await queuePendingOfflineCheckout(active.client, active.identity, payload, createdAt);
+      setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+      return { kind: 'pending_offline_checkout' as const, checkoutRequestId: payload.checkoutRequestId, createdAt };
+    };
+
+    try {
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const error = new Error(json.error || 'Checkout failed.');
+        if (res.status >= 500) return await queueLocally(error);
+        throw error;
+      }
+      await fetchBootstrap();
+      return json.order as Order;
+    } catch (error) {
+      if (error instanceof TypeError) {
+        return await queueLocally(new Error('Server connection was lost during checkout.'));
+      }
+      throw error;
+    }
   };
+
+  const handleSyncPendingCheckouts = async (): Promise<Order[]> => {
+    if (pendingSyncInFlightRef.current) {
+      throw new Error('A pending checkout synchronization is already running on this device.');
+    }
+    pendingSyncInFlightRef.current = true;
+    try {
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
+        active.identity.tenantId !== authUser.tenantId ||
+        active.identity.actorId !== authUser.id) {
+      throw new Error('Pending checkout sync requires the same authenticated tenant/staff account and ready local SQLite storage.');
+    }
+
+    const pending = await listPendingOfflineCheckouts(active.client, active.identity);
+    const syncedOrders: Order[] = [];
+    for (const checkout of pending) {
+      const hasApprovedPriceSnapshot =
+        typeof checkout.request.expectedTotalMmk === 'number' &&
+        Number.isFinite(checkout.request.expectedTotalMmk) &&
+        checkout.request.items.every((item) =>
+          typeof item.expectedUnitPriceMmk === 'number' && Number.isFinite(item.expectedUnitPriceMmk)
+        );
+      if (!hasApprovedPriceSnapshot) {
+        const reason = 'This saved checkout predates price snapshots. Review the cart and current total before creating a new checkout; it will not be replayed automatically.';
+        await recordPendingOfflineCheckoutSyncError(active.client, active.identity, checkout.checkoutRequestId, {
+          status: 428,
+          message: reason,
+        });
+        setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+        throw new Error(reason);
+      }
+      let response: Response;
+      try {
+        response = await fetch('/api/orders', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(checkout.request),
+        });
+      } catch {
+        await recordPendingOfflineCheckoutSyncError(active.client, active.identity, checkout.checkoutRequestId, {
+          status: null,
+          message: 'Connection failed. Reconnect and retry; the original checkout intent is unchanged.',
+        });
+        setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+        throw Object.assign(
+          new Error(`Connection failed while syncing checkout ${checkout.checkoutRequestId}. It remains safely stored as Pending Sync.`),
+          { retryable: true },
+        );
+      }
+      const json = await response.json().catch(() => ({})) as {
+        error?: string;
+        order?: { id?: string; displayId?: string; tenantId?: string; checkoutRequestId?: string; totalMmk?: number };
+        syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (response.status === 401) {
+        await fetchBootstrap();
+        throw new Error('Your session expired while syncing. Sign in again; the pending checkout remains safely stored on this device.');
+      }
+      if (!response.ok) {
+        const reason = json.error || `Server returned HTTP ${response.status}.`;
+        await recordPendingOfflineCheckoutSyncError(active.client, active.identity, checkout.checkoutRequestId, {
+          status: response.status,
+          message: reason,
+        });
+        setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+        throw Object.assign(
+          new Error(`Checkout ${checkout.checkoutRequestId} needs review (HTTP ${response.status}): ${reason}. Original intent remains unchanged; no local order or payment was finalized.`),
+          { retryable: response.status >= 500 },
+        );
+      }
+      if (!json.order || !json.syncReceipt ||
+          json.syncReceipt.eventId !== checkout.checkoutRequestId ||
+          json.syncReceipt.tenantId !== active.identity.tenantId ||
+          json.syncReceipt.acceptedRevision !== 1 ||
+          json.order.checkoutRequestId !== checkout.checkoutRequestId ||
+          json.order.tenantId !== active.identity.tenantId ||
+          typeof json.order.id !== 'string' ||
+          typeof json.order.displayId !== 'string' ||
+          typeof json.order.totalMmk !== 'number') {
+        throw new Error(`Server response for checkout ${checkout.checkoutRequestId} did not include a matching order and sync receipt. The local item remains pending for a safe retry.`);
+      }
+
+      await acknowledgePendingOfflineCheckout(
+        active.client,
+        active.identity,
+        checkout.checkoutRequestId,
+        {
+          eventId: json.syncReceipt.eventId,
+          tenantId: json.syncReceipt.tenantId,
+          acceptedRevision: json.syncReceipt.acceptedRevision,
+        },
+        {
+          id: json.order.id,
+          displayId: json.order.displayId,
+          tenantId: json.order.tenantId,
+          checkoutRequestId: json.order.checkoutRequestId,
+          totalMmk: json.order.totalMmk,
+        },
+      );
+      syncedOrders.push(json.order as Order);
+      setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+    }
+
+    if (syncedOrders.length > 0) await fetchBootstrap();
+    return syncedOrders;
+    } finally {
+      pendingSyncInFlightRef.current = false;
+    }
+  };
+
+  const automaticSyncHandlerRef = useRef(handleSyncPendingCheckouts);
+  automaticSyncHandlerRef.current = handleSyncPendingCheckouts;
+
+  useEffect(() => {
+    if (!authToken || !authUser || authUser.role === 'super_admin' ||
+        localDatabaseStatus !== 'ready' || pendingOfflineCheckouts.length === 0) return;
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+
+    let cancelled = false;
+    const state = automaticSyncStateRef.current;
+    const clearRetry = () => {
+      if (state.timer !== null) {
+        window.clearTimeout(state.timer);
+        state.timer = null;
+      }
+    };
+    const attemptSync = async () => {
+      if (cancelled || !navigator.onLine || pendingSyncInFlightRef.current) return;
+      try {
+        await automaticSyncHandlerRef.current();
+        state.attempts = 0;
+        clearRetry();
+      } catch (error) {
+        const retryable = Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+        if (!retryable || cancelled) return;
+        state.attempts = Math.min(state.attempts + 1, 8);
+        const delayMs = Math.min(1000 * (2 ** (state.attempts - 1)), 120000);
+        clearRetry();
+        state.timer = window.setTimeout(() => {
+          state.timer = null;
+          void attemptSync();
+        }, delayMs);
+      }
+    };
+    const handleOnline = () => {
+      state.attempts = 0;
+      clearRetry();
+      state.timer = window.setTimeout(() => {
+        state.timer = null;
+        void attemptSync();
+      }, 0);
+    };
+
+    window.addEventListener('online', handleOnline);
+    if (navigator.onLine) handleOnline();
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', handleOnline);
+      clearRetry();
+    };
+  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pendingOfflineCheckouts.length]);
 
   const handleHoldTicket = async (payload: {
     tenantId: string;
@@ -1407,6 +1794,26 @@ export default function App() {
 
         <main className="flex-1 p-4 sm:p-6">
           <div className="mx-auto max-w-[1280px] space-y-4">
+            {operatorRole !== 'super_admin' && localDatabaseStatus === 'opening' && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-900" role="status">
+                Opening this device's local SQLite database…
+              </div>
+            )}
+            {operatorRole !== 'super_admin' && localDatabaseStatus === 'ready' && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900" role="status">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>Local SQLite database is open for this tenant and device. {bootstrapSource === 'cache' ? 'Showing the last authenticated local snapshot; server connection is unavailable. POS changes still require server connectivity.' : localSnapshotStatus === 'saving' ? 'Saving the latest bootstrap snapshot…' : localSnapshotStatus === 'saved' ? 'Latest authenticated bootstrap snapshot saved.' : localSnapshotStatus === 'unavailable' ? 'Bootstrap snapshot could not be saved.' : 'Waiting for authenticated bootstrap data.'} POS data is not yet running offline.</span>
+                  <button type="button" onClick={() => void fetchBootstrap()} disabled={loading} className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50">
+                    {loading ? 'Refreshing…' : 'Refresh workspace'}
+                  </button>
+                </div>
+              </div>
+            )}
+            {operatorRole !== 'super_admin' && localDatabaseStatus === 'unavailable' && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950" role="alert">
+                Local SQLite is unavailable. Online POS remains available; offline storage is not ready. {localDatabaseError}
+              </div>
+            )}
             {data.platformConfig?.broadcastNotice && (
               <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-950">
                 <span className="font-semibold">Platform Notice: </span>
@@ -1432,6 +1839,8 @@ export default function App() {
                 copy={copy}
                 canApplyDiscount={activePermissions.applyDiscount}
                 maintenanceReadOnly={Boolean(data.platformConfig?.maintenanceReadOnly)}
+                pendingOfflineCheckouts={pendingOfflineCheckouts}
+                onSyncPendingCheckouts={handleSyncPendingCheckouts}
                 onCompleteOrder={handleCompleteOrder}
                 onHoldTicket={handleHoldTicket}
                 onDeleteHeldTicket={handleDeleteHeldTicket}

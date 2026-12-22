@@ -4037,10 +4037,12 @@ export async function startServer() {
       splitDigitalMmk?: number;
       upfrontPaidMmk?: number;
       discountMmk?: number;
+      expectedTotalMmk?: number;
       items?: Array<{
         productId: string;
         variantId: string;
         quantity: number;
+        expectedUnitPriceMmk?: number;
         modifiers?: Array<{ groupName: string; optionLabel: string; extraMmk: number }>;
         note?: string;
       }>;
@@ -4068,7 +4070,8 @@ export async function startServer() {
       paymentMethod: body.paymentMethod, paymentReferenceNo: body.paymentReferenceNo,
       cashTenderedMmk: body.cashTenderedMmk,
       splitCashMmk: body.splitCashMmk, splitDigitalMmk: body.splitDigitalMmk,
-      upfrontPaidMmk: body.upfrontPaidMmk, discountMmk: body.discountMmk, items: body.items,
+      upfrontPaidMmk: body.upfrontPaidMmk, discountMmk: body.discountMmk,
+      expectedTotalMmk: body.expectedTotalMmk, items: body.items,
     });
     const replay = resolveCheckoutReplay(db.orders, tenant.id, requestId, requestFingerprint);
     if (replay.kind === 'conflict') {
@@ -4076,7 +4079,7 @@ export async function startServer() {
       return;
     }
     if (replay.kind === 'replay') {
-      res.status(200).json({ order: replay.order, idempotentReplay: true });
+      res.status(200).json({ order: replay.order, idempotentReplay: true, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: 1 } });
       return;
     }
     if ((body.discountMmk || 0) > 0 && !hasPermission(auth, 'applyDiscount')) {
@@ -4196,6 +4199,18 @@ export async function startServer() {
         return;
       }
       const unitPriceMmk = roundMmk(pricing.unitPriceMmk + modExtra);
+      if (reqItem.expectedUnitPriceMmk !== undefined) {
+        if (typeof reqItem.expectedUnitPriceMmk !== 'number' || !Number.isFinite(reqItem.expectedUnitPriceMmk) || reqItem.expectedUnitPriceMmk < 0) {
+          res.status(400).json({ error: 'Expected checkout unit price is invalid.' });
+          return;
+        }
+        if (roundMmk(reqItem.expectedUnitPriceMmk) !== unitPriceMmk) {
+          res.status(409).json({
+            error: `Selling price changed for ${product.title} (${variant.title}). Review the current price before syncing this checkout.`,
+          });
+          return;
+        }
+      }
       const minimumUnitPriceMmk = pricing.minimumSellingPriceMmk ?? 0;
       if (unitPriceMmk < minimumUnitPriceMmk) {
         res.status(400).json({ error: 'Selected price including modifiers is below the minimum selling price.' });
@@ -4236,6 +4251,18 @@ export async function startServer() {
     const taxablePortion = Math.max(0, netTotalAfterDiscount - exemptSubtotalMmk);
     const taxMmk = Math.round((taxablePortion * tenant.taxRatePercent) / 100);
     const totalMmk = netTotalAfterDiscount + taxMmk;
+    if (body.expectedTotalMmk !== undefined) {
+      if (typeof body.expectedTotalMmk !== 'number' || !Number.isFinite(body.expectedTotalMmk) || body.expectedTotalMmk < 0) {
+        res.status(400).json({ error: 'Expected checkout total is invalid.' });
+        return;
+      }
+      if (roundMmk(body.expectedTotalMmk) !== roundMmk(totalMmk)) {
+        res.status(409).json({
+          error: 'Checkout total changed after this offline checkout was saved. Review the current total and obtain customer approval before syncing.',
+        });
+        return;
+      }
+    }
     const paymentMethod: PaymentMethod = body.paymentMethod || 'cash';
 
     const cleanPhone = body.customerPhone?.trim();
@@ -4461,7 +4488,7 @@ export async function startServer() {
     }
 
     saveDb(db);
-    res.status(201).json({ order: newOrder });
+    res.status(201).json({ order: newOrder, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: 1 } });
   });
 
   // Detailed Full / Partial Refund & Exchange Processing

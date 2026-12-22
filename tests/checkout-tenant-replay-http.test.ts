@@ -5,6 +5,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { createServer as createNetServer } from 'node:net';
 import test from 'node:test';
+import { getUnexpiredBatchQuantity } from '../server/inventory-batches.ts';
 
 test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreign replay', async () => {
   const originalEnv = {
@@ -118,6 +119,123 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(ownResponse.status, 200, 'same-tenant retry must remain successful');
     assert.equal(ownResult.idempotentReplay, true);
     assert.equal(ownResult.order?.id, ownExistingOrder.id, 'same-tenant retry must return the original order');
+
+    // Exercise a real offline-checkout replay using the normal server order
+    // validation path. A repeated request ID must not deduct stock or write
+    // a second order, ledger row, batch allocation or shift movement.
+    const syncProduct = initial.products.find((product) =>
+      product.tenantId === tenantA.id &&
+      !product.modifiers?.some((group) => group.required) &&
+      product.variants.some((variant) =>
+        variant.priceMmk > 0 &&
+        getUnexpiredBatchQuantity(initial.inventoryBatches || [], tenantA.id, product.id, variant.id) > 0
+      )
+    );
+    assert.ok(syncProduct, 'Expected an in-stock product with an unexpired batch for offline replay.');
+    const syncVariant = syncProduct.variants.find((variant) =>
+      variant.priceMmk > 0 &&
+      getUnexpiredBatchQuantity(initial.inventoryBatches || [], tenantA.id, syncProduct.id, variant.id) > 0
+    );
+    assert.ok(syncVariant, 'Expected an in-stock variant for offline replay.');
+    const syncRequestId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const syncBody = {
+      tenantId: tenantA.id,
+      checkoutRequestId: syncRequestId,
+      customerName: 'Offline Sync Replay',
+      paymentMethod: 'cash',
+      discountMmk: 0,
+      items: [{ productId: syncProduct.id, variantId: syncVariant.id, quantity: 1, modifiers: [] }],
+    };
+    const beforeSyncDb = JSON.parse(await readFile(databasePath, 'utf8'));
+    const beforeSyncOrders = beforeSyncDb.orders.length;
+    const beforeSyncStock = beforeSyncDb.products.find((product: typeof syncProduct) => product.id === syncProduct.id)!
+      .variants.find((variant: typeof syncVariant) => variant.id === syncVariant.id)!.inventoryQty;
+    const beforeSyncSaleLedger = beforeSyncDb.itemLedger.filter((entry: { tenantId: string; productId: string; variantId: string; type: string }) =>
+      entry.tenantId === tenantA.id && entry.productId === syncProduct.id && entry.variantId === syncVariant.id && entry.type === 'sale'
+    ).length;
+
+    const acceptedResponse = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(syncBody),
+    });
+    assert.equal(acceptedResponse.status, 201, 'First offline replay attempt should pass normal server checkout validation.');
+    const acceptedResult = await acceptedResponse.json() as {
+      order?: { id?: string; displayId?: string; tenantId?: string; checkoutRequestId?: string; totalMmk?: number };
+      syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+    };
+    assert.ok(acceptedResult.order?.id && acceptedResult.order.displayId, 'Accepted checkout must return a canonical server order.');
+    assert.deepEqual(acceptedResult.syncReceipt, {
+      eventId: syncRequestId, tenantId: tenantA.id, acceptedRevision: 1,
+    }, 'Server must return a revision-1 receipt for a newly created order aggregate.');
+    assert.equal(acceptedResult.order.checkoutRequestId, syncRequestId);
+    const afterFirstSyncText = await readFile(databasePath, 'utf8');
+    const afterFirstSyncDb = JSON.parse(afterFirstSyncText);
+    assert.equal(afterFirstSyncDb.orders.filter((order: { checkoutRequestId?: string }) => order.checkoutRequestId === syncRequestId).length, 1);
+    assert.equal(afterFirstSyncDb.orders.length, beforeSyncOrders + 1);
+    const afterFirstSyncVariant = afterFirstSyncDb.products.find((product: typeof syncProduct) => product.id === syncProduct.id)!
+      .variants.find((variant: typeof syncVariant) => variant.id === syncVariant.id)!;
+    assert.equal(afterFirstSyncVariant.inventoryQty, beforeSyncStock - 1, 'Accepted offline checkout must deduct stock exactly once.');
+    assert.equal(afterFirstSyncDb.itemLedger.filter((entry: { tenantId: string; productId: string; variantId: string; type: string }) =>
+      entry.tenantId === tenantA.id && entry.productId === syncProduct.id && entry.variantId === syncVariant.id && entry.type === 'sale'
+    ).length, beforeSyncSaleLedger + 1, 'Accepted offline checkout must create one sale ledger row.');
+
+    const replayResponse = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(syncBody),
+    });
+    assert.equal(replayResponse.status, 200, 'Exact offline checkout retry must return the original order.');
+    const replayResult = await replayResponse.json() as typeof acceptedResult & { idempotentReplay?: boolean };
+    assert.equal(replayResult.idempotentReplay, true);
+    assert.equal(replayResult.order?.id, acceptedResult.order.id);
+    assert.deepEqual(replayResult.syncReceipt, acceptedResult.syncReceipt);
+    assert.equal(await readFile(databasePath, 'utf8'), afterFirstSyncText,
+      'Exact replay must not mutate stock, batches, ledger, customer, shift or order data.');
+
+    const conflictingSyncResponse = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...syncBody, customerName: 'Changed Offline Sync Payload' }),
+    });
+    assert.equal(conflictingSyncResponse.status, 409, 'Changed payload under the same checkout request ID must be rejected.');
+    assert.equal(await readFile(databasePath, 'utf8'), afterFirstSyncText,
+      'Conflicting replay must not mutate any server state.');
+
+    const beforePriceMismatchText = await readFile(databasePath, 'utf8');
+    const changedPriceResponse = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ...syncBody,
+        checkoutRequestId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        expectedTotalMmk: 0,
+        items: [{ ...syncBody.items[0], expectedUnitPriceMmk: 0 }],
+      }),
+    });
+    assert.equal(changedPriceResponse.status, 409,
+      'A stale cashier-visible unit price must be rejected before creating an Order.');
+    const changedPriceBody = await changedPriceResponse.json() as { error?: string };
+    assert.match(changedPriceBody.error || '', /Selling price changed/i);
+    assert.equal(await readFile(databasePath, 'utf8'), beforePriceMismatchText,
+      'A price conflict must not mutate stock, batches, orders or ledger.');
+
+    const beforeTotalMismatchText = await readFile(databasePath, 'utf8');
+    const changedTotalResponse = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ...syncBody,
+        checkoutRequestId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+        expectedTotalMmk: 0,
+      }),
+    });
+    assert.equal(changedTotalResponse.status, 409,
+      'A stale cashier-approved checkout total must be rejected before creating an Order.');
+    const changedTotalBody = await changedTotalResponse.json() as { error?: string };
+    assert.match(changedTotalBody.error || '', /Checkout total changed/i);
+    assert.equal(await readFile(databasePath, 'utf8'), beforeTotalMismatchText,
+      'A total conflict must not mutate stock, batches, orders or ledger.');
 
     const platformOwnerToken = signSessionToken({
       id: 'super_admin',

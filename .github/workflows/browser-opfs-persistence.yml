@@ -1,0 +1,55 @@
+name: Browser OPFS SQLite Persistence
+
+on:
+  push:
+    branches:
+      - feature/tenant-device-sqlite-sync-20261221
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-opfs-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  chromium-opfs-persistence:
+    name: Chromium OPFS tenant/device isolation and reload persistence
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install project dependencies
+        run: npm ci
+
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --no-save --package-lock=false playwright
+          npx playwright install --with-deps chromium
+
+      - name: Start isolated Vite test server
+        run: |
+          npx vite --host 127.0.0.1 --port 4173 > /tmp/vite-opfs.log 2>&1 &
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:4173/tests/browser-opfs-persistence.html > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/vite-opfs.log
+          exit 1
+
+      - name: Verify tenant/device OPFS isolation across worker close and page reload
+        run: node tests/browser-opfs-persistence.playwright.mjs

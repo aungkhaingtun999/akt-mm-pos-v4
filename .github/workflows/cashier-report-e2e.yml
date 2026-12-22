@@ -41,3 +41,6 @@ jobs:
 
       - name: Run isolated cashier browser E2E
         run: node --experimental-strip-types tests/cashier-bootstrap.e2e.mjs
+
+      - name: Run authenticated bootstrap offline-fallback browser E2E
+        run: node --experimental-strip-types tests/bootstrap-offline-fallback.e2e.mjs

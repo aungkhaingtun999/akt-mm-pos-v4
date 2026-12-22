@@ -35,6 +35,13 @@ import { formatMmk, formatTimeShort } from '../lib/format';
 import { calculatePriceFromRules } from '../core/pricing-rules';
 import { roundMmk } from '../core/pricing';
 import BarcodeCameraScanner from './BarcodeCameraScanner';
+import type { PendingOfflineCheckout } from '../lib/offline-checkout';
+
+type PendingCheckoutResult = {
+  kind: 'pending_offline_checkout';
+  checkoutRequestId: string;
+  createdAt: string;
+};
 
 interface PosTerminalProps {
   tenant: Tenant;
@@ -47,6 +54,8 @@ interface PosTerminalProps {
   copy: CopyDict;
   canApplyDiscount: boolean;
   maintenanceReadOnly: boolean;
+  pendingOfflineCheckouts: PendingOfflineCheckout[];
+  onSyncPendingCheckouts: () => Promise<Order[]>;
   onCompleteOrder: (payload: {
     checkoutRequestId: string;
     tenantId: string;
@@ -63,14 +72,16 @@ interface PosTerminalProps {
     splitDigitalMmk?: number;
     upfrontPaidMmk?: number;
     discountMmk: number;
+    expectedTotalMmk?: number;
     items: Array<{
       productId: string;
       variantId: string;
       quantity: number;
+      expectedUnitPriceMmk?: number;
       modifiers: SelectedModifier[];
       note?: string;
     }>;
-  }) => Promise<Order>;
+  }) => Promise<Order | PendingCheckoutResult>;
   onHoldTicket: (payload: {
     tenantId: string;
     label: string;
@@ -98,6 +109,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   copy,
   canApplyDiscount,
   maintenanceReadOnly,
+  pendingOfflineCheckouts,
+  onSyncPendingCheckouts,
   onCompleteOrder,
   onHoldTicket,
   onDeleteHeldTicket,
@@ -136,7 +149,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
   const [checkoutRequestId, setCheckoutRequestId] = useState(() => crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+  const [syncingPending, setSyncingPending] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'error' | 'success' | 'pending'; message: string } | null>(null);
 
   const isSuspended = tenant.status === 'suspended' || maintenanceReadOnly;
 
@@ -408,10 +422,12 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
             : undefined,
         upfrontPaidMmk: paymentMethod === 'credit' ? upfrontPaidMmk : undefined,
         discountMmk,
-        items: cart.map((item) => ({
+        expectedTotalMmk: totalMmk,
+        items: pricedCart.map((item) => ({
           productId: item.productId,
           variantId: item.variantId,
           quantity: item.quantity,
+          expectedUnitPriceMmk: item.unitPriceMmk,
           modifiers: item.modifiers,
           note: item.note,
         })),
@@ -428,8 +444,17 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       setCustomerPhone('');
       setCustomerAddress('');
       setPaymentReferenceNo('');
-      setFeedback({ type: 'success', message: `Order ${order.displayId} completed.` });
-      onShowReceipt(order);
+      const pendingResult = order as PendingCheckoutResult;
+      if (pendingResult.kind === 'pending_offline_checkout') {
+        setFeedback({
+          type: 'pending',
+          message: `PENDING SYNC — Checkout ${pendingResult.checkoutRequestId} was saved to this device. It is NOT a completed order and payment is NOT server-confirmed. Keep this device data intact and reconnect to sync.`,
+        });
+      } else {
+        const completedOrder = order as Order;
+        setFeedback({ type: 'success', message: `Order ${completedOrder.displayId} completed.` });
+        onShowReceipt(completedOrder);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to complete order.';
       if (message.includes('already used with different order details')) {
@@ -1111,11 +1136,62 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
               )}
             </div>
 
+            {pendingOfflineCheckouts.length > 0 && (
+              <section aria-label="Pending offline checkouts" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-xs text-amber-950">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold">Pending Sync ({pendingOfflineCheckouts.length})</div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-semibold">NOT SERVER ORDERS</span>
+                    <button
+                      type="button"
+                      disabled={syncingPending}
+                      onClick={async () => {
+                        setSyncingPending(true);
+                        try {
+                          const syncedOrders = await onSyncPendingCheckouts();
+                          setFeedback({ type: 'success', message: syncedOrders.length > 0
+                            ? `Server validated and accepted ${syncedOrders.length} pending checkout(s). Orders are now server-confirmed.`
+                            : 'There are no pending checkouts to sync.' });
+                          if (syncedOrders.length === 1) onShowReceipt(syncedOrders[0]!);
+                        } catch (error) {
+                          setFeedback({ type: 'error', message: error instanceof Error ? error.message : 'Unable to sync pending checkouts.' });
+                        } finally {
+                          setSyncingPending(false);
+                        }
+                      }}
+                      className="rounded-md bg-amber-900 px-3 py-1.5 text-[10px] font-semibold text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {syncingPending ? 'Validating…' : 'Validate & Sync Pending'}
+                    </button>
+                  </div>
+                </div>
+                <p className="mt-1 text-[11px]">These checkout intents are saved on this device. The server must revalidate current stock, pricing, discounts and permissions before creating or replaying an Order.</p>
+                <ul className="mt-2 space-y-2">
+                  {pendingOfflineCheckouts.slice(0, 5).map((pending) => (
+                    <li key={pending.checkoutRequestId} className="border-t border-amber-200 pt-2">
+                      <div className="font-medium">{pending.request.customerName || 'Walk-in Customer'} · {pending.request.items.length} line(s)</div>
+                      <div className="mt-0.5 break-all font-mono text-[10px]">{pending.checkoutRequestId}</div>
+                      <div className="mt-0.5 text-[10px] text-amber-800">Saved {formatTimeShort(pending.createdAt)} · awaiting server validation</div>
+                      {pending.lastSyncError && (
+                        <div className="mt-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-800">
+                          <span className="font-semibold">Needs review{pending.lastSyncError.status === null ? ' · connection' : ` · HTTP ${pending.lastSyncError.status}`}:</span> {pending.lastSyncError.message}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {pendingOfflineCheckouts.length > 5 && <p className="mt-2 text-[10px]">Showing 5 of {pendingOfflineCheckouts.length} pending checkouts.</p>}
+                <p className="mt-2 font-medium">Do not clear this browser's site data or remove this device profile before synchronization is implemented.</p>
+              </section>
+            )}
+
             {feedback && (
               <div
                 className={`rounded-lg px-3 py-2 text-xs ${
                   feedback.type === 'error'
                     ? 'border border-red-200 bg-red-50 text-red-800'
+                    : feedback.type === 'pending'
+                    ? 'border border-amber-300 bg-amber-50 text-amber-950'
                     : 'border border-emerald-200 bg-emerald-50 text-emerald-800'
                 }`}
               >
