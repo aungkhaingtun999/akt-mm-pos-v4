@@ -4076,7 +4076,7 @@ export async function startServer() {
       return;
     }
     if (replay.kind === 'replay') {
-      res.status(200).json({ order: replay.order, idempotentReplay: true });
+      res.status(200).json({ order: replay.order, idempotentReplay: true, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: 1 } });
       return;
     }
     if ((body.discountMmk || 0) > 0 && !hasPermission(auth, 'applyDiscount')) {
@@ -4461,7 +4461,7 @@ export async function startServer() {
     }
 
     saveDb(db);
-    res.status(201).json({ order: newOrder });
+    res.status(201).json({ order: newOrder, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: 1 } });
   });
 
   // Detailed Full / Partial Refund & Exchange Processing

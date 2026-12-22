@@ -1,6 +1,6 @@
 import type { PaymentMethod, SelectedModifier } from '../types/pos.ts';
 import type { TenantDatabaseIdentity } from './tenant-device-identity.ts';
-import type { SyncEvent } from './offline-sync-contract.ts';
+import type { SyncEvent, SyncReceipt } from './offline-sync-contract.ts';
 import { commitLocalMutationIdempotent, listPendingSyncEvents } from './local-pos-database.ts';
 import type { OpfsSqliteWorkerClient } from './opfs-sqlite-worker-client.ts';
 
@@ -153,4 +153,132 @@ export async function listPendingOfflineCheckouts(client: OpfsSqliteWorkerClient
   return events.filter((event) => event.actorId === identity.actorId && event.deviceId === identity.deviceId)
     .map((event) => event.payload)
     .filter((payload) => Boolean(payload) && payload.kind === 'pending_offline_checkout' && payload.status === 'pending_sync' && payload.tenantId === identity.tenantId && payload.actorId === identity.actorId && payload.deviceId === identity.deviceId);
+}
+
+
+export interface SyncedOfflineCheckout extends Omit<PendingOfflineCheckout, 'status'> {
+  status: 'synced';
+  syncedAt: string;
+  serverOrderId: string;
+  serverDisplayId: string;
+  serverTotalMmk: number;
+}
+
+interface AcceptedServerOrder {
+  id: string;
+  displayId: string;
+  tenantId: string;
+  checkoutRequestId: string;
+  totalMmk: number;
+}
+
+/**
+ * Atomically acknowledges a server-accepted create-order event and stores the
+ * server's canonical order identity beside the local intent. Order creation is
+ * revision 1 because the local event is a create with baseRevision 0.
+ */
+export async function acknowledgePendingOfflineCheckout(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  checkoutRequestId: string,
+  receipt: SyncReceipt,
+  order: AcceptedServerOrder,
+  syncedAt = new Date().toISOString(),
+): Promise<void> {
+  if (!UUID_PATTERN.test(checkoutRequestId)) throw new Error('Checkout request ID must be a UUID.');
+  if (receipt.eventId !== checkoutRequestId || receipt.tenantId !== identity.tenantId || receipt.acceptedRevision !== 1) {
+    throw new Error('Server sync receipt does not match the pending checkout create event.');
+  }
+  if (!order || typeof order.id !== 'string' || !order.id.trim() ||
+      typeof order.displayId !== 'string' || !order.displayId.trim() ||
+      order.tenantId !== identity.tenantId || order.checkoutRequestId !== checkoutRequestId ||
+      typeof order.totalMmk !== 'number' || !Number.isFinite(order.totalMmk) || order.totalMmk < 0) {
+    throw new Error('Server order does not match the pending checkout tenant, request ID or amount.');
+  }
+  if (Number.isNaN(Date.parse(syncedAt))) throw new Error('Checkout sync timestamp is invalid.');
+
+  await client.exec('BEGIN IMMEDIATE');
+  try {
+    const outboxRows = await client.select<Record<string, unknown>>(
+      `SELECT tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
+              operation, base_revision, status, acknowledged_revision
+       FROM local_sync_outbox WHERE event_id = ?`,
+      [checkoutRequestId],
+    );
+    const outbox = outboxRows[0];
+    if (!outbox || outbox.tenant_id !== identity.tenantId ||
+        outbox.device_id !== identity.deviceId || outbox.actor_id !== identity.actorId ||
+        outbox.aggregate_type !== 'order' || outbox.aggregate_id !== checkoutRequestId ||
+        outbox.operation !== 'create' || Number(outbox.base_revision) !== 0) {
+      throw new Error('Pending checkout outbox event does not match the authenticated tenant/device/actor.');
+    }
+
+    const recordRows = await client.select<Record<string, unknown>>(
+      `SELECT payload_json FROM local_pos_records
+       WHERE tenant_id = ? AND aggregate_type = 'order' AND aggregate_id = ?`,
+      [identity.tenantId, checkoutRequestId],
+    );
+    const record = recordRows[0];
+    if (!record || typeof record.payload_json !== 'string') {
+      throw new Error('Pending checkout local record is missing.');
+    }
+    let currentPayload: Record<string, unknown>;
+    try {
+      currentPayload = JSON.parse(record.payload_json) as Record<string, unknown>;
+    } catch {
+      throw new Error('Pending checkout local record contains invalid JSON.');
+    }
+    if (currentPayload.kind !== 'pending_offline_checkout' ||
+        currentPayload.checkoutRequestId !== checkoutRequestId ||
+        currentPayload.tenantId !== identity.tenantId ||
+        currentPayload.actorId !== identity.actorId ||
+        currentPayload.deviceId !== identity.deviceId) {
+      throw new Error('Pending checkout local record identity is invalid.');
+    }
+
+    if (outbox.status === 'acknowledged') {
+      if (Number(outbox.acknowledged_revision) === receipt.acceptedRevision &&
+          currentPayload.status === 'synced' && currentPayload.serverOrderId === order.id) {
+        await client.exec('COMMIT');
+        return;
+      }
+      throw new Error('Conflicting acknowledgement for an already synced offline checkout.');
+    }
+    if (outbox.status !== 'pending' || currentPayload.status !== 'pending_sync') {
+      throw new Error('Offline checkout is not in a pending state and cannot be acknowledged.');
+    }
+
+    const syncedPayload: SyncedOfflineCheckout = {
+      ...(currentPayload as unknown as PendingOfflineCheckout),
+      status: 'synced',
+      syncedAt,
+      serverOrderId: order.id,
+      serverDisplayId: order.displayId,
+      serverTotalMmk: order.totalMmk,
+    };
+    await client.exec(
+      `UPDATE local_pos_records
+       SET payload_json = ?, local_revision = local_revision + 1, updated_at = ?
+       WHERE tenant_id = ? AND aggregate_type = 'order' AND aggregate_id = ?`,
+      [JSON.stringify(syncedPayload), syncedAt, identity.tenantId, checkoutRequestId],
+    );
+    await client.exec(
+      `UPDATE local_sync_outbox
+       SET status = 'acknowledged', acknowledged_revision = ?
+       WHERE event_id = ? AND tenant_id = ? AND status = 'pending'`,
+      [receipt.acceptedRevision, checkoutRequestId, identity.tenantId],
+    );
+    const confirmedRows = await client.select<Record<string, unknown>>(
+      'SELECT status, acknowledged_revision FROM local_sync_outbox WHERE event_id = ? AND tenant_id = ?',
+      [checkoutRequestId, identity.tenantId],
+    );
+    if (confirmedRows[0]?.status !== 'acknowledged' ||
+        Number(confirmedRows[0]?.acknowledged_revision) !== receipt.acceptedRevision) {
+      throw new Error('Local outbox acknowledgement could not be confirmed.');
+    }
+    await client.exec('COMMIT');
+  } catch (error) {
+    try { await client.exec('ROLLBACK'); } catch { /* preserve the original failure */ }
+    throw error;
+  }
 }

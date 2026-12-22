@@ -10,7 +10,7 @@ import {
   listPendingSyncEvents,
 } from '../src/lib/local-pos-database.ts';
 import type { SyncEvent } from '../src/lib/offline-sync-contract.ts';
-import { listPendingOfflineCheckouts, queuePendingOfflineCheckout } from '../src/lib/offline-checkout.ts';
+import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout } from '../src/lib/offline-checkout.ts';
 import {
   getLocalBootstrapSnapshot,
   initializeLocalBootstrapSnapshotSchema,
@@ -244,6 +244,55 @@ async function run(): Promise<void> {
     if (visiblePendingCheckouts.length !== 1 || visiblePendingCheckouts[0]?.checkoutRequestId !== offlineCheckoutRequest.checkoutRequestId) throw new Error('Pending checkout list did not return exactly the current actor/device checkout intent.');
     const otherActorPending = await listPendingOfflineCheckouts(clients[0]!, { ...identities[0]!, actorId: 'browser-test-cashier-a' });
     if (otherActorPending.length !== 0) throw new Error('Pending checkout list exposed another actor checkout intent.');
+    stage = 'verifying atomic server acknowledgement of a pending offline checkout';
+    const acceptedServerOrder = {
+      id: 'browser-server-order-1',
+      displayId: 'POS-BROWSER-SYNC-001',
+      tenantId: identities[0]!.tenantId,
+      checkoutRequestId: offlineCheckoutRequest.checkoutRequestId,
+      totalMmk: 12500,
+    };
+    const acceptedReceipt = {
+      eventId: offlineCheckoutRequest.checkoutRequestId,
+      tenantId: identities[0]!.tenantId,
+      acceptedRevision: 1,
+    };
+    await acknowledgePendingOfflineCheckout(
+      clients[0]!, identities[0]!, offlineCheckoutRequest.checkoutRequestId,
+      acceptedReceipt, acceptedServerOrder, '2026-12-22T00:04:00.000Z',
+    );
+    await acknowledgePendingOfflineCheckout(
+      clients[0]!, identities[0]!, offlineCheckoutRequest.checkoutRequestId,
+      acceptedReceipt, acceptedServerOrder, '2026-12-22T00:04:00.000Z',
+    );
+    const afterAcknowledgement = await getLocalRecord<Record<string, unknown>>(
+      clients[0]!, identities[0]!.tenantId, 'order', offlineCheckoutRequest.checkoutRequestId,
+    );
+    const acknowledgedOutbox = await clients[0]!.select<{ status: string; acknowledged_revision: number }>(
+      'SELECT status, acknowledged_revision FROM local_sync_outbox WHERE event_id = ?',
+      [offlineCheckoutRequest.checkoutRequestId],
+    );
+    if (afterAcknowledgement?.localRevision !== 2 ||
+        afterAcknowledgement.payload.status !== 'synced' ||
+        afterAcknowledgement.payload.serverOrderId !== acceptedServerOrder.id ||
+        acknowledgedOutbox.length !== 1 || acknowledgedOutbox[0]?.status !== 'acknowledged' ||
+        acknowledgedOutbox[0]?.acknowledged_revision !== 1) {
+      throw new Error('Server acknowledgement did not atomically mark the local order and outbox as synced.');
+    }
+    const pendingAfterAcknowledgement = await listPendingOfflineCheckouts(clients[0]!, identities[0]!);
+    if (pendingAfterAcknowledgement.length !== 0) throw new Error('Acknowledged checkout remained in the pending list.');
+    let conflictingAcknowledgementRejected = false;
+    try {
+      await acknowledgePendingOfflineCheckout(
+        clients[0]!, identities[0]!, offlineCheckoutRequest.checkoutRequestId,
+        acceptedReceipt, { ...acceptedServerOrder, id: 'different-server-order' },
+        '2026-12-22T00:04:01.000Z',
+      );
+    } catch {
+      conflictingAcknowledgementRejected = true;
+    }
+    if (!conflictingAcknowledgementRejected) throw new Error('A conflicting server order acknowledgement was accepted.');
+
 
     stage = 'verifying actor-scoped bootstrap snapshots in one tenant/device database';
     const ownerIdentity = identities[0]!;
