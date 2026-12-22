@@ -4,6 +4,7 @@ import { createTenantDatabaseIdentity, getOrCreateDeviceId } from '../src/lib/te
 import {
   acknowledgeLocalSyncEvent,
   commitLocalMutation,
+  commitLocalMutationIdempotent,
   getLocalRecord,
   initializeLocalPosSchema,
   listPendingSyncEvents,
@@ -160,11 +161,43 @@ async function run(): Promise<void> {
     } catch {
       duplicateRejected = true;
     }
-    if (!duplicateRejected) throw new Error('Duplicate outbox event ID was not rejected atomically.');
+    if (!duplicateRejected) throw new Error('Non-idempotent duplicate outbox event ID was not rejected atomically.');
     const afterDuplicate = await getLocalRecord(clients[0]!, orderEvent.tenantId, 'order', orderEvent.aggregateId);
     if (afterDuplicate?.localRevision !== 1) {
       throw new Error('Rejected duplicate event changed the local POS record.');
     }
+
+    stage = 'verifying transaction-safe idempotent outbox retries';
+    const retryEvent: SyncEvent<{ displayId: string; totalMmk: number }> = {
+      ...orderEvent,
+      eventId: '123e4567-e89b-42d3-a456-426614174021',
+      aggregateId: 'browser-test-order-retry',
+      payload: { displayId: 'RETRY-001', totalMmk: 25000 },
+    };
+    await commitLocalMutationIdempotent(clients[0]!, identities[0]!, retryEvent);
+    await commitLocalMutationIdempotent(clients[0]!, identities[0]!, retryEvent);
+    const retryRecord = await getLocalRecord(clients[0]!, retryEvent.tenantId, 'order', retryEvent.aggregateId);
+    if (retryRecord?.localRevision !== 1 || retryRecord.payload.totalMmk !== 25000) {
+      throw new Error('Exact idempotent retry changed the local aggregate or revision.');
+    }
+    const retryOutbox = await clients[0]!.select<{ event_id: string }>(
+      'SELECT event_id FROM local_sync_outbox WHERE event_id = ?',
+      [retryEvent.eventId],
+    );
+    if (retryOutbox.length !== 1) throw new Error('Exact retry created duplicate outbox entries.');
+
+    let changedPayloadConflict = false;
+    try {
+      await commitLocalMutationIdempotent(clients[0]!, identities[0]!, {
+        ...retryEvent,
+        payload: { displayId: 'RETRY-001-CHANGED', totalMmk: 25000 },
+      });
+    } catch (error) {
+      changedPayloadConflict = error instanceof Error && error.message.includes('Conflicting retry');
+    }
+    if (!changedPayloadConflict) throw new Error('Idempotent retry accepted a changed payload.');
+    const afterConflict = await getLocalRecord(clients[0]!, retryEvent.tenantId, 'order', retryEvent.aggregateId);
+    if (afterConflict?.localRevision !== 1) throw new Error('Conflicting retry changed the aggregate revision.');
 
     stage = 'verifying actor-scoped bootstrap snapshots in one tenant/device database';
     const ownerIdentity = identities[0]!;

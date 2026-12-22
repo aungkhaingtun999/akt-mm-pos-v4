@@ -1,6 +1,8 @@
 import type { PaymentMethod, SelectedModifier } from '../types/pos.ts';
 import type { TenantDatabaseIdentity } from './tenant-device-identity.ts';
 import type { SyncEvent } from './offline-sync-contract.ts';
+import { commitLocalMutationIdempotent } from './local-pos-database.ts';
+import type { OpfsSqliteWorkerClient } from './opfs-sqlite-worker-client.ts';
 
 export interface OfflineCheckoutRequest {
   checkoutRequestId: string;
@@ -129,4 +131,17 @@ export function createPendingOfflineCheckoutEvent(
     occurredAt: createdAt,
     payload: pending,
   };
+}
+
+
+/** Persist a checkout intent and its outbox event atomically; exact retries are no-ops. */
+export async function queuePendingOfflineCheckout(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  request: OfflineCheckoutRequest,
+  createdAt = new Date().toISOString(),
+): Promise<SyncEvent<PendingOfflineCheckout>> {
+  const event = createPendingOfflineCheckoutEvent(identity, request, createdAt);
+  await commitLocalMutationIdempotent(client, identity, event);
+  return event;
 }

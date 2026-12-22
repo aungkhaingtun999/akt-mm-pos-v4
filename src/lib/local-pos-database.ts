@@ -77,10 +77,11 @@ export async function initializeLocalPosSchema(client: OpfsSqliteWorkerClient): 
  * Atomically writes the local aggregate and its sync event.
  * Tenant, device and actor scope must match the authenticated database identity.
  */
-export async function commitLocalMutation<TPayload>(
+async function commitLocalMutationInternal<TPayload>(
   client: OpfsSqliteWorkerClient,
   identity: TenantDatabaseIdentity,
   event: SyncEvent<TPayload>,
+  allowExactRetry: boolean,
 ): Promise<void> {
   validateSyncEvent(event);
   if (event.tenantId !== identity.tenantId ||
@@ -94,6 +95,33 @@ export async function commitLocalMutation<TPayload>(
 
   await client.exec('BEGIN IMMEDIATE');
   try {
+    if (allowExactRetry) {
+      const existingRows = await client.select<SqlRow>(
+        `SELECT tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
+                operation, base_revision, occurred_at, payload_json
+         FROM local_sync_outbox WHERE event_id = ?`,
+        [event.eventId],
+      );
+      const existing = existingRows[0];
+      if (existing) {
+        const exactMatch =
+          existing.tenant_id === event.tenantId &&
+          existing.device_id === event.deviceId &&
+          existing.actor_id === event.actorId &&
+          existing.aggregate_type === event.aggregateType &&
+          existing.aggregate_id === event.aggregateId &&
+          existing.operation === event.operation &&
+          Number(existing.base_revision) === event.baseRevision &&
+          existing.occurred_at === event.occurredAt &&
+          existing.payload_json === payloadJson;
+        if (!exactMatch) {
+          throw new Error('Conflicting retry: event ID already exists with different payload or identity.');
+        }
+        await client.exec('COMMIT');
+        return;
+      }
+    }
+
     await client.exec(
       `INSERT INTO local_pos_records
         (tenant_id, aggregate_type, aggregate_id, payload_json, local_revision, is_deleted, updated_at)
@@ -135,6 +163,31 @@ export async function commitLocalMutation<TPayload>(
     try { await client.exec('ROLLBACK'); } catch { /* preserve the original failure */ }
     throw error;
   }
+}
+
+/**
+ * Atomically writes the local aggregate and its sync event.
+ * Duplicate event IDs are rejected; use the idempotent variant only for
+ * request retries where exact event equality is required.
+ */
+export async function commitLocalMutation<TPayload>(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  event: SyncEvent<TPayload>,
+): Promise<void> {
+  return commitLocalMutationInternal(client, identity, event, false);
+}
+
+/**
+ * Atomically writes a local aggregate and outbox event, treating an exact
+ * duplicate event as a no-op. Any payload or identity difference conflicts.
+ */
+export async function commitLocalMutationIdempotent<TPayload>(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  event: SyncEvent<TPayload>,
+): Promise<void> {
+  return commitLocalMutationInternal(client, identity, event, true);
 }
 
 export async function getLocalRecord<TPayload = unknown>(
