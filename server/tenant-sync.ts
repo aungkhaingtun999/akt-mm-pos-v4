@@ -10,6 +10,7 @@ export interface AppendTenantSyncChangeInput {
   actorRole: OperatorRole;
   occurredAt?: string;
   payload: unknown;
+  payloadFingerprint?: string;
 }
 
 /** Append one server-accepted tenant change. Replaying an event ID is a no-op. */
@@ -36,6 +37,7 @@ export function appendTenantSyncChange(
       existing.actorId === input.actorId &&
       existing.actorRole === input.actorRole &&
       existing.occurredAt === (input.occurredAt || existing.occurredAt) &&
+      existing.payloadFingerprint === input.payloadFingerprint &&
       JSON.stringify(existing.payload) === JSON.stringify(input.payload);
     if (!exactRetry) throw new Error('Tenant sync event ID was reused with different accepted change data.');
     return existing;
@@ -58,6 +60,7 @@ export function appendTenantSyncChange(
     actorRole: input.actorRole,
     occurredAt: input.occurredAt || new Date().toISOString(),
     payload: structuredClone(input.payload),
+    ...(input.payloadFingerprint ? { payloadFingerprint: input.payloadFingerprint } : {}),
   };
   db.tenantSyncRevisions[input.tenantId] = revision;
   db.tenantSyncChanges.push(change);
