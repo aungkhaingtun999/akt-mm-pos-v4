@@ -5262,7 +5262,7 @@ export async function startServer() {
     }
     const initCredit = Math.max(0, Math.round(body.creditBalanceMmk || 0));
     const customer: Customer = {
-      id: `cust_${Date.now()}`,
+      id: syncEventId ? `cust_${syncEventId}` : `cust_${Date.now()}`,
       tenantId: body.tenantId,
       name: body.name.trim(),
       phone: body.phone.trim(),
