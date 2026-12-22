@@ -786,6 +786,17 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     };
     assert.ok(tableCreateResult.table?.id);
     assert.equal(tableCreateResult.syncReceipt?.tenantId, tenantA.id);
+    const tableCreateFeedResponse = await fetch(
+      `${baseUrl}/api/sync/changes?cursor=0&limit=200`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    const tableCreateFeed = await tableCreateFeedResponse.json() as {
+      changes?: Array<{ aggregateType?: string; aggregateId?: string; operation?: string; eventId?: string }>;
+    };
+    assert.ok(tableCreateFeed.changes?.some((change) =>
+      change.aggregateType === 'table' && change.aggregateId === tableCreateResult.table?.id &&
+      change.operation === 'create' && change.eventId === tableCreateResult.syncReceipt?.eventId
+    ), 'Table creation must reach other authorized tenant devices.');
 
     const tableDeleteResponse = await fetch(`${baseUrl}/api/tables/${encodeURIComponent(tableCreateResult.table!.id!)}`, {
       method: 'DELETE', headers: { authorization: `Bearer ${ownerToken}` },
@@ -811,11 +822,6 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
       change.aggregateType === 'table' && change.aggregateId === tableCreateResult.table?.id &&
       change.operation === 'delete' && change.eventId === tableDeleteResult.syncReceipt?.eventId
     ), 'Table deletions must reach other authorized tenant devices.');
-    assert.ok(deletionFeed.changes?.some((change) =>
-      change.aggregateType === 'table' && change.aggregateId === tableCreateResult.table?.id &&
-      change.operation === 'create' && change.eventId === tableCreateResult.syncReceipt?.eventId
-    ), 'Table creation must reach other authorized tenant devices.');
-
     const beforeCustomerDelete = await readFile(databasePath, 'utf8');
     const customerDeleteResponse = await fetch(`${baseUrl}/api/customers/cust_mm_2`, {
       method: 'DELETE', headers: { authorization: `Bearer ${token}` },
