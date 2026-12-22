@@ -758,3 +758,54 @@ test('legacy pre-FIFO order refund creates a clearly marked return batch without
     .find((item: any) => item.id === variantId).inventoryQty + 1);
 });
 
+test('accepted cash refunds publish order and shift changes to tenant downsync exactly once', async () => {
+  await resetDb();
+  const opened = await api('/api/shifts/open', makerToken, 'POST', {
+    tenantId, openingCashMmk: 100000,
+  });
+  assert.equal(opened.status, 201, JSON.stringify(opened.body));
+  const shiftId = opened.body.shift.id as string;
+
+  const order = await createSale(1);
+  assert.equal(order.shiftId, shiftId, 'sale must be attributed to the active cashier shift');
+  const beforeRefundDb = await readDb();
+  const beforeRevision = beforeRefundDb.tenantSyncRevisions?.[tenantId] || 0;
+  const idempotencyKey = 'f9000000-0000-4000-8000-000000000099';
+  const payload = {
+    action: 'refund',
+    idempotencyKey,
+    reason: 'Downsync refund feed test',
+    settlement: 'cash',
+    restockItems: true,
+    items: [{ productId, variantId, quantity: 1 }],
+  };
+
+  const refund = await api(`/api/orders/${order.id}/refund`, makerToken, 'POST', payload);
+  assert.equal(refund.status, 200, JSON.stringify(refund.body));
+  assert.equal(refund.body.order.status, 'refunded');
+
+  const afterRefundDb = await readDb();
+  const refundEventBase = `refund:${order.id}:${idempotencyKey}`;
+  const orderChange = afterRefundDb.tenantSyncChanges.find((change: any) =>
+    change.tenantId === tenantId && change.eventId === `${refundEventBase}:order`
+  );
+  const shiftChange = afterRefundDb.tenantSyncChanges.find((change: any) =>
+    change.tenantId === tenantId && change.eventId === `${refundEventBase}:shift:${shiftId}`
+  );
+  assert.equal(orderChange?.aggregateType, 'order');
+  assert.equal(orderChange?.operation, 'update');
+  assert.equal(orderChange?.payload?.status, 'refunded');
+  assert.equal(shiftChange?.aggregateType, 'shift');
+  assert.equal(shiftChange?.operation, 'update');
+  assert.equal(shiftChange?.payload?.refundCashMmk, order.totalMmk);
+  assert.equal(shiftChange?.payload?.expectedCashMmk, 100000);
+  assert.ok((afterRefundDb.tenantSyncRevisions?.[tenantId] || 0) >= beforeRevision + 2);
+
+  const revisionAfterFirstRefund = afterRefundDb.tenantSyncRevisions?.[tenantId] || 0;
+  const replay = await api(`/api/orders/${order.id}/refund`, makerToken, 'POST', payload);
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.equal(replay.body.replayed, true);
+  const afterReplayDb = await readDb();
+  assert.equal(afterReplayDb.tenantSyncRevisions?.[tenantId] || 0, revisionAfterFirstRefund,
+    'exact refund replay must not append duplicate order or shift changes');
+});
