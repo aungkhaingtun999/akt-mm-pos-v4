@@ -1016,7 +1016,7 @@ export default function App() {
         if (pending.command.commandType === 'customer_create') {
           endpoint = '/api/customers';
           body = pending.command.customer as unknown as Record<string, unknown>;
-        } else if (queuedCommand.commandType === 'customer_update') {
+        } else if (pending.command.commandType === 'customer_update') {
           endpoint = `/api/customers/${encodeURIComponent(pending.command.customerId)}`;
           method = 'PATCH';
           body = pending.command.patch as Record<string, unknown>;
@@ -1390,7 +1390,7 @@ export default function App() {
           ...previous,
           customers: [customer, ...previous.customers.filter((item) => item.id !== customer.id)],
         } : previous);
-      } else if (pending.command.commandType === 'customer_update') {
+      } else if (queuedCommand.commandType === 'customer_update') {
         setData((previous) => previous ? {
           ...previous,
           customers: previous.customers.map((item) =>
