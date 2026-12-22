@@ -247,6 +247,130 @@ export async function listPendingSyncEvents<TPayload = unknown>(
   }));
 }
 
+/**
+ * Lists pending events belonging only to the authenticated actor and device.
+ * Shared tenant/device databases may contain multiple actors' private outbox rows.
+ */
+export async function listPendingSyncEventsForIdentity<TPayload = unknown>(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  limit = 1000,
+): Promise<SyncEvent<TPayload>[]> {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
+    throw new Error('Outbox page size must be between 1 and 1000.');
+  }
+  const rows = await client.select<SqlRow>(
+    `SELECT event_id, tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
+            operation, base_revision, occurred_at, payload_json
+     FROM local_sync_outbox
+     WHERE tenant_id = ? AND device_id = ? AND actor_id = ? AND status = 'pending'
+     ORDER BY occurred_at, event_id
+     LIMIT ?`,
+    [identity.tenantId, identity.deviceId, identity.actorId, limit],
+  );
+  return rows.map((row) => ({
+    eventId: String(row.event_id),
+    tenantId: String(row.tenant_id),
+    deviceId: String(row.device_id),
+    actorId: String(row.actor_id),
+    aggregateType: row.aggregate_type as SyncEvent['aggregateType'],
+    aggregateId: String(row.aggregate_id),
+    operation: row.operation as SyncEvent['operation'],
+    baseRevision: Number(row.base_revision),
+    occurredAt: String(row.occurred_at),
+    payload: parsePayload(row.payload_json) as TPayload,
+  }));
+}
+
+/**
+ * Claims one actor/device page atomically. Other actors' pending rows are never
+ * claimed, and an interrupted in-flight claim is recovered at schema startup.
+ */
+export async function claimPendingSyncEvents<TPayload = unknown>(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  claimedAt = new Date().toISOString(),
+  limit = 100,
+): Promise<SyncEvent<TPayload>[]> {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
+    throw new Error('Outbox page size must be between 1 and 1000.');
+  }
+  if (Number.isNaN(Date.parse(claimedAt))) throw new Error('Claim timestamp is invalid.');
+  await client.exec('BEGIN IMMEDIATE');
+  try {
+    const rows = await client.select<SqlRow>(
+      `SELECT event_id, tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
+              operation, base_revision, occurred_at, payload_json
+       FROM local_sync_outbox
+       WHERE tenant_id = ? AND device_id = ? AND actor_id = ? AND status = 'pending'
+       ORDER BY occurred_at, event_id
+       LIMIT ?`,
+      [identity.tenantId, identity.deviceId, identity.actorId, limit],
+    );
+    for (const row of rows) {
+      await client.exec(
+        "UPDATE local_sync_outbox SET status = 'in_flight', attempts = attempts + 1, last_attempt_at = ? WHERE event_id = ? AND tenant_id = ? AND device_id = ? AND actor_id = ? AND status = 'pending'",
+        [claimedAt, row.event_id, identity.tenantId, identity.deviceId, identity.actorId],
+      );
+    }
+    await client.exec('COMMIT');
+    return rows.map((row) => ({
+      eventId: String(row.event_id),
+      tenantId: String(row.tenant_id),
+      deviceId: String(row.device_id),
+      actorId: String(row.actor_id),
+      aggregateType: row.aggregate_type as SyncEvent['aggregateType'],
+      aggregateId: String(row.aggregate_id),
+      operation: row.operation as SyncEvent['operation'],
+      baseRevision: Number(row.base_revision),
+      occurredAt: String(row.occurred_at),
+      payload: parsePayload(row.payload_json) as TPayload,
+    }));
+  } catch (error) {
+    try { await client.exec('ROLLBACK'); } catch { /* preserve original error */ }
+    throw error;
+  }
+}
+
+/** Acknowledges only an event owned by this authenticated tenant/device/actor. */
+export async function acknowledgeLocalSyncEventForIdentity(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  receipt: SyncReceipt,
+): Promise<void> {
+  await client.exec('BEGIN IMMEDIATE');
+  try {
+    const rows = await client.select<SqlRow>(
+      'SELECT tenant_id, device_id, actor_id, base_revision, status, acknowledged_revision FROM local_sync_outbox WHERE event_id = ?',
+      [receipt.eventId],
+    );
+    const row = rows[0];
+    if (!row || row.tenant_id !== identity.tenantId || row.device_id !== identity.deviceId ||
+        row.actor_id !== identity.actorId || receipt.tenantId !== identity.tenantId) {
+      throw new Error('Sync receipt does not match the authenticated actor/device outbox event.');
+    }
+    if (!Number.isSafeInteger(receipt.acceptedRevision) ||
+        receipt.acceptedRevision <= Number(row.base_revision)) {
+      throw new Error('Accepted cloud revision must advance beyond the event base revision.');
+    }
+    if (row.status === 'acknowledged') {
+      if (Number(row.acknowledged_revision) !== receipt.acceptedRevision) {
+        throw new Error('Conflicting acknowledgement for an already acknowledged event.');
+      }
+    } else {
+      const result = await client.exec(
+        "UPDATE local_sync_outbox SET status = 'acknowledged', acknowledged_revision = ? WHERE event_id = ? AND tenant_id = ? AND device_id = ? AND actor_id = ? AND status IN ('pending', 'in_flight')",
+        [receipt.acceptedRevision, receipt.eventId, identity.tenantId, identity.deviceId, identity.actorId],
+      );
+      void result;
+    }
+    await client.exec('COMMIT');
+  } catch (error) {
+    try { await client.exec('ROLLBACK'); } catch { /* preserve original error */ }
+    throw error;
+  }
+}
+
 /** Mark an event acknowledged only when its receipt matches its tenant and advances revision. */
 export async function acknowledgeLocalSyncEvent(
   client: OpfsSqliteWorkerClient,
