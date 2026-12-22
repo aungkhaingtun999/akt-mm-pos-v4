@@ -1127,7 +1127,7 @@ export default function App() {
     if (expenseSyncInFlightRef.current) throw new Error('Expense synchronization is already running on this device.');
     const active = localDatabaseRef.current;
     if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
-        authUser.role === 'cashier' || active.identity.tenantId !== authUser.tenantId ||
+        !['store_owner', 'manager'].includes(authUser.role) || active.identity.tenantId !== authUser.tenantId ||
         active.identity.actorId !== authUser.id) {
       throw new Error('Expense sync requires an authorized Manager/Owner session and ready local SQLite storage.');
     }
@@ -1498,6 +1498,10 @@ export default function App() {
           (pending.command.transaction.paymentChannel || 'cash') === 'cash') {
         throw new Error('Cash credit repayments cannot be queued offline because they must be attributed to the original cash shift. Use a verified non-cash channel or reconnect first.');
       }
+      if (pending.command.commandType === 'customer_credit' &&
+          pending.command.transaction.type !== 'repayment' && authUser.role === 'cashier') {
+        throw new Error('Cashier accounts cannot create offline credit sales or manual adjustments; Manager/Owner approval is required.');
+      }
       await queuePendingOfflineCustomerCommand(active.client, active.identity, pending);
       setPendingOfflineCustomerCommands(await listPendingOfflineCustomerCommands(active.client, active.identity));
       const queuedCommand = pending.command;
@@ -1663,7 +1667,7 @@ export default function App() {
         Boolean(error && typeof error === 'object' && 'retryable' in error &&
           (error as { retryable?: unknown }).retryable === true);
       if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
-          authUser.role === 'cashier' || active.identity.tenantId !== payload.tenantId ||
+          !['store_owner', 'manager'].includes(authUser.role) || active.identity.tenantId !== payload.tenantId ||
           active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) throw error;
       if (payload.paidFromCashDrawer) {
         throw new Error('Cash-drawer expenses cannot be queued offline because they must be attributed to the original open shift. Reconnect before recording this expense.');
