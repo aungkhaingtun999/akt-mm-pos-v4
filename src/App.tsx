@@ -1576,7 +1576,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={fetchBootstrap}
+              onClick={() => { void fetchBootstrap(); }}
               className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
             >
               Retry Connection
