@@ -236,9 +236,13 @@ export default function App() {
     }
 
     let cancelled = false;
+    let opening = false;
+    let closeRequested = false;
     let closePromise: Promise<void> | null = null;
     const client = new OpfsSqliteWorkerClient();
     const closeClient = () => {
+      closeRequested = true;
+      if (opening) return Promise.resolve();
       if (!closePromise) {
         closePromise = client.close().catch(() => undefined);
       }
@@ -253,7 +257,16 @@ export default function App() {
         const identityStore = new IndexedDbDeviceIdentityStore();
         const deviceId = await getOrCreateDeviceId(identityStore);
         const identity = await createTenantDatabaseIdentity(authUser, deviceId);
-        await client.open(identity);
+        opening = true;
+        try {
+          await client.open(identity);
+        } finally {
+          opening = false;
+        }
+        if (cancelled || closeRequested) {
+          await closeClient();
+          return;
+        }
         await client.exec(
           'CREATE TABLE IF NOT EXISTS _akt_mm_local_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
         );
