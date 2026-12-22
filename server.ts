@@ -5922,12 +5922,31 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, shift.tenantId, res)) return;
-    if (shift.status === 'closed') {
-      res.status(400).json({ error: 'Shift is already closed.' });
-      return;
-    }
     const body = req.body as { actualCashMmk?: number };
     const actual = Math.max(0, Math.round(body.actualCashMmk ?? shift.expectedCashMmk));
+    if (shift.status === 'closed') {
+      const previousClose = (db.tenantSyncChanges || [])
+        .filter((change) => change.tenantId === shift.tenantId &&
+          change.aggregateType === 'shift' && change.aggregateId === shift.id &&
+          change.operation === 'update' && change.actorId === auth.id &&
+          change.eventId.startsWith(`shift-close:${shift.id}:`))
+        .sort((a, b) => b.revision - a.revision)[0];
+      const acceptedClose = previousClose?.payload as { status?: string; actualCashMmk?: number } | undefined;
+      if (previousClose && acceptedClose?.status === 'closed' && acceptedClose.actualCashMmk === actual) {
+        res.json({
+          shift,
+          idempotentReplay: true,
+          syncReceipt: {
+            eventId: previousClose.eventId,
+            tenantId: shift.tenantId,
+            acceptedRevision: previousClose.revision,
+          },
+        });
+        return;
+      }
+      res.status(409).json({ error: 'Shift is already closed. A different closing count or actor cannot replace the accepted reconciliation.' });
+      return;
+    }
     const closedAt = new Date().toISOString();
     shift.status = 'closed';
     shift.closedAt = closedAt;
