@@ -297,7 +297,7 @@ export async function acknowledgePendingOfflineCheckout(
     }
 
     const recordRows = await client.select<Record<string, unknown>>(
-      `SELECT payload_json FROM local_pending_records
+      `SELECT payload_json, local_revision FROM local_pending_records
        WHERE tenant_id = ? AND device_id = ? AND actor_id = ?
          AND aggregate_type = 'order' AND aggregate_id = ?`,
       [identity.tenantId, identity.deviceId, identity.actorId, checkoutRequestId],
