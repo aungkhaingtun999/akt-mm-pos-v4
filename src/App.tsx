@@ -873,6 +873,7 @@ export default function App() {
   const handleCompleteOrder = async (payload: {
     checkoutRequestId: string;
     tenantId: string;
+    shiftId?: string | null;
     customerId?: string;
     customerName: string;
     customerPhone?: string;
@@ -949,6 +950,15 @@ export default function App() {
     const pending = await listPendingOfflineCheckouts(active.client, active.identity);
     const syncedOrders: Order[] = [];
     for (const checkout of pending) {
+      if (checkout.request.shiftId === undefined) {
+        const reason = 'This saved checkout predates checkout-time shift identity. It cannot be assigned safely to the current shift; review the original cash shift and reconcile manually before retrying.';
+        await recordPendingOfflineCheckoutSyncError(active.client, active.identity, checkout.checkoutRequestId, {
+          status: 428,
+          message: reason,
+        });
+        setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+        throw new Error(reason);
+      }
       const hasApprovedPriceSnapshot =
         typeof checkout.request.expectedTotalMmk === 'number' &&
         Number.isFinite(checkout.request.expectedTotalMmk) &&
