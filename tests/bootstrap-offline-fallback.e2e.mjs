@@ -139,9 +139,20 @@ try {
   await page.locator('input[placeholder*="Sign-In ID"]').waitFor();
   assert.equal(await page.getByText(/Showing the last authenticated local snapshot/).count(), 0, 'A 401 must clear cached workspace data.');
   assert.equal(mutations.length, mutationCountBefore401, 'A 401 must not trigger another POS mutation.');
+
+  // Re-authenticate after the 401 and prove the durable pending intent remains.
+  await page.unroute('**/api/bootstrap');
+  await page.locator('input[placeholder*="Sign-In ID"]').fill(signInId);
+  await page.locator('input[type="password"]').fill(password);
+  const post401Bootstrap = page.waitForResponse((response) =>
+    response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  assert.equal((await post401Bootstrap).status(), 200, 'Fresh login after a 401 should succeed.');
+  const post401PendingPanel = page.getByRole('region', { name: 'Pending offline checkouts' });
+  await post401PendingPanel.getByText(checkoutRequestId, { exact: true }).waitFor({ timeout: 15000 });
   assert.deepEqual(pageErrors, [], `Browser runtime errors: ${pageErrors.join('; ')}`);
-  console.log('BOOTSTRAP OFFLINE FALLBACK BROWSER E2E PASS');
-  console.log('Verified: authenticated 503 uses actor-scoped local snapshot; 401 clears session and cached UI; no POS mutations.');
+  console.log('BOOTSTRAP OFFLINE FALLBACK AND POS OFFLINE CHECKOUT BROWSER E2E PASS');
+  console.log('Verified: 503 uses actor-scoped snapshot; network-loss checkout queues locally; OPFS pending intent survives reload and 401 re-authentication; no completed receipt or duplicate mutation.');
 } finally {
   if (browser) await browser.close();
   server.kill('SIGTERM');
