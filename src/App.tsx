@@ -502,7 +502,33 @@ export default function App() {
     }
     let cancelled = false;
     void listPendingOfflineCustomerCommands(active.client, active.identity).then((pending) => {
-      if (!cancelled && localDatabaseRef.current?.client === active.client) setPendingOfflineCustomerCommands(pending);
+      if (cancelled || localDatabaseRef.current?.client !== active.client) return;
+      setPendingOfflineCustomerCommands(pending);
+      setData((previous) => {
+        if (!previous) return previous;
+        let next = previous;
+        for (const item of pending) {
+          if (item.command.commandType === 'customer_create') {
+            const customer: Customer = {
+              id: item.aggregateId, ...item.command.customer,
+              loyaltyPoints: 0, totalSpentMmk: 0, visitCount: 0,
+              creditBalanceMmk: item.command.customer.creditBalanceMmk || 0,
+              createdAt: item.occurredAt,
+            };
+            next = { ...next, customers: [customer, ...next.customers.filter((entry) => entry.id !== customer.id)] };
+          } else if (item.command.commandType === 'customer_update') {
+            next = {
+              ...next,
+              customers: next.customers.map((entry) =>
+                entry.id === item.command.customerId ? { ...entry, ...item.command.patch } : entry
+              ),
+            };
+          }
+          // Credit intents are deliberately not replayed onto a possibly newer
+          // cached balance: the server revalidates them before accepting.
+        }
+        return next;
+      });
     }).catch((error: unknown) => {
       if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to read pending offline customer commands.');
     });
@@ -1375,6 +1401,11 @@ export default function App() {
           active.identity.tenantId !== pending.tenantId ||
           active.identity.tenantId !== authUser.tenantId ||
           active.identity.actorId !== authUser.id) throw error;
+      if (pending.command.commandType === 'customer_credit' &&
+          pending.command.transaction.type === 'repayment' &&
+          (pending.command.transaction.paymentChannel || 'cash') === 'cash') {
+        throw new Error('Cash credit repayments cannot be queued offline because they must be attributed to the original cash shift. Use a verified non-cash channel or reconnect first.');
+      }
       await queuePendingOfflineCustomerCommand(active.client, active.identity, pending);
       setPendingOfflineCustomerCommands(await listPendingOfflineCustomerCommands(active.client, active.identity));
       const queuedCommand = pending.command;
