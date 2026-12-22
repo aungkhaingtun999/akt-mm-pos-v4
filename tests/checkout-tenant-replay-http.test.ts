@@ -831,6 +831,39 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(await readFile(databasePath, 'utf8'), beforeCustomerDelete,
       'Blocked customer deletion must preserve credit transactions and all tenant data.');
 
+    const historyFreeCustomerCreate = await fetch(`${baseUrl}/api/customers`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        tenantId: tenantA.id, name: 'Sync Tombstone Customer', phone: '09-00000000',
+        syncEventId: 'd0d00010-1010-4010-8010-101010101010',
+      }),
+    });
+    assert.equal(historyFreeCustomerCreate.status, 201, 'A history-free customer can be created.');
+    const historyFreeCustomer = await historyFreeCustomerCreate.json() as { customer?: { id?: string } };
+    assert.ok(historyFreeCustomer.customer?.id);
+    const historyFreeCustomerDelete = await fetch(
+      `${baseUrl}/api/customers/${encodeURIComponent(historyFreeCustomer.customer!.id!)}`,
+      { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
+    );
+    assert.equal(historyFreeCustomerDelete.status, 200, 'A customer with no financial or loyalty history can be deleted.');
+    const historyFreeCustomerDeleteResult = await historyFreeCustomerDelete.json() as {
+      syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+    };
+    assert.equal(historyFreeCustomerDeleteResult.syncReceipt?.tenantId, tenantA.id);
+    const customerTombstoneFeedResponse = await fetch(
+      `${baseUrl}/api/sync/changes?cursor=0&limit=200`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    const customerTombstoneFeed = await customerTombstoneFeedResponse.json() as {
+      changes?: Array<{ aggregateType?: string; aggregateId?: string; operation?: string; eventId?: string; payload?: { tenantId?: string; id?: string } }>;
+    };
+    assert.ok(customerTombstoneFeed.changes?.some((change) =>
+      change.aggregateType === 'customer' && change.aggregateId === historyFreeCustomer.customer?.id &&
+      change.operation === 'delete' && change.eventId === historyFreeCustomerDeleteResult.syncReceipt?.eventId &&
+      change.payload?.tenantId === tenantA.id && change.payload.id === historyFreeCustomer.customer?.id
+    ), 'History-free customer deletion must be delivered as a tenant-matched tombstone.');
+
     const orderForKitchenSync = initial.orders.find((order) => order.tenantId === tenantA.id);
     assert.ok(orderForKitchenSync, 'Tenant A must have an order fixture for offline kitchen status sync.');
     const kitchenEvent = 'a0a80008-8888-4888-8888-888888888888';
