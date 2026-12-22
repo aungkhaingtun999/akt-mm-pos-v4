@@ -1097,9 +1097,11 @@ export default function App() {
     }
     offlineWorkSyncInFlightRef.current = true;
     try {
+      // Customer creation must be accepted before an offline checkout that
+      // references that customer can pass the server's existing validation.
+      await handleSyncPendingCustomerCommands();
       const orders = await handleSyncPendingCheckouts();
       await handleSyncPendingInventoryApprovals();
-      await handleSyncPendingCustomerCommands();
       return orders;
     } finally {
       offlineWorkSyncInFlightRef.current = false;
