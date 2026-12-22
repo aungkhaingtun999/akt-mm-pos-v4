@@ -9,6 +9,7 @@ on:
       - feature/fifo-inventory-batches-expiry-20261217
       - feature/tenant-device-sqlite-sync-20261221
       - feature/tenant-wide-offline-sync-20261222
+      - feature/offline-inventory-in-20261222
   pull_request:
     branches:
       - main
