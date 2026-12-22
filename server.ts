@@ -5293,15 +5293,27 @@ export async function startServer() {
       return;
     }
     const newTable: RestaurantTable = {
-      id: `tbl_${Date.now()}`,
+      id: `tbl_${crypto.randomUUID()}`,
       tenantId: tenant.id,
       label: body.label.trim(),
       seats: Math.max(1, Math.round(body.seats || 4)),
       status: 'available',
     };
     db.tables.push(newTable);
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: tenant.id, eventId: `table-create:${newTable.id}`,
+      aggregateType: 'table', aggregateId: newTable.id, operation: 'create',
+      actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: newTable,
+    });
+    recordAudit(db, req, {
+      tenantId: tenant.id, tenantName: tenant.name,
+      action: 'Restaurant Table Created', detail: `Created table ${newTable.label} (${newTable.id}).`,
+    });
     saveDb(db);
-    res.status(201).json({ table: newTable });
+    res.status(201).json({
+      table: newTable,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: tenant.id, acceptedRevision: syncChange.revision },
+    });
   });
 
   app.delete('/api/tables/:id', (req: AuthenticatedRequest, res) => {
@@ -5319,9 +5331,28 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, db.tables[idx].tenantId, res)) return;
+    const removedTable = db.tables[idx];
+    if (removedTable.status !== 'available' || removedTable.activeOrderId) {
+      res.status(409).json({ error: 'Only an available table with no active order can be removed.' });
+      return;
+    }
     db.tables.splice(idx, 1);
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: removedTable.tenantId,
+      eventId: `table-delete:${removedTable.id}:${crypto.randomUUID()}`,
+      aggregateType: 'table', aggregateId: removedTable.id, operation: 'delete',
+      actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: removedTable,
+    });
+    recordAudit(db, req, {
+      tenantId: removedTable.tenantId,
+      tenantName: db.tenants.find((tenant) => tenant.id === removedTable.tenantId)?.name || removedTable.tenantId,
+      action: 'Restaurant Table Removed', detail: `Removed table ${removedTable.label} (${removedTable.id}).`,
+    });
     saveDb(db);
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: removedTable.tenantId, acceptedRevision: syncChange.revision },
+    });
   });
 
   // Held Tickets (Park / Recall Bills)
@@ -5412,9 +5443,24 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, db.heldTickets[idx].tenantId, res)) return;
+    const removedTicket = db.heldTickets[idx];
     db.heldTickets.splice(idx, 1);
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: removedTicket.tenantId,
+      eventId: `held-ticket-delete:${removedTicket.id}:${crypto.randomUUID()}`,
+      aggregateType: 'held_ticket', aggregateId: removedTicket.id, operation: 'delete',
+      actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: removedTicket,
+    });
+    recordAudit(db, req, {
+      tenantId: removedTicket.tenantId,
+      tenantName: db.tenants.find((tenant) => tenant.id === removedTicket.tenantId)?.name || removedTicket.tenantId,
+      action: 'Held Ticket Deleted', detail: `Deleted held ticket ${removedTicket.label} (${removedTicket.id}).`,
+    });
     saveDb(db);
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: removedTicket.tenantId, acceptedRevision: syncChange.revision },
+    });
   });
 
   // Customers & Loyalty CRM + Credit Ledger
@@ -5785,10 +5831,35 @@ export async function startServer() {
     }
     if (!assertTenantAccess(auth, db.customers[idx].tenantId, res)) return;
     const removedCust = db.customers[idx];
+    const hasCreditHistory = (db.creditTransactions || []).some((transaction) =>
+      transaction.tenantId === removedCust.tenantId && transaction.customerId === removedCust.id
+    );
+    const hasOrderHistory = db.orders.some((order) =>
+      order.tenantId === removedCust.tenantId && order.customerId === removedCust.id
+    );
+    if ((removedCust.creditBalanceMmk || 0) > 0 || hasCreditHistory || hasOrderHistory) {
+      res.status(409).json({
+        error: 'Customer has credit or transaction history and cannot be deleted. Preserve the customer record; use an approved archive workflow instead.',
+      });
+      return;
+    }
     db.customers.splice(idx, 1);
-    db.creditTransactions = db.creditTransactions.filter((ct) => ct.customerId !== removedCust.id);
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: removedCust.tenantId,
+      eventId: `customer-delete:${removedCust.id}:${crypto.randomUUID()}`,
+      aggregateType: 'customer', aggregateId: removedCust.id, operation: 'delete',
+      actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: removedCust,
+    });
+    recordAudit(db, req, {
+      tenantId: removedCust.tenantId,
+      tenantName: db.tenants.find((tenant) => tenant.id === removedCust.tenantId)?.name || removedCust.tenantId,
+      action: 'Customer Deleted', detail: `Deleted customer ${removedCust.name} (${removedCust.id}) with no transaction history.`,
+    });
     saveDb(db);
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: removedCust.tenantId, acceptedRevision: syncChange.revision },
+    });
   });
 
   // Operating Expenses / Cash-Out Ledger
