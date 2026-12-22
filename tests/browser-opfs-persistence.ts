@@ -10,6 +10,7 @@ import {
   listPendingSyncEvents,
 } from '../src/lib/local-pos-database.ts';
 import type { SyncEvent } from '../src/lib/offline-sync-contract.ts';
+import { queuePendingOfflineCheckout } from '../src/lib/offline-checkout.ts';
 import {
   getLocalBootstrapSnapshot,
   initializeLocalBootstrapSnapshotSchema,
@@ -198,6 +199,47 @@ async function run(): Promise<void> {
     if (!changedPayloadConflict) throw new Error('Idempotent retry accepted a changed payload.');
     const afterConflict = await getLocalRecord(clients[0]!, retryEvent.tenantId, 'order', retryEvent.aggregateId);
     if (afterConflict?.localRevision !== 1) throw new Error('Conflicting retry changed the aggregate revision.');
+
+    stage = 'verifying durable pending offline checkout queue integration';
+    const offlineCheckoutRequest = {
+      checkoutRequestId: '123e4567-e89b-42d3-a456-426614174022',
+      tenantId: identities[0]!.tenantId,
+      customerName: 'Browser Offline Test',
+      paymentMethod: 'cash' as const,
+      discountMmk: 0,
+      items: [{ productId: 'browser-product', variantId: 'browser-variant', quantity: 1, modifiers: [] }],
+    };
+    const queuedCheckout = await queuePendingOfflineCheckout(
+      clients[0]!, identities[0]!, offlineCheckoutRequest, '2026-12-22T00:03:00.000Z',
+    );
+    await queuePendingOfflineCheckout(
+      clients[0]!, identities[0]!, offlineCheckoutRequest, '2026-12-22T00:03:00.000Z',
+    );
+    const queuedRecord = await getLocalRecord<{
+      kind: string; status: string; checkoutRequestId: string;
+    }>(clients[0]!, identities[0]!.tenantId, 'order', offlineCheckoutRequest.checkoutRequestId);
+    const queuedRows = await clients[0]!.select<{ event_id: string; status: string }>(
+      'SELECT event_id, status FROM local_sync_outbox WHERE event_id = ?',
+      [offlineCheckoutRequest.checkoutRequestId],
+    );
+    if (queuedCheckout.payload.status !== 'pending_sync' ||
+        queuedRecord?.payload.kind !== 'pending_offline_checkout' ||
+        queuedRecord.payload.status !== 'pending_sync' ||
+        queuedRecord.localRevision !== 1 ||
+        queuedRows.length !== 1 || queuedRows[0]?.status !== 'pending') {
+      throw new Error('Offline checkout was not durably queued once with explicit pending_sync status.');
+    }
+    let checkoutConflict = false;
+    try {
+      await queuePendingOfflineCheckout(
+        clients[0]!, identities[0]!,
+        { ...offlineCheckoutRequest, discountMmk: 500 },
+        '2026-12-22T00:03:00.000Z',
+      );
+    } catch (error) {
+      checkoutConflict = error instanceof Error && error.message.includes('Conflicting retry');
+    }
+    if (!checkoutConflict) throw new Error('Offline checkout retry accepted a changed request payload.');
 
     stage = 'verifying actor-scoped bootstrap snapshots in one tenant/device database';
     const ownerIdentity = identities[0]!;
