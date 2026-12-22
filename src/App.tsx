@@ -782,6 +782,7 @@ export default function App() {
     };
 
     window.addEventListener('online', handleOnline);
+    if (navigator.onLine) handleOnline();
     return () => {
       cancelled = true;
       window.removeEventListener('online', handleOnline);

@@ -133,13 +133,12 @@ try {
   await page.locator('input[type="password"]').fill(password);
   const reauthenticatedBootstrap = page.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET');
+  const heldConflictResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith('/api/orders') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Continue' }).click();
   assert.equal((await reauthenticatedBootstrap).status(), 200, 'Online re-authentication after reload must succeed.');
   const reloadedPendingPanel = page.getByRole('region', { name: 'Pending offline checkouts' });
   await reloadedPendingPanel.getByText(checkoutRequestId, { exact: true }).waitFor({ timeout: 15000 });
-  const heldConflictResponsePromise = page.waitForResponse((response) =>
-    response.url().endsWith('/api/orders') && response.request().method() === 'POST');
-  await page.evaluate(() => window.dispatchEvent(new Event('online')));
   const heldConflictResponse = await heldConflictResponsePromise;
   assert.equal(heldConflictResponse.status(), 409, 'A server conflict must leave the original local intent pending.');
   await reloadedPendingPanel.getByText(/Needs review · HTTP 409/).waitFor();
@@ -163,13 +162,12 @@ try {
   await page.locator('input[type="password"]').fill(password);
   const post401Bootstrap = page.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET');
+  const automaticSyncResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith('/api/orders') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Continue' }).click();
   assert.equal((await post401Bootstrap).status(), 200, 'Fresh login after a 401 should succeed.');
   const post401PendingPanel = page.getByRole('region', { name: 'Pending offline checkouts' });
   await post401PendingPanel.getByText(checkoutRequestId, { exact: true }).waitFor({ timeout: 15000 });
-  const automaticSyncResponsePromise = page.waitForResponse((response) =>
-    response.url().endsWith('/api/orders') && response.request().method() === 'POST');
-  await page.evaluate(() => window.dispatchEvent(new Event('online')));
 
   // Automatic reconnect replay uses the existing server checkout validator.
   // The server must create one canonical Order and return a receipt.
