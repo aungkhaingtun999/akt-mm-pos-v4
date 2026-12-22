@@ -228,11 +228,12 @@ export async function listPendingOfflineCheckouts(client: OpfsSqliteWorkerClient
   const records = await Promise.all(scopedEvents.map((event) =>
     getLocalRecord<PendingOfflineCheckout>(client, identity.tenantId, 'order', event.aggregateId)
   ));
-  return records.map((record) => record?.payload).filter((payload): payload is PendingOfflineCheckout =>
-    Boolean(payload) && payload.kind === 'pending_offline_checkout' &&
-    payload.status === 'pending_sync' && payload.tenantId === identity.tenantId &&
-    payload.actorId === identity.actorId && payload.deviceId === identity.deviceId
-  );
+  return records.map((record) => record?.payload).filter((payload): payload is PendingOfflineCheckout => {
+    if (!payload) return false;
+    return payload.kind === 'pending_offline_checkout' &&
+      payload.status === 'pending_sync' && payload.tenantId === identity.tenantId &&
+      payload.actorId === identity.actorId && payload.deviceId === identity.deviceId;
+  });
 }
 
 

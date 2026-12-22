@@ -72,10 +72,12 @@ interface PosTerminalProps {
     splitDigitalMmk?: number;
     upfrontPaidMmk?: number;
     discountMmk: number;
+    expectedTotalMmk?: number;
     items: Array<{
       productId: string;
       variantId: string;
       quantity: number;
+      expectedUnitPriceMmk?: number;
       modifiers: SelectedModifier[];
       note?: string;
     }>;
