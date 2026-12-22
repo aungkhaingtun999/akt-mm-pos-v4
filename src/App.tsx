@@ -334,7 +334,7 @@ export default function App() {
   }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role]);
 
   useEffect(() => {
-    if (!bootstrapOfflineEligible || data || !authToken || !authUser || authUser.role === 'super_admin' || localDatabaseStatus !== 'ready') return;
+    if (!bootstrapOfflineEligible || !authToken || !authUser || authUser.role === 'super_admin' || localDatabaseStatus !== 'ready') return;
     const active = localDatabaseRef.current;
     if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) return;
 
