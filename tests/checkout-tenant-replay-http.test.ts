@@ -377,6 +377,17 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(await readFile(databasePath, 'utf8'), beforeStaleShiftCheckout,
       'stale shift checkout conflict must not mutate stock, orders, cash or sync feed');
 
+    const malformedShiftCheckout = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ...makeBody(tenantA.id, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'),
+        shiftId: 42,
+      }),
+    });
+    assert.equal(malformedShiftCheckout.status, 400,
+      'malformed client shift identity must be rejected rather than falling back to the current shift');
+
     const shiftCloseFeedResponse = await fetch(
       `${baseUrl}/api/sync/changes?cursor=${shiftOpenResult.syncReceipt?.acceptedRevision || 0}&limit=200`,
       { headers: { authorization: `Bearer ${token}` } },
