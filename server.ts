@@ -3041,7 +3041,7 @@ export async function startServer() {
       res.status(403).json({ error: 'Maker permission required to submit catalog or inventory changes.' });
       return;
     }
-    const body = req.body as { action?: InventoryApprovalRequest['action']; tenantId?: string; productId?: string; summary?: string; payload?: Record<string, unknown> };
+    const body = req.body as { action?: InventoryApprovalRequest['action']; tenantId?: string; productId?: string; summary?: string; payload?: Record<string, unknown>; syncEventId?: string };
     const actions: InventoryApprovalRequest['action'][] = ['product_create', 'product_update', 'product_delete', 'bulk_import', 'stock_adjustment', 'ledger_entry', 'pricing_rule_upsert', 'bulk_price_update'];
     if (!body.action || !actions.includes(body.action) || !body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) {
       res.status(400).json({ error: 'A supported action and object payload are required.' });
@@ -3054,6 +3054,32 @@ export async function startServer() {
     const tenant = db.tenants.find((item) => item.id === tenantId);
     if (!tenant) { res.status(404).json({ error: 'Store tenant not found.' }); return; }
     if (!assertTenantAccess(auth, tenant.id, res)) return;
+    const syncEventId = typeof body.syncEventId === 'string' && body.syncEventId.trim()
+      ? body.syncEventId.trim()
+      : crypto.randomUUID();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+      res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+    }
+    const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+      action: body.action, tenantId: tenant.id, productId: body.productId || payload.productId,
+      summary: String(body.summary || `${body.action.replaceAll('_', ' ')} request`).trim().slice(0, 240),
+      payload,
+    })).digest('hex');
+    const previousChange = (db.tenantSyncChanges || []).find(
+      (change) => change.tenantId === tenant.id && change.eventId === syncEventId,
+    );
+    if (previousChange) {
+      if (previousChange.payloadFingerprint !== requestFingerprint) {
+        res.status(409).json({ error: 'Sync event ID was already used with different inventory approval details.' }); return;
+      }
+      const previousRequest = (db.inventoryApprovalRequests || []).find((item) => item.id === previousChange.aggregateId);
+      if (!previousRequest) { res.status(409).json({ error: 'Previously accepted inventory approval request is no longer available.' }); return; }
+      res.status(200).json({
+        request: previousRequest, idempotentReplay: true,
+        syncReceipt: { eventId: syncEventId, tenantId: tenant.id, acceptedRevision: previousChange.revision },
+      });
+      return;
+    }
     if (db.platformConfig?.maintenanceReadOnly) { res.status(403).json({ error: 'Platform is currently in global read-only maintenance mode.' }); return; }
     if (tenant.status === 'suspended') { res.status(403).json({ error: 'Store subscription is suspended.' }); return; }
     if (productId && (!product || product.tenantId !== tenant.id)) { res.status(404).json({ error: 'Product not found in this tenant.' }); return; }
@@ -3255,9 +3281,9 @@ export async function startServer() {
     db.inventoryApprovalRequests.unshift(request);
     recordAudit(db, req, { tenantId: tenant.id, tenantName: tenant.name, action: 'Inventory Approval Requested', detail: `${request.summary} (${request.id}) submitted by ${auth.name}.` });
     const acceptedChange = appendTenantSyncChange(db, {
-      tenantId: tenant.id, eventId: crypto.randomUUID(), aggregateType: 'approval_request',
+      tenantId: tenant.id, eventId: syncEventId, aggregateType: 'approval_request',
       aggregateId: request.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
-      occurredAt: request.createdAt, payload: request,
+      occurredAt: request.createdAt, payload: request, payloadFingerprint: requestFingerprint,
     });
     saveDb(db);
     res.status(201).json({ request, syncReceipt: { eventId: acceptedChange.eventId, tenantId: tenant.id, acceptedRevision: acceptedChange.revision } });
