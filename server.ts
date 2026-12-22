@@ -4144,11 +4144,14 @@ export async function startServer() {
     if (replay.kind === 'replay') {
       const acceptedChange = (db.tenantSyncChanges || []).find(
         (change) => change.tenantId === tenant.id && change.eventId === requestId,
-      ) || appendTenantSyncChange(db, {
-        tenantId: tenant.id, eventId: requestId, aggregateType: 'order', aggregateId: replay.order.id,
-        operation: 'create', actorId: replay.order.cashierId || auth.id, actorRole: auth.role,
-        occurredAt: replay.order.createdAt, payload: replay.order,
-      });
+      ) || (() => {
+        const originalActor = db.staff.find((member) => member.id === replay.order.cashierId && member.tenantId === tenant.id);
+        return appendTenantSyncChange(db, {
+          tenantId: tenant.id, eventId: requestId, aggregateType: 'order', aggregateId: replay.order.id,
+          operation: 'create', actorId: replay.order.cashierId || auth.id, actorRole: originalActor?.role || auth.role,
+          occurredAt: replay.order.createdAt, payload: replay.order,
+        });
+      })();
       saveDb(db);
       res.status(200).json({ order: replay.order, idempotentReplay: true, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: acceptedChange.revision } });
       return;
