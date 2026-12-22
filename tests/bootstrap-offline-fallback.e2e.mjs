@@ -85,9 +85,7 @@ try {
   // Exercise the real POS checkout path while the authenticated session is alive,
   // but abort the order request to simulate a dropped connection at checkout.
   const offlineProduct = initialBootstrapData.products.find((product) =>
-    product.tenantId === tenantId && product.variants.some((variant) =>
-      variant.inventoryQty > 0 && variant.priceMmk > 0
-    )
+    product.tenantId === tenantId && product.variants[0]?.inventoryQty > 0 && product.variants[0]?.priceMmk > 0
   );
   assert.ok(offlineProduct, 'Expected an in-stock product for the offline checkout browser test.');
   await page.getByPlaceholder('Search item name or SKU...').fill(offlineProduct.title);
