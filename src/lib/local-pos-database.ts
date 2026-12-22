@@ -449,6 +449,7 @@ export async function acknowledgeLocalSyncEventForIdentity(
   client: OpfsSqliteWorkerClient,
   identity: TenantDatabaseIdentity,
   receipt: SyncReceipt,
+  removePrivatePendingRecord = false,
 ): Promise<void> {
   await client.exec('BEGIN IMMEDIATE');
   try {
@@ -475,6 +476,18 @@ export async function acknowledgeLocalSyncEventForIdentity(
         [receipt.acceptedRevision, receipt.eventId, identity.tenantId, identity.deviceId, identity.actorId],
       );
       void result;
+    }
+    if (removePrivatePendingRecord) {
+      await client.exec(
+        'DELETE FROM local_pending_records WHERE tenant_id = ? AND device_id = ? AND actor_id = ? AND aggregate_type = ? AND aggregate_id = ?',
+        [identity.tenantId, identity.deviceId, identity.actorId, rows[0] ? String((await client.select<SqlRow>(
+          'SELECT aggregate_type FROM local_sync_outbox WHERE event_id = ?',
+          [receipt.eventId],
+        ))[0]?.aggregate_type || '') : '', rows[0] ? String((await client.select<SqlRow>(
+          'SELECT aggregate_id FROM local_sync_outbox WHERE event_id = ?',
+          [receipt.eventId],
+        ))[0]?.aggregate_id || '') : ''],
+      );
     }
     await client.exec('COMMIT');
   } catch (error) {
