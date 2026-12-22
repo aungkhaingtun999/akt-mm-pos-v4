@@ -12,6 +12,8 @@ import {
   listPendingSyncEventsForIdentity,
   claimPendingSyncEvents,
   acknowledgeLocalSyncEventForIdentity,
+  getTenantSyncCursor,
+  advanceTenantSyncCursor,
 } from '../src/lib/local-pos-database.ts';
 import type { SyncEvent } from '../src/lib/offline-sync-contract.ts';
 import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout } from '../src/lib/offline-checkout.ts';
@@ -210,6 +212,12 @@ async function run(): Promise<void> {
       { id: 'browser-test-cashier-shared-device', role: 'cashier', tenantId: identities[0]!.tenantId },
       identities[0]!.deviceId,
     );
+    await advanceTenantSyncCursor(clients[0]!, identities[0]!, 5);
+    await advanceTenantSyncCursor(clients[0]!, sameDeviceCashier, 2);
+    if (await getTenantSyncCursor(clients[0]!, identities[0]!) !== 5 ||
+        await getTenantSyncCursor(clients[0]!, sameDeviceCashier) !== 2) {
+      throw new Error('Downsync cursors were not isolated by authenticated actor on the same device.');
+    }
     const actorAEvent: SyncEvent<{ marker: string }> = {
       eventId: crypto.randomUUID(),
       tenantId: identities[0]!.tenantId, deviceId: identities[0]!.deviceId,
