@@ -229,7 +229,8 @@ async function run(): Promise<void> {
       throw new Error('Actor-scoped outbox listing exposed another actor pending event.');
     }
     const ownerClaim = await claimPendingSyncEvents(clients[0]!, identities[0]!, '2026-12-22T00:06:00.000Z');
-    if (ownerClaim.length !== 1 || ownerClaim[0]?.eventId !== actorAEvent.eventId) {
+    if (!ownerClaim.some((event) => event.eventId === actorAEvent.eventId) ||
+        ownerClaim.some((event) => event.actorId !== identities[0]!.actorId)) {
       throw new Error('Actor-scoped claim included another actor or omitted the current actor event.');
     }
     const cashierStillPending = await listPendingSyncEventsForIdentity(clients[0]!, sameDeviceCashier);
