@@ -508,19 +508,20 @@ export default function App() {
         if (!previous) return previous;
         let next = previous;
         for (const item of pending) {
-          if (item.command.commandType === 'customer_create') {
+          const command = item.command;
+          if (command.commandType === 'customer_create') {
             const customer: Customer = {
-              id: item.aggregateId, ...item.command.customer,
+              id: item.aggregateId, ...command.customer,
               loyaltyPoints: 0, totalSpentMmk: 0, visitCount: 0,
-              creditBalanceMmk: item.command.customer.creditBalanceMmk || 0,
+              creditBalanceMmk: command.customer.creditBalanceMmk || 0,
               createdAt: item.occurredAt,
             };
             next = { ...next, customers: [customer, ...next.customers.filter((entry) => entry.id !== customer.id)] };
-          } else if (item.command.commandType === 'customer_update') {
+          } else if (command.commandType === 'customer_update') {
             next = {
               ...next,
               customers: next.customers.map((entry) =>
-                entry.id === item.command.customerId ? { ...entry, ...item.command.patch } : entry
+                entry.id === command.customerId ? { ...entry, ...command.patch } : entry
               ),
             };
           }
