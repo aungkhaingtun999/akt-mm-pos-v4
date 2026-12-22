@@ -7,6 +7,8 @@ import type { OpfsSqliteWorkerClient } from './opfs-sqlite-worker-client.ts';
 export interface OfflineCheckoutRequest {
   checkoutRequestId: string;
   tenantId: string;
+  /** Shift observed when the cashier created this checkout; null explicitly means no active shift. */
+  shiftId?: string | null;
   customerId?: string;
   customerName: string;
   customerPhone?: string;
