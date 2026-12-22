@@ -1,7 +1,7 @@
 import type { PaymentMethod, SelectedModifier } from '../types/pos.ts';
 import type { TenantDatabaseIdentity } from './tenant-device-identity.ts';
 import type { SyncEvent, SyncReceipt } from './offline-sync-contract.ts';
-import { commitLocalMutationIdempotent, getLocalRecord, getLocalPendingRecord, listPendingSyncEventsForIdentity } from './local-pos-database.ts';
+import { commitLocalMutationIdempotent, getLocalPendingRecord, listPendingSyncEventsForIdentity } from './local-pos-database.ts';
 import type { OpfsSqliteWorkerClient } from './opfs-sqlite-worker-client.ts';
 
 export interface OfflineCheckoutRequest {
