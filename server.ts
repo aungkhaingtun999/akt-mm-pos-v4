@@ -2436,16 +2436,20 @@ export async function startServer() {
     }
     const projected = sanitizeDatabaseForUser(db, auth, Boolean(getEnvSuperAdminPassword()));
     const changes = page.changes.map((change) => {
+      const isTenantScopedDelete = change.operation === 'delete' &&
+        Boolean(change.payload) && typeof change.payload === 'object' &&
+        (change.payload as { tenantId?: string }).tenantId === tenantId;
       if (change.aggregateType === 'order') {
         const order = projected.orders.find((item) => item.id === change.aggregateId);
         return order ? { ...change, payload: order } : null;
       }
       if (change.aggregateType === 'product') {
-        if (change.operation === 'delete') return change;
+        if (change.operation === 'delete') return isTenantScopedDelete ? change : null;
         const product = projected.products.find((item) => item.id === change.aggregateId);
         return product ? { ...change, payload: product } : null;
       }
       if (change.aggregateType === 'customer') {
+        if (change.operation === 'delete') return isTenantScopedDelete ? change : null;
         const customer = projected.customers.find((item) => item.id === change.aggregateId);
         return customer ? { ...change, payload: customer } : null;
       }
@@ -2458,6 +2462,7 @@ export async function startServer() {
         return expense ? { ...change, payload: expense } : null;
       }
       if (change.aggregateType === 'held_ticket') {
+        if (change.operation === 'delete') return isTenantScopedDelete ? change : null;
         const ticket = projected.heldTickets.find((item) => item.id === change.aggregateId);
         return ticket ? { ...change, payload: ticket } : null;
       }
@@ -2466,6 +2471,7 @@ export async function startServer() {
         return shift ? { ...change, payload: shift } : null;
       }
       if (change.aggregateType === 'table') {
+        if (change.operation === 'delete') return isTenantScopedDelete ? change : null;
         const table = projected.tables.find((item) => item.id === change.aggregateId);
         return table ? { ...change, payload: table } : null;
       }
