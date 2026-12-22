@@ -602,6 +602,38 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.ok(floorFeed.changes?.some((change) =>
       change.aggregateType === 'table' && change.aggregateId === tableForSync.id && change.eventId === tableEvent
     ), 'Authorized tenant users must receive accepted table status changes through downsync.');
+
+    const orderForKitchenSync = initial.orders.find((order) => order.tenantId === tenantA.id);
+    assert.ok(orderForKitchenSync, 'Tenant A must have an order fixture for offline kitchen status sync.');
+    const kitchenEvent = 'a0a80008-8888-4888-8888-888888888888';
+    const baseKitchenStatus = orderForKitchenSync.kitchenStatus || 'pending';
+    const kitchenResponse = await fetch(`${baseUrl}/api/orders/${encodeURIComponent(orderForKitchenSync.id)}/status`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ kitchenStatus: 'preparing', baseKitchenStatus, syncEventId: kitchenEvent }),
+    });
+    assert.equal(kitchenResponse.status, 200, 'Kitchen status update must accept a matching base status and return a sync receipt.');
+    const kitchenResult = await kitchenResponse.json() as {
+      order?: { id: string; kitchenStatus?: string };
+      syncReceipt?: { eventId: string; tenantId: string; acceptedRevision: number };
+    };
+    assert.equal(kitchenResult.order?.kitchenStatus, 'preparing');
+    assert.equal(kitchenResult.syncReceipt?.eventId, kitchenEvent);
+
+    const replayKitchen = await fetch(`${baseUrl}/api/orders/${encodeURIComponent(orderForKitchenSync.id)}/status`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ kitchenStatus: 'preparing', baseKitchenStatus, syncEventId: kitchenEvent }),
+    });
+    assert.equal(replayKitchen.status, 200, 'Exact kitchen status retry must return the original receipt.');
+
+    const staleKitchenEvent = 'a0a80009-9999-4999-8999-999999999999';
+    const staleKitchen = await fetch(`${baseUrl}/api/orders/${encodeURIComponent(orderForKitchenSync.id)}/status`, {
+      method: 'PATCH',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ kitchenStatus: 'ready', baseKitchenStatus, syncEventId: staleKitchenEvent }),
+    });
+    assert.equal(staleKitchen.status, 409, 'A stale kitchen base status must not overwrite another device transition.');
   } finally {
     if (server?.listening) {
       await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
