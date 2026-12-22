@@ -75,7 +75,7 @@ export async function listPendingOfflineCustomerCommands(
   const events = await listPendingSyncEventsForIdentity<PendingOfflineCustomerCommand>(client, identity);
   return events
     .filter((event) => event.aggregateType === 'customer' &&
-      event.payload && ['customer_create', 'customer_update', 'customer_credit'].includes(event.payload.command.commandType))
+      event.payload?.command && ['customer_create', 'customer_update', 'customer_credit'].includes(event.payload.command.commandType))
     .map((event) => event.payload);
 }
 
