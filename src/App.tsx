@@ -66,6 +66,7 @@ import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePe
 import { acknowledgePendingOfflineInventoryApproval, listPendingOfflineInventoryApprovals, queuePendingOfflineInventoryApproval, type PendingOfflineInventoryApproval } from './lib/offline-inventory-approvals';
 import { acknowledgePendingOfflineCustomerCommand, listPendingOfflineCustomerCommands, queuePendingOfflineCustomerCommand, type OfflineCustomerCommand, type PendingOfflineCustomerCommand } from './lib/offline-customer-commands';
 import { acknowledgePendingOfflineExpense, listPendingOfflineExpenses, queuePendingOfflineExpense, type PendingOfflineExpense } from './lib/offline-expenses';
+import { acknowledgePendingOfflineFloorCommand, listPendingOfflineFloorCommands, queuePendingOfflineFloorCommand, type PendingOfflineFloorCommand } from './lib/offline-floor-commands';
 
 type NavSection =
   | 'pos'
@@ -106,6 +107,8 @@ export default function App() {
   const [pendingOfflineInventoryApprovals, setPendingOfflineInventoryApprovals] = useState<PendingOfflineInventoryApproval[]>([]);
   const [pendingOfflineCustomerCommands, setPendingOfflineCustomerCommands] = useState<PendingOfflineCustomerCommand[]>([]);
   const [pendingOfflineExpenses, setPendingOfflineExpenses] = useState<PendingOfflineExpense[]>([]);
+  const [pendingOfflineFloorCommands, setPendingOfflineFloorCommands] = useState<PendingOfflineFloorCommand[]>([]);
+  const floorSyncInFlightRef = useRef(false);
   const expenseSyncInFlightRef = useRef(false);
   const customerCommandSyncInFlightRef = useRef(false);
   const inventoryApprovalSyncInFlightRef = useRef(false);
@@ -1272,23 +1275,62 @@ export default function App() {
   }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pendingOfflineCheckouts.length, pendingOfflineInventoryApprovals.length, pendingOfflineCustomerCommands.length, pendingOfflineExpenses.length]);
 
   const handleHoldTicket = async (payload: {
-    tenantId: string;
-    label: string;
-    customerName: string;
-    customerPhone?: string;
-    tableId?: string;
-    serviceType?: 'dine_in' | 'takeaway';
-    discountMmk: number;
-    items: CartItem[];
+    tenantId: string; label: string; customerName: string; customerPhone?: string;
+    tableId?: string; serviceType?: 'dine_in' | 'takeaway'; discountMmk: number; items: CartItem[];
   }) => {
-    const res = await fetch('/api/held-tickets', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Unable to hold bill.');
-    await fetchBootstrap();
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineFloorCommand = {
+      eventId, tenantId: payload.tenantId, aggregateId: `hold_${eventId}`,
+      operation: 'create', occurredAt: new Date().toISOString(),
+      command: { commandType: 'held_ticket_create', ticket: payload },
+    };
+    const active = localDatabaseRef.current;
+    try {
+      const response = await fetch('/api/held-tickets', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ ...payload, syncEventId: eventId }),
+      });
+      const json = await response.json().catch(() => ({})) as {
+        error?: string; syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (!response.ok) {
+        if (response.status < 500) throw new Error(json.error || 'Unable to hold bill.');
+        throw Object.assign(new Error(json.error || 'Held ticket service is unavailable.'), { retryable: true });
+      }
+      if (!json.syncReceipt || json.syncReceipt.eventId !== eventId ||
+          json.syncReceipt.tenantId !== payload.tenantId ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' ||
+          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+        throw new Error('Held ticket response did not include a matching sync receipt.');
+      }
+      if (active && active.identity.tenantId === payload.tenantId && active.identity.actorId === authUser?.id) {
+        const queued = await listPendingOfflineFloorCommands(active.client, active.identity);
+        if (queued.some((item) => item.eventId === eventId)) {
+          await acknowledgePendingOfflineFloorCommand(active.client, active.identity, eventId, {
+            eventId, tenantId: payload.tenantId, acceptedRevision: json.syncReceipt.acceptedRevision,
+          });
+          setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+        }
+      }
+      await fetchBootstrap(undefined, true);
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          active.identity.tenantId !== payload.tenantId || active.identity.tenantId !== authUser.tenantId ||
+          active.identity.actorId !== authUser.id) throw error;
+      await queuePendingOfflineFloorCommand(active.client, active.identity, pending);
+      setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+      const localTicket: PosDatabase['heldTickets'][number] = {
+        id: pending.aggregateId, ...payload, createdAt: pending.occurredAt,
+      };
+      setData((previous) => previous ? {
+        ...previous,
+        heldTickets: [localTicket, ...previous.heldTickets.filter((item) => item.id !== localTicket.id)],
+      } : previous);
+      setLocalDatabaseError('Held bill saved privately on this device and will sync when online.');
+    }
   };
 
   const handleDeleteHeldTicket = async (ticketId: string) => {
@@ -1307,12 +1349,59 @@ export default function App() {
     tableId: string,
     status: 'available' | 'occupied' | 'billing'
   ) => {
-    await fetch(`/api/tables/${tableId}`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify({ status }),
-    });
-    await fetchBootstrap();
+    const table = data?.tables.find((item) => item.id === tableId && item.tenantId === authUser?.tenantId);
+    if (!table) throw new Error('Table is not available in the authenticated tenant snapshot.');
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineFloorCommand = {
+      eventId, tenantId: table.tenantId, aggregateId: table.id,
+      operation: 'update', occurredAt: new Date().toISOString(),
+      command: { commandType: 'table_status', tableId, baseStatus: table.status, status },
+    };
+    const active = localDatabaseRef.current;
+    try {
+      const response = await fetch(`/api/tables/${encodeURIComponent(tableId)}`, {
+        method: 'PATCH', headers: authHeaders(),
+        body: JSON.stringify({ status, baseStatus: table.status, syncEventId: eventId }),
+      });
+      const json = await response.json().catch(() => ({})) as {
+        error?: string; syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (!response.ok) {
+        if (response.status < 500) throw new Error(json.error || `Table status update rejected (HTTP ${response.status}).`);
+        throw Object.assign(new Error(json.error || 'Table service is temporarily unavailable.'), { retryable: true });
+      }
+      if (!json.syncReceipt || json.syncReceipt.eventId !== eventId ||
+          json.syncReceipt.tenantId !== table.tenantId ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' ||
+          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+        throw new Error('Table response did not include a matching sync receipt.');
+      }
+      if (active && active.identity.tenantId === table.tenantId && active.identity.actorId === authUser?.id) {
+        const queued = await listPendingOfflineFloorCommands(active.client, active.identity);
+        if (queued.some((item) => item.eventId === eventId)) {
+          await acknowledgePendingOfflineFloorCommand(active.client, active.identity, eventId, {
+            eventId, tenantId: table.tenantId, acceptedRevision: json.syncReceipt.acceptedRevision,
+          });
+          setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+        }
+      }
+      await fetchBootstrap(undefined, true);
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          active.identity.tenantId !== table.tenantId || active.identity.actorId !== authUser.id) throw error;
+      await queuePendingOfflineFloorCommand(active.client, active.identity, pending);
+      setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+      setData((previous) => previous ? {
+        ...previous,
+        tables: previous.tables.map((item) => item.id === tableId ? {
+          ...item, status, ...(status === 'available' ? { activeOrderId: undefined } : {}),
+        } : item),
+      } : previous);
+      setLocalDatabaseError('Table status saved privately on this device. Server will validate it against the latest table state when online.');
+    }
   };
 
   const handleAddTable = async (payload: { tenantId: string; label: string; seats: number }) => {
