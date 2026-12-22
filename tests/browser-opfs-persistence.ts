@@ -176,7 +176,7 @@ async function run(): Promise<void> {
     };
     await commitLocalMutationIdempotent(clients[0]!, identities[0]!, retryEvent);
     await commitLocalMutationIdempotent(clients[0]!, identities[0]!, retryEvent);
-    const retryRecord = await getLocalRecord(clients[0]!, retryEvent.tenantId, 'order', retryEvent.aggregateId);
+    const retryRecord = await getLocalRecord<{ displayId: string; totalMmk: number }>(clients[0]!, retryEvent.tenantId, 'order', retryEvent.aggregateId);
     if (retryRecord?.localRevision !== 1 || retryRecord.payload.totalMmk !== 25000) {
       throw new Error('Exact idempotent retry changed the local aggregate or revision.');
     }
