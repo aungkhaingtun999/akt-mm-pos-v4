@@ -147,6 +147,8 @@ try {
   await page.locator('input[type="password"]').fill(password);
   const post401Bootstrap = page.waitForResponse((response) =>
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET');
+  const automaticSyncResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith('/api/orders') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Continue' }).click();
   assert.equal((await post401Bootstrap).status(), 200, 'Fresh login after a 401 should succeed.');
   const post401PendingPanel = page.getByRole('region', { name: 'Pending offline checkouts' });
@@ -164,10 +166,8 @@ try {
   const beforeServerSyncSaleLedger = beforeServerSyncDb.itemLedger.filter((entry) =>
     entry.productId === offlineProduct.id && entry.variantId === offlineProduct.variants[0].id && entry.type === 'sale'
   ).length;
-  const syncResponsePromise = page.waitForResponse((response) =>
-    response.url().endsWith('/api/orders') && response.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Validate & Sync Pending', exact: true }).click();
-  const syncResponse = await syncResponsePromise;
+  // The app automatically retries the durable intent after authenticated reconnection.
+  const syncResponse = await automaticSyncResponsePromise;
   assert.equal(syncResponse.status(), 201, 'First server replay must create a validated Order.');
   const syncBody = await syncResponse.json();
   assert.equal(syncBody.order?.checkoutRequestId, checkoutRequestId);
@@ -175,7 +175,6 @@ try {
     eventId: checkoutRequestId, tenantId, acceptedRevision: 1,
   }, 'Server must return a matching revision-1 create receipt.');
   await page.getByRole('region', { name: 'Pending offline checkouts' }).waitFor({ state: 'detached' });
-  await page.getByText(/Server validated and accepted 1 pending checkout/).waitFor();
   const afterServerSyncDb = JSON.parse(await readFile(dbFile, 'utf8'));
   assert.equal(afterServerSyncDb.orders.length, beforeServerSyncOrders + 1);
   assert.equal(afterServerSyncDb.orders.filter((order) => order.checkoutRequestId === checkoutRequestId).length, 1);
@@ -187,11 +186,11 @@ try {
   assert.equal(afterServerSyncDb.itemLedger.filter((entry) =>
     entry.productId === offlineProduct.id && entry.variantId === offlineProduct.variants[0].id && entry.type === 'sale'
   ).length, beforeServerSyncSaleLedger + 1, 'Server sync must write one sale ledger entry.');
-  console.log('E2E: explicit reconnect sync created one server Order, acknowledged local outbox, and deducted stock once.');
+  console.log('E2E: automatic reconnect sync created one server Order, acknowledged local outbox, and deducted stock once.');
 
   assert.deepEqual(pageErrors, [], `Browser runtime errors: ${pageErrors.join('; ')}`);
   console.log('BOOTSTRAP OFFLINE FALLBACK AND POS OFFLINE CHECKOUT BROWSER E2E PASS');
-  console.log('Verified: 503 uses actor-scoped snapshot; network-loss checkout queues locally; OPFS pending intent survives reload and 401 re-authentication; no completed receipt or duplicate mutation.');
+  console.log('Verified: 503 uses actor-scoped snapshot; network-loss checkout queues locally; OPFS pending intent survives reload and 401 re-authentication; automatic reconnect sync creates one Order and one stock/ledger mutation.');
 } finally {
   if (browser) await browser.close();
   server.kill('SIGTERM');

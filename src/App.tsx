@@ -102,6 +102,8 @@ export default function App() {
   const [pendingOfflineCheckouts, setPendingOfflineCheckouts] = useState<PendingOfflineCheckout[]>([]);
   const localDatabaseRef = useRef<{ client: OpfsSqliteWorkerClient; identity: Awaited<ReturnType<typeof createTenantDatabaseIdentity>> } | null>(null);
   const localSnapshotWriteQueue = useRef<Promise<void>>(Promise.resolve());
+  const pendingSyncInFlightRef = useRef(false);
+  const automaticSyncStateRef = useRef<{ attempts: number; timer: number | null }>({ attempts: 0, timer: null });
 
   const [urlStoreId] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
@@ -624,6 +626,11 @@ export default function App() {
   };
 
   const handleSyncPendingCheckouts = async (): Promise<Order[]> => {
+    if (pendingSyncInFlightRef.current) {
+      throw new Error('A pending checkout synchronization is already running on this device.');
+    }
+    pendingSyncInFlightRef.current = true;
+    try {
     const active = localDatabaseRef.current;
     if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
         active.identity.tenantId !== authUser.tenantId ||
@@ -647,7 +654,10 @@ export default function App() {
           message: 'Connection failed. Reconnect and retry; the original checkout intent is unchanged.',
         });
         setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
-        throw new Error(`Connection failed while syncing checkout ${checkout.checkoutRequestId}. It remains safely stored as Pending Sync.`);
+        throw Object.assign(
+          new Error(`Connection failed while syncing checkout ${checkout.checkoutRequestId}. It remains safely stored as Pending Sync.`),
+          { retryable: true },
+        );
       }
       const json = await response.json().catch(() => ({})) as {
         error?: string;
@@ -665,7 +675,10 @@ export default function App() {
           message: reason,
         });
         setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
-        throw new Error(`Checkout ${checkout.checkoutRequestId} needs review (HTTP ${response.status}): ${reason}. Original intent remains unchanged; no local order or payment was finalized.`);
+        throw Object.assign(
+          new Error(`Checkout ${checkout.checkoutRequestId} needs review (HTTP ${response.status}): ${reason}. Original intent remains unchanged; no local order or payment was finalized.`),
+          { retryable: response.status >= 500 },
+        );
       }
       if (!json.order || !json.syncReceipt ||
           json.syncReceipt.eventId !== checkout.checkoutRequestId ||
@@ -702,7 +715,63 @@ export default function App() {
 
     if (syncedOrders.length > 0) await fetchBootstrap();
     return syncedOrders;
+    } finally {
+      pendingSyncInFlightRef.current = false;
+    }
   };
+
+  const automaticSyncHandlerRef = useRef(handleSyncPendingCheckouts);
+  automaticSyncHandlerRef.current = handleSyncPendingCheckouts;
+
+  useEffect(() => {
+    if (!authToken || !authUser || authUser.role === 'super_admin' ||
+        localDatabaseStatus !== 'ready' || pendingOfflineCheckouts.length === 0) return;
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+
+    let cancelled = false;
+    const state = automaticSyncStateRef.current;
+    const clearRetry = () => {
+      if (state.timer !== null) {
+        window.clearTimeout(state.timer);
+        state.timer = null;
+      }
+    };
+    const attemptSync = async () => {
+      if (cancelled || !navigator.onLine || pendingSyncInFlightRef.current) return;
+      try {
+        await automaticSyncHandlerRef.current();
+        state.attempts = 0;
+        clearRetry();
+      } catch (error) {
+        const retryable = Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+        if (!retryable || cancelled) return;
+        state.attempts = Math.min(state.attempts + 1, 8);
+        const delayMs = Math.min(1000 * (2 ** (state.attempts - 1)), 120000);
+        clearRetry();
+        state.timer = window.setTimeout(() => {
+          state.timer = null;
+          void attemptSync();
+        }, delayMs);
+      }
+    };
+    const handleOnline = () => {
+      state.attempts = 0;
+      clearRetry();
+      state.timer = window.setTimeout(() => {
+        state.timer = null;
+        void attemptSync();
+      }, 0);
+    };
+
+    window.addEventListener('online', handleOnline);
+    if (navigator.onLine) handleOnline();
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', handleOnline);
+      clearRetry();
+    };
+  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pendingOfflineCheckouts.length]);
 
   const handleHoldTicket = async (payload: {
     tenantId: string;
