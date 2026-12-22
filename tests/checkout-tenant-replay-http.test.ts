@@ -754,6 +754,68 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
       change.aggregateType === 'table' && change.aggregateId === tableForSync.id && change.eventId === tableEvent
     ), 'Authorized tenant users must receive accepted table status changes through downsync.');
 
+    const heldTicketDeleteResponse = await fetch(
+      `${baseUrl}/api/held-tickets/${encodeURIComponent(heldTicketResult.ticket!.id)}`,
+      { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
+    );
+    assert.equal(heldTicketDeleteResponse.status, 200, 'Held ticket deletion must succeed for an authorized tenant operator.');
+    const heldTicketDeleteResult = await heldTicketDeleteResponse.json() as {
+      syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+    };
+    assert.equal(heldTicketDeleteResult.syncReceipt?.tenantId, tenantA.id);
+    assert.ok((heldTicketDeleteResult.syncReceipt?.acceptedRevision || 0) > 0);
+
+    const tableCreateResponse = await fetch(`${baseUrl}/api/tables`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ tenantId: tenantA.id, label: 'Offline Sync Delete Fixture', seats: 2 }),
+    });
+    assert.equal(tableCreateResponse.status, 201, 'Authorized settings operator can add a table.');
+    const tableCreateResult = await tableCreateResponse.json() as {
+      table?: { id?: string; status?: string };
+      syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+    };
+    assert.ok(tableCreateResult.table?.id);
+    assert.equal(tableCreateResult.syncReceipt?.tenantId, tenantA.id);
+
+    const tableDeleteResponse = await fetch(`${baseUrl}/api/tables/${encodeURIComponent(tableCreateResult.table!.id!)}`, {
+      method: 'DELETE', headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(tableDeleteResponse.status, 200, 'An available table with no active order can be removed.');
+    const tableDeleteResult = await tableDeleteResponse.json() as {
+      syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+    };
+    assert.equal(tableDeleteResult.syncReceipt?.tenantId, tenantA.id);
+
+    const deletionFeedResponse = await fetch(
+      `${baseUrl}/api/sync/changes?cursor=0&limit=200`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    const deletionFeed = await deletionFeedResponse.json() as {
+      changes?: Array<{ aggregateType?: string; aggregateId?: string; operation?: string; eventId?: string }>;
+    };
+    assert.ok(deletionFeed.changes?.some((change) =>
+      change.aggregateType === 'held_ticket' && change.aggregateId === heldTicketResult.ticket?.id &&
+      change.operation === 'delete' && change.eventId === heldTicketDeleteResult.syncReceipt?.eventId
+    ), 'Held ticket deletions must reach other authorized tenant devices.');
+    assert.ok(deletionFeed.changes?.some((change) =>
+      change.aggregateType === 'table' && change.aggregateId === tableCreateResult.table?.id &&
+      change.operation === 'delete' && change.eventId === tableDeleteResult.syncReceipt?.eventId
+    ), 'Table deletions must reach other authorized tenant devices.');
+    assert.ok(deletionFeed.changes?.some((change) =>
+      change.aggregateType === 'table' && change.aggregateId === tableCreateResult.table?.id &&
+      change.operation === 'create' && change.eventId === tableCreateResult.syncReceipt?.eventId
+    ), 'Table creation must reach other authorized tenant devices.');
+
+    const beforeCustomerDelete = await readFile(databasePath, 'utf8');
+    const customerDeleteResponse = await fetch(`${baseUrl}/api/customers/cust_mm_2`, {
+      method: 'DELETE', headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(customerDeleteResponse.status, 409,
+      'Customer with outstanding credit and transaction history must not be deleted.');
+    assert.equal(await readFile(databasePath, 'utf8'), beforeCustomerDelete,
+      'Blocked customer deletion must preserve credit transactions and all tenant data.');
+
     const orderForKitchenSync = initial.orders.find((order) => order.tenantId === tenantA.id);
     assert.ok(orderForKitchenSync, 'Tenant A must have an order fixture for offline kitchen status sync.');
     const kitchenEvent = 'a0a80008-8888-4888-8888-888888888888';
