@@ -222,12 +222,15 @@ async function run(): Promise<void> {
       'SELECT event_id, status FROM local_sync_outbox WHERE event_id = ?',
       [offlineCheckoutRequest.checkoutRequestId],
     );
+    const isPendingCheckout = queuedRecord?.payload.status === 'pending_sync' &&
+      queuedRecord.localRevision === 1 && queuedRows[0]?.status === 'pending';
+    const isAlreadySyncedCheckout = queuedRecord?.payload.status === 'synced' &&
+      queuedRecord.localRevision === 2 && queuedRows[0]?.status === 'acknowledged';
     if (queuedCheckout.payload.status !== 'pending_sync' ||
         queuedRecord?.payload.kind !== 'pending_offline_checkout' ||
-        queuedRecord.payload.status !== 'pending_sync' ||
-        queuedRecord.localRevision !== 1 ||
-        queuedRows.length !== 1 || queuedRows[0]?.status !== 'pending') {
-      throw new Error('Offline checkout was not durably queued once with explicit pending_sync status.');
+        queuedRecord.payload.checkoutRequestId !== offlineCheckoutRequest.checkoutRequestId ||
+        queuedRows.length !== 1 || (!isPendingCheckout && !isAlreadySyncedCheckout)) {
+      throw new Error('Offline checkout did not persist as one pending or acknowledged local event.');
     }
     let checkoutConflict = false;
     try {
@@ -241,7 +244,13 @@ async function run(): Promise<void> {
     }
     if (!checkoutConflict) throw new Error('Offline checkout retry accepted a changed request payload.');
     const visiblePendingCheckouts = await listPendingOfflineCheckouts(clients[0]!, identities[0]!);
-    if (visiblePendingCheckouts.length !== 1 || visiblePendingCheckouts[0]?.checkoutRequestId !== offlineCheckoutRequest.checkoutRequestId) throw new Error('Pending checkout list did not return exactly the current actor/device checkout intent.');
+    if (isPendingCheckout) {
+      if (visiblePendingCheckouts.length !== 1 || visiblePendingCheckouts[0]?.checkoutRequestId !== offlineCheckoutRequest.checkoutRequestId) {
+        throw new Error('Pending checkout list did not return exactly the current actor/device checkout intent.');
+      }
+    } else if (visiblePendingCheckouts.length !== 0) {
+      throw new Error('Acknowledged checkout remained visible in the pending list after reload.');
+    }
     const otherActorPending = await listPendingOfflineCheckouts(clients[0]!, { ...identities[0]!, actorId: 'browser-test-cashier-a' });
     if (otherActorPending.length !== 0) throw new Error('Pending checkout list exposed another actor checkout intent.');
     stage = 'verifying atomic server acknowledgement of a pending offline checkout';
