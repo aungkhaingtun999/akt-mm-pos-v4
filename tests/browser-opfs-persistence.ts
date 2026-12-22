@@ -1,5 +1,6 @@
 import { OpfsSqliteWorkerClient } from '../src/lib/opfs-sqlite-worker-client.ts';
-import { createTenantDatabaseIdentity } from '../src/lib/tenant-device-identity.ts';
+import { IndexedDbDeviceIdentityStore } from '../src/lib/indexeddb-device-identity-store.ts';
+import { createTenantDatabaseIdentity, getOrCreateDeviceId } from '../src/lib/tenant-device-identity.ts';
 
 const output = document.querySelector<HTMLOutputElement>('#result');
 if (!output) throw new Error('Test result output is missing.');
@@ -14,6 +15,16 @@ async function run(): Promise<void> {
   if (!globalThis.isSecureContext || !globalThis.crossOriginIsolated || !navigator.storage?.getDirectory) {
     throw new Error('Browser does not provide secure, cross-origin-isolated OPFS.');
   }
+
+  const identityStore = new IndexedDbDeviceIdentityStore();
+  const [deviceIdA, deviceIdB] = await Promise.all([
+    getOrCreateDeviceId(identityStore, () => '123e4567-e89b-42d3-a456-426614174010'),
+    getOrCreateDeviceId(identityStore, () => '123e4567-e89b-42d3-a456-426614174011'),
+  ]);
+  if (deviceIdA !== deviceIdB) {
+    throw new Error('Concurrent first-run callers created different browser device IDs.');
+  }
+  output!.dataset.deviceId = deviceIdA;
 
   const identities = await Promise.all([
     createTenantDatabaseIdentity(
