@@ -11,7 +11,7 @@ import type { SyncEvent, SyncReceipt } from './offline-sync-contract.ts';
 export type OfflineCustomerCommand =
   | { commandType: 'customer_create'; customer: Omit<Customer, 'id' | 'createdAt' | 'loyaltyPoints' | 'totalSpentMmk' | 'visitCount'> }
   | { commandType: 'customer_update'; customerId: string; patch: Partial<Pick<Customer, 'name' | 'phone' | 'address' | 'email' | 'notes' | 'creditLimitMmk'>> }
-  | { commandType: 'customer_credit'; customerId: string; transaction: Pick<CreditTransaction, 'type' | 'amountMmk' | 'paymentChannel' | 'note'> & { deltaSign?: 1 | -1 } };
+  | { commandType: 'customer_credit'; customerId: string; transaction: Omit<Pick<CreditTransaction, 'type' | 'amountMmk' | 'paymentChannel' | 'note'>, 'note'> & { note?: string; deltaSign?: 1 | -1 } };
 
 export interface PendingOfflineCustomerCommand {
   eventId: string;
