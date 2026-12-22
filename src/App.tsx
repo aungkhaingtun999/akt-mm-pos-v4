@@ -603,6 +603,17 @@ export default function App() {
                 ...(command.status === 'available' ? { activeOrderId: undefined } : {}),
               } : table),
             };
+          } else if (command.commandType === 'order_kitchen_status') {
+            const order = next.orders.find((entry) => entry.id === command.orderId);
+            next = {
+              ...next,
+              orders: next.orders.map((entry) => entry.id === command.orderId
+                ? { ...entry, kitchenStatus: command.status } : entry),
+              tables: command.status === 'served' && order?.tableId
+                ? next.tables.map((table) => table.id === order.tableId
+                  ? { ...table, status: 'available', activeOrderId: undefined } : table)
+                : next.tables,
+            };
           }
         }
         return next;
@@ -1261,11 +1272,20 @@ export default function App() {
               method: 'POST', headers: authHeaders(),
               body: JSON.stringify({ ...pending.command.ticket, syncEventId: pending.eventId }),
             });
-          } else {
+          } else if (pending.command.commandType === 'table_status') {
             response = await fetch(`/api/tables/${encodeURIComponent(pending.command.tableId)}`, {
               method: 'PATCH', headers: authHeaders(),
               body: JSON.stringify({
                 status: pending.command.status, baseStatus: pending.command.baseStatus,
+                syncEventId: pending.eventId,
+              }),
+            });
+          } else {
+            response = await fetch(`/api/orders/${encodeURIComponent(pending.command.orderId)}/status`, {
+              method: 'PATCH', headers: authHeaders(),
+              body: JSON.stringify({
+                kitchenStatus: pending.command.status,
+                baseKitchenStatus: pending.command.baseStatus,
                 syncEventId: pending.eventId,
               }),
             });
