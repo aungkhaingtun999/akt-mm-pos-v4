@@ -202,6 +202,24 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(await readFile(databasePath, 'utf8'), afterFirstSyncText,
       'Conflicting replay must not mutate any server state.');
 
+    const beforePriceMismatchText = await readFile(databasePath, 'utf8');
+    const changedPriceResponse = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ...syncBody,
+        checkoutRequestId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        expectedTotalMmk: 0,
+        items: [{ ...syncBody.items[0], expectedUnitPriceMmk: 0 }],
+      }),
+    });
+    assert.equal(changedPriceResponse.status, 409,
+      'A stale cashier-visible unit price must be rejected before creating an Order.');
+    const changedPriceBody = await changedPriceResponse.json() as { error?: string };
+    assert.match(changedPriceBody.error || '', /Selling price changed/i);
+    assert.equal(await readFile(databasePath, 'utf8'), beforePriceMismatchText,
+      'A price conflict must not mutate stock, batches, orders or ledger.');
+
     const platformOwnerToken = signSessionToken({
       id: 'super_admin',
       role: 'super_admin',
