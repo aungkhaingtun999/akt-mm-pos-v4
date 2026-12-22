@@ -808,7 +808,7 @@ export default function App() {
       if (!json.order || !json.syncReceipt ||
           json.syncReceipt.eventId !== checkout.checkoutRequestId ||
           json.syncReceipt.tenantId !== active.identity.tenantId ||
-          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0 ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' || !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0 ||
           json.order.checkoutRequestId !== checkout.checkoutRequestId ||
           json.order.tenantId !== active.identity.tenantId ||
           typeof json.order.id !== 'string' ||
