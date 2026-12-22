@@ -98,6 +98,15 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
       name: maker.name,
       email: maker.email,
     });
+    const owner = initial.staff.find((member) => member.id === 'stf_mm_owner');
+    assert.ok(owner, 'Tenant A Store Owner fixture must exist');
+    const ownerToken = signSessionToken({
+      id: owner.id,
+      role: owner.role,
+      tenantId: owner.tenantId,
+      name: owner.name,
+      email: owner.email,
+    });
 
     const databasePath = path.join(dataDir, 'kala-pos-db.json');
     const beforeForeignAttempt = await readFile(databasePath, 'utf8');
@@ -767,7 +776,7 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
 
     const tableCreateResponse = await fetch(`${baseUrl}/api/tables`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
       body: JSON.stringify({ tenantId: tenantA.id, label: 'Offline Sync Delete Fixture', seats: 2 }),
     });
     assert.equal(tableCreateResponse.status, 201, 'Authorized settings operator can add a table.');
@@ -779,7 +788,7 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(tableCreateResult.syncReceipt?.tenantId, tenantA.id);
 
     const tableDeleteResponse = await fetch(`${baseUrl}/api/tables/${encodeURIComponent(tableCreateResult.table!.id!)}`, {
-      method: 'DELETE', headers: { authorization: `Bearer ${token}` },
+      method: 'DELETE', headers: { authorization: `Bearer ${ownerToken}` },
     });
     assert.equal(tableDeleteResponse.status, 200, 'An available table with no active order can be removed.');
     const tableDeleteResult = await tableDeleteResponse.json() as {
