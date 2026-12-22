@@ -362,7 +362,7 @@ export async function listPendingSyncEventsForIdentity<TPayload = unknown>(
   }
   const rows = await client.select<SqlRow>(
     `SELECT event_id, tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
-            operation, base_revision, occurred_at, payload_json
+            operation, base_revision, occurred_at, schema_version, payload_json
      FROM local_sync_outbox
      WHERE tenant_id = ? AND device_id = ? AND actor_id = ? AND status = 'pending'
      ORDER BY occurred_at, event_id
@@ -379,6 +379,7 @@ export async function listPendingSyncEventsForIdentity<TPayload = unknown>(
     operation: row.operation as SyncEvent['operation'],
     baseRevision: Number(row.base_revision),
     occurredAt: String(row.occurred_at),
+    schemaVersion: Number(row.schema_version),
     payload: parsePayload(row.payload_json) as TPayload,
   }));
 }
@@ -401,7 +402,7 @@ export async function claimPendingSyncEvents<TPayload = unknown>(
   try {
     const rows = await client.select<SqlRow>(
       `SELECT event_id, tenant_id, device_id, actor_id, aggregate_type, aggregate_id,
-              operation, base_revision, occurred_at, payload_json
+              operation, base_revision, occurred_at, schema_version, payload_json
        FROM local_sync_outbox
        WHERE tenant_id = ? AND device_id = ? AND actor_id = ? AND status = 'pending'
        ORDER BY occurred_at, event_id
