@@ -13,6 +13,7 @@ on:
   pull_request:
     branches:
       - main
+      - feature/tenant-wide-offline-sync-20261222
   workflow_dispatch:
 
 permissions:
