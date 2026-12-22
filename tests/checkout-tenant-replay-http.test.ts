@@ -299,6 +299,12 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(invalidShiftOpen.status, 400, 'negative opening float must be rejected');
     assert.equal(await readFile(databasePath, 'utf8'), beforeInvalidShiftOpen,
       'invalid opening float must not create a shift or change the tenant revision');
+    const nullShiftOpen = await fetch(`${baseUrl}/api/shifts/open`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ tenantId: tenantA.id, openingCashMmk: null }),
+    });
+    assert.equal(nullShiftOpen.status, 400, 'explicit null opening float must not silently become zero');
 
     const beforeShiftOpenRevision = JSON.parse(await readFile(databasePath, 'utf8')).tenantSyncRevisions?.[tenantA.id] || 0;
     const shiftOpenResponse = await fetch(`${baseUrl}/api/shifts/open`, {
@@ -339,6 +345,12 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(invalidShiftClose.status, 400, 'negative closing cash count must be rejected');
     assert.equal(await readFile(databasePath, 'utf8'), beforeInvalidShiftClose,
       'invalid closing cash count must not close the shift or change its audit/feed state');
+    const nullShiftClose = await fetch(`${baseUrl}/api/shifts/${openedShiftId}/close`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ actualCashMmk: null }),
+    });
+    assert.equal(nullShiftClose.status, 400, 'explicit null closing cash count must not silently use expected cash');
 
     const shiftCloseResponse = await fetch(`${baseUrl}/api/shifts/${openedShiftId}/close`, {
       method: 'POST',
