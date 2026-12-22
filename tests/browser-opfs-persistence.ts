@@ -9,6 +9,12 @@ import {
   listPendingSyncEvents,
 } from '../src/lib/local-pos-database.ts';
 import type { SyncEvent } from '../src/lib/offline-sync-contract.ts';
+import {
+  getLocalBootstrapSnapshot,
+  initializeLocalBootstrapSnapshotSchema,
+  saveLocalBootstrapSnapshot,
+  type LocalBootstrapSnapshot,
+} from '../src/lib/local-bootstrap-snapshot.ts';
 
 const output = document.querySelector<HTMLOutputElement>('#result');
 if (!output) throw new Error('Test result output is missing.');
@@ -57,6 +63,7 @@ async function run(): Promise<void> {
       await client.open(identity);
       clients.push(client);
       await initializeLocalPosSchema(client);
+      await initializeLocalBootstrapSnapshotSchema(client);
     }
 
     stage = 'creating tenant/device isolation probe tables';
@@ -158,6 +165,67 @@ async function run(): Promise<void> {
     if (afterDuplicate?.localRevision !== 1) {
       throw new Error('Rejected duplicate event changed the local POS record.');
     }
+
+    stage = 'verifying actor-scoped bootstrap snapshots in one tenant/device database';
+    const ownerIdentity = identities[0]!;
+    const cashierIdentity = await createTenantDatabaseIdentity(
+      { id: 'browser-test-cashier-a', role: 'cashier', tenantId: ownerIdentity.tenantId },
+      ownerIdentity.deviceId,
+    );
+    const ownerSnapshot: LocalBootstrapSnapshot = {
+      tenantId: ownerIdentity.tenantId,
+      actorId: ownerIdentity.actorId,
+      role: 'store_owner',
+      fetchedAt: '2026-12-22T00:01:00.000Z',
+      payload: {
+        currentUser: { id: ownerIdentity.actorId, tenantId: ownerIdentity.tenantId, role: 'store_owner' },
+        tenants: [{ id: ownerIdentity.tenantId }],
+        orders: [{ id: 'owner-order', tenantId: ownerIdentity.tenantId, cashierId: 'browser-test-cashier-a' }],
+      },
+    };
+    const cashierSnapshot: LocalBootstrapSnapshot = {
+      tenantId: cashierIdentity.tenantId,
+      actorId: cashierIdentity.actorId,
+      role: 'cashier',
+      fetchedAt: '2026-12-22T00:02:00.000Z',
+      payload: {
+        currentUser: { id: cashierIdentity.actorId, tenantId: cashierIdentity.tenantId, role: 'cashier' },
+        tenants: [{ id: cashierIdentity.tenantId }],
+        orders: [{ id: 'cashier-order', tenantId: cashierIdentity.tenantId, cashierId: cashierIdentity.actorId }],
+        shifts: [],
+        inventoryBatches: [],
+        inventoryBatchAllocations: [],
+      },
+    };
+    await saveLocalBootstrapSnapshot(clients[0]!, ownerIdentity, ownerSnapshot);
+    await saveLocalBootstrapSnapshot(clients[0]!, cashierIdentity, cashierSnapshot);
+    const ownerRead = await getLocalBootstrapSnapshot(clients[0]!, ownerIdentity);
+    const cashierRead = await getLocalBootstrapSnapshot(clients[0]!, cashierIdentity);
+    if (ownerRead?.payload.orders instanceof Array &&
+        (ownerRead.payload.orders[0] as { id?: string }).id !== 'owner-order') {
+      throw new Error('Owner snapshot was overwritten by the cashier snapshot.');
+    }
+    if (cashierRead?.payload.orders instanceof Array &&
+        (cashierRead.payload.orders[0] as { id?: string }).id !== 'cashier-order') {
+      throw new Error('Cashier snapshot was overwritten by the owner snapshot.');
+    }
+    if (!ownerRead || !cashierRead) {
+      throw new Error('Actor-scoped snapshots did not persist for both users.');
+    }
+    let crossActorSaveRejected = false;
+    try {
+      await saveLocalBootstrapSnapshot(clients[0]!, ownerIdentity, cashierSnapshot);
+    } catch {
+      crossActorSaveRejected = true;
+    }
+    if (!crossActorSaveRejected) throw new Error('Snapshot save accepted another actor identity.');
+    let crossTenantSaveRejected = false;
+    try {
+      await saveLocalBootstrapSnapshot(clients[0]!, identities[2]!, ownerSnapshot);
+    } catch {
+      crossTenantSaveRejected = true;
+    }
+    if (!crossTenantSaveRejected) throw new Error('Snapshot save accepted another tenant identity.');
 
     output!.dataset.status = hadLocalOrder ? 'persisted' : 'written';
     output!.textContent = hadLocalOrder ? 'persisted' : 'written';
