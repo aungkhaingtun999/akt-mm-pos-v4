@@ -1083,10 +1083,18 @@ export default function App() {
           endpoint = `/api/customers/${encodeURIComponent(pending.command.customerId)}/credit`;
           body = pending.command.transaction as unknown as Record<string, unknown>;
         }
-        const response = await fetch(endpoint, {
-          method, headers: authHeaders(),
-          body: JSON.stringify({ ...body, syncEventId: pending.eventId }),
-        });
+        let response: Response;
+        try {
+          response = await fetch(endpoint, {
+            method, headers: authHeaders(),
+            body: JSON.stringify({ ...body, syncEventId: pending.eventId }),
+          });
+        } catch {
+          throw Object.assign(
+            new Error(`Connection failed while syncing customer command ${pending.eventId}; it remains safely pending.`),
+            { retryable: true },
+          );
+        }
         const json = await response.json().catch(() => ({})) as {
           error?: string;
           syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
@@ -1135,14 +1143,22 @@ export default function App() {
     try {
       const pendingExpenses = await listPendingOfflineExpenses(active.client, active.identity);
       for (const pending of pendingExpenses) {
-        const response = await fetch('/api/expenses', {
-          method: 'POST', headers: authHeaders(),
-          body: JSON.stringify({
-            tenantId: pending.tenantId, category: pending.expense.category,
-            title: pending.expense.title, amountMmk: pending.expense.amountMmk,
-            paidFromCashDrawer: false, syncEventId: pending.eventId,
-          }),
-        });
+        let response: Response;
+        try {
+          response = await fetch('/api/expenses', {
+            method: 'POST', headers: authHeaders(),
+            body: JSON.stringify({
+              tenantId: pending.tenantId, category: pending.expense.category,
+              title: pending.expense.title, amountMmk: pending.expense.amountMmk,
+              paidFromCashDrawer: false, syncEventId: pending.eventId,
+            }),
+          });
+        } catch {
+          throw Object.assign(
+            new Error(`Connection failed while syncing expense ${pending.eventId}; it remains safely pending.`),
+            { retryable: true },
+          );
+        }
         const json = await response.json().catch(() => ({})) as {
           error?: string;
           syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
