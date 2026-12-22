@@ -64,6 +64,7 @@ import { getTenantSyncCursor, initializeLocalPosSchema } from './lib/local-pos-d
 import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot, saveLocalBootstrapSnapshotWithSyncCursor } from './lib/local-bootstrap-snapshot';
 import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout, recordPendingOfflineCheckoutSyncError, type PendingOfflineCheckout } from './lib/offline-checkout';
 import { acknowledgePendingOfflineInventoryApproval, listPendingOfflineInventoryApprovals, queuePendingOfflineInventoryApproval, type PendingOfflineInventoryApproval } from './lib/offline-inventory-approvals';
+import { acknowledgePendingOfflineCustomerCommand, listPendingOfflineCustomerCommands, queuePendingOfflineCustomerCommand, type OfflineCustomerCommand, type PendingOfflineCustomerCommand } from './lib/offline-customer-commands';
 
 type NavSection =
   | 'pos'
@@ -102,6 +103,8 @@ export default function App() {
   const [localSnapshotStatus, setLocalSnapshotStatus] = useState<'idle' | 'saving' | 'saved' | 'unavailable'>('idle');
   const [pendingOfflineCheckouts, setPendingOfflineCheckouts] = useState<PendingOfflineCheckout[]>([]);
   const [pendingOfflineInventoryApprovals, setPendingOfflineInventoryApprovals] = useState<PendingOfflineInventoryApproval[]>([]);
+  const [pendingOfflineCustomerCommands, setPendingOfflineCustomerCommands] = useState<PendingOfflineCustomerCommand[]>([]);
+  const customerCommandSyncInFlightRef = useRef(false);
   const inventoryApprovalSyncInFlightRef = useRef(false);
   const offlineWorkSyncInFlightRef = useRef(false);
   const localDatabaseRef = useRef<{ client: OpfsSqliteWorkerClient; identity: Awaited<ReturnType<typeof createTenantDatabaseIdentity>> } | null>(null);
@@ -1242,34 +1245,127 @@ export default function App() {
     await submitInventoryApproval('ledger_entry', activeTenantId, { productId, ...payload }, `Manual ledger entry: ${productId}`, productId);
   };
 
+  const queueOrSendCustomerCommand = async (
+    pending: PendingOfflineCustomerCommand,
+    endpoint: string,
+    method: 'POST' | 'PATCH',
+    body: Record<string, unknown>,
+  ): Promise<void> => {
+    const active = localDatabaseRef.current;
+    const postBody = { ...body, syncEventId: pending.eventId };
+    try {
+      const response = await fetch(endpoint, {
+        method, headers: authHeaders(), body: JSON.stringify(postBody),
+      });
+      const json = await response.json().catch(() => ({})) as {
+        error?: string;
+        syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (!response.ok) {
+        if (response.status < 500) throw new Error(json.error || `Customer command rejected (HTTP ${response.status}).`);
+        throw Object.assign(new Error(json.error || `Customer service unavailable (HTTP ${response.status}).`), { retryable: true });
+      }
+      if (!json.syncReceipt || json.syncReceipt.eventId !== pending.eventId ||
+          json.syncReceipt.tenantId !== pending.tenantId ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' ||
+          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+        throw new Error('Server did not return a matching customer sync receipt; local command remains pending for a safe retry.');
+      }
+      if (active && active.identity.tenantId === pending.tenantId && active.identity.actorId === authUser?.id) {
+        await acknowledgePendingOfflineCustomerCommand(active.client, active.identity, pending.eventId, {
+          eventId: json.syncReceipt.eventId,
+          tenantId: json.syncReceipt.tenantId,
+          acceptedRevision: json.syncReceipt.acceptedRevision,
+        });
+        setPendingOfflineCustomerCommands(await listPendingOfflineCustomerCommands(active.client, active.identity));
+      }
+      await fetchBootstrap(undefined, true);
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          active.identity.tenantId !== pending.tenantId ||
+          active.identity.tenantId !== authUser.tenantId ||
+          active.identity.actorId !== authUser.id) throw error;
+      await queuePendingOfflineCustomerCommand(active.client, active.identity, pending);
+      setPendingOfflineCustomerCommands(await listPendingOfflineCustomerCommands(active.client, active.identity));
+      if (pending.command.commandType === 'customer_create') {
+        const customer: Customer = {
+          id: pending.aggregateId,
+          ...pending.command.customer,
+          loyaltyPoints: 0, totalSpentMmk: 0, visitCount: 0,
+          creditBalanceMmk: pending.command.customer.creditBalanceMmk || 0,
+          createdAt: pending.occurredAt,
+        };
+        setData((previous) => previous ? {
+          ...previous,
+          customers: [customer, ...previous.customers.filter((item) => item.id !== customer.id)],
+        } : previous);
+      } else if (pending.command.commandType === 'customer_update') {
+        setData((previous) => previous ? {
+          ...previous,
+          customers: previous.customers.map((item) =>
+            item.id === pending.command.customerId ? { ...item, ...pending.command.patch } : item
+          ),
+        } : previous);
+      } else {
+        setData((previous) => {
+          if (!previous) return previous;
+          const customer = previous.customers.find((item) => item.id === pending.command.customerId);
+          if (!customer) return previous;
+          const tx = pending.command.transaction;
+          const delta = tx.type === 'repayment' ? -tx.amountMmk :
+            tx.type === 'credit_sale' ? tx.amountMmk : (tx.deltaSign === -1 ? -tx.amountMmk : tx.amountMmk);
+          const balance = Math.max(0, customer.creditBalanceMmk + delta);
+          const transaction = {
+            id: pending.eventId, tenantId: customer.tenantId, customerId: customer.id,
+            customerName: customer.name, type: tx.type, amountMmk: tx.amountMmk,
+            balanceAfterMmk: balance, paymentChannel: tx.paymentChannel, note: tx.note || 'Pending offline credit transaction',
+            recordedBy: authUser?.name || '', createdAt: pending.occurredAt,
+          } as PosDatabase['creditTransactions'][number];
+          return {
+            ...previous,
+            customers: previous.customers.map((item) => item.id === customer.id ? { ...item, creditBalanceMmk: balance } : item),
+            creditTransactions: [transaction, ...previous.creditTransactions.filter((item) => item.id !== transaction.id)],
+          };
+        });
+      }
+      setLocalDatabaseError('Customer change saved privately on this device and will sync when the connection returns.');
+    }
+  };
+
   const handleCreateCustomer = async (payload: {
-    tenantId: string;
-    name: string;
-    phone: string;
-    email?: string;
-    notes?: string;
-    creditBalanceMmk?: number;
-    creditLimitMmk?: number;
+    tenantId: string; name: string; phone: string; email?: string; notes?: string;
+    creditBalanceMmk?: number; creditLimitMmk?: number; address?: string;
   }) => {
-    const res = await fetch('/api/customers', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Unable to create customer.');
-    await fetchBootstrap();
+    const eventId = crypto.randomUUID();
+    const customerPayload = {
+      tenantId: payload.tenantId, name: payload.name, phone: payload.phone,
+      email: payload.email, notes: payload.notes, address: payload.address,
+      creditBalanceMmk: payload.creditBalanceMmk, creditLimitMmk: payload.creditLimitMmk,
+    };
+    const pending: PendingOfflineCustomerCommand = {
+      eventId, tenantId: payload.tenantId, aggregateId: `cust_${eventId}`,
+      operation: 'create', occurredAt: new Date().toISOString(),
+      command: { commandType: 'customer_create', customer: customerPayload },
+    };
+    await queueOrSendCustomerCommand(pending, '/api/customers', 'POST', customerPayload);
   };
 
   const handleUpdateCustomer = async (customerId: string, payload: Partial<Customer>) => {
-    const res = await fetch(`/api/customers/${customerId}`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Unable to update customer.');
-    await fetchBootstrap();
+    const patch = {
+      name: payload.name, phone: payload.phone, address: payload.address,
+      email: payload.email, notes: payload.notes, creditLimitMmk: payload.creditLimitMmk,
+    };
+    const tenantId = authUser?.tenantId || activeTenantId;
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineCustomerCommand = {
+      eventId, tenantId, aggregateId: customerId, operation: 'update',
+      occurredAt: new Date().toISOString(),
+      command: { commandType: 'customer_update', customerId, patch },
+    };
+    await queueOrSendCustomerCommand(pending, `/api/customers/${encodeURIComponent(customerId)}`, 'PATCH', patch);
   };
 
   const handleRecordCreditTransaction = async (
@@ -1282,14 +1378,14 @@ export default function App() {
       note?: string;
     }
   ) => {
-    const res = await fetch(`/api/customers/${customerId}/credit`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.error || 'Unable to update customer credit ledger.');
-    await fetchBootstrap();
+    const tenantId = authUser?.tenantId || activeTenantId;
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineCustomerCommand = {
+      eventId, tenantId, aggregateId: customerId, operation: 'update',
+      occurredAt: new Date().toISOString(),
+      command: { commandType: 'customer_credit', customerId, transaction: payload },
+    };
+    await queueOrSendCustomerCommand(pending, `/api/customers/${encodeURIComponent(customerId)}/credit`, 'POST', payload);
   };
 
   const handleDeleteCustomer = async (customerId: string) => {
