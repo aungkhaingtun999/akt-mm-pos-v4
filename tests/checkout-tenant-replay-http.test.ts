@@ -283,6 +283,68 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     });
     assert.equal(platformOwnerShift.status, 403, 'Platform Owner must not open customer cash shifts');
     assert.equal(await readFile(databasePath, 'utf8'), beforePlatformOwnerAttempt, 'blocked Platform Owner shift opening must not mutate tenant data');
+
+    const checker = initial.staff.find((member) => member.tenantId === tenantA.id && member.role === 'store_owner');
+    assert.ok(checker, 'Tenant A Checker account must exist');
+    const checkerToken = signSessionToken({
+      id: checker.id, role: checker.role, tenantId: checker.tenantId, name: checker.name, email: checker.email,
+    });
+    const beforeApprovalRevision = JSON.parse(await readFile(databasePath, 'utf8')).tenantSyncRevisions?.[tenantA.id] || 0;
+    const approvalResponse = await fetch(`${baseUrl}/api/inventory-approvals`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: 'stock_adjustment', tenantId: tenantA.id, productId: syncProduct.id,
+        summary: 'Offline sync feed stock adjustment test',
+        payload: { productId: syncProduct.id, variantId: syncVariant.id, delta: 1, note: 'Sync feed integration test' },
+      }),
+    });
+    assert.equal(approvalResponse.status, 201, 'Maker must be able to submit an inventory approval request.');
+    const approvalResult = await approvalResponse.json() as {
+      request?: { id?: string; status?: string };
+      syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+    };
+    assert.ok(approvalResult.request?.id, 'Maker approval request must be persisted.');
+    assert.equal(approvalResult.syncReceipt?.tenantId, tenantA.id);
+    assert.ok((approvalResult.syncReceipt?.acceptedRevision || 0) > beforeApprovalRevision);
+
+    const checkerFeedResponse = await fetch(
+      `${baseUrl}/api/sync/changes?cursor=${beforeApprovalRevision}&limit=200`,
+      { headers: { authorization: `Bearer ${checkerToken}` } },
+    );
+    assert.equal(checkerFeedResponse.status, 200);
+    const checkerFeed = await checkerFeedResponse.json() as {
+      changes?: Array<{ aggregateType: string; aggregateId: string; payload?: { makerId?: string } }>;
+    };
+    assert.ok(checkerFeed.changes?.some((change) =>
+      change.aggregateType === 'approval_request' && change.aggregateId === approvalResult.request!.id
+    ), 'Authorized Checker must receive the maker approval request through downsync.');
+
+    const approvalReviewResponse = await fetch(
+      `${baseUrl}/api/inventory-approvals/${encodeURIComponent(approvalResult.request.id)}/review`,
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${checkerToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approve', note: 'Approved by sync feed integration test.' }),
+      },
+    );
+    assert.equal(approvalReviewResponse.status, 200, 'Checker must be able to approve the inventory request.');
+    const makerFeedResponse = await fetch(
+      `${baseUrl}/api/sync/changes?cursor=${beforeApprovalRevision}&limit=200`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    assert.equal(makerFeedResponse.status, 200);
+    const makerFeed = await makerFeedResponse.json() as {
+      changes?: Array<{ aggregateType: string; aggregateId: string; operation: string; payload?: unknown }>;
+    };
+    assert.ok(makerFeed.changes?.some((change) =>
+      change.aggregateType === 'approval_request' && change.aggregateId === approvalResult.request!.id && change.operation === 'update'
+    ), 'Maker must receive the Checker decision through downsync.');
+    assert.ok(makerFeed.changes?.some((change) =>
+      change.aggregateType === 'product' && change.aggregateId === syncProduct.id && change.operation === 'update'
+    ), 'Maker must receive the approved product stock snapshot.');
+    assert.ok(makerFeed.changes?.some((change) => change.aggregateType === 'stock_movement'),
+      'Maker must receive the approved stock ledger movement.');
   } finally {
     if (server?.listening) {
       await new Promise<void>((resolve, reject) => server!.close((error) => error ? reject(error) : resolve()));
