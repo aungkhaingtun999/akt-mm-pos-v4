@@ -19,6 +19,7 @@ export interface SyncEvent<TPayload = unknown> {
   operation: SyncOperation;
   baseRevision: number;
   occurredAt: string;
+  schemaVersion: number;
   payload: TPayload;
 }
 
@@ -64,6 +65,9 @@ export function validateSyncEvent(event: SyncEvent): void {
   }
   if (typeof event.occurredAt !== 'string' || Number.isNaN(Date.parse(event.occurredAt))) {
     throw new Error('Sync event timestamp must be a valid date.');
+  }
+  if (!Number.isSafeInteger(event.schemaVersion) || event.schemaVersion !== 1) {
+    throw new Error('Unsupported sync event schema version.');
   }
   if (event.payload === undefined) throw new Error('Sync event payload is required.');
   try {
