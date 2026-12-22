@@ -167,7 +167,7 @@ async function run(): Promise<void> {
       duplicateRejected = true;
     }
     if (!duplicateRejected) throw new Error('Non-idempotent duplicate outbox event ID was not rejected atomically.');
-    const afterDuplicate = await getLocalRecord(clients[0]!, orderEvent.tenantId, 'order', orderEvent.aggregateId);
+    const afterDuplicate = await getLocalPendingRecord(clients[0]!, identities[0]!, 'order', orderEvent.aggregateId);
     if (afterDuplicate?.localRevision !== 1) {
       throw new Error('Rejected duplicate event changed the local POS record.');
     }
@@ -201,7 +201,7 @@ async function run(): Promise<void> {
       changedPayloadConflict = error instanceof Error && error.message.includes('Conflicting retry');
     }
     if (!changedPayloadConflict) throw new Error('Idempotent retry accepted a changed payload.');
-    const afterConflict = await getLocalRecord(clients[0]!, retryEvent.tenantId, 'order', retryEvent.aggregateId);
+    const afterConflict = await getLocalPendingRecord(clients[0]!, identities[0]!, 'order', retryEvent.aggregateId);
     if (afterConflict?.localRevision !== 1) throw new Error('Conflicting retry changed the aggregate revision.');
 
     stage = 'verifying actor-scoped outbox isolation on a shared tenant/device database';
