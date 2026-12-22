@@ -62,7 +62,7 @@ import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-
 import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
 import { initializeLocalPosSchema } from './lib/local-pos-database';
 import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot } from './lib/local-bootstrap-snapshot';
-import { listPendingOfflineCheckouts, queuePendingOfflineCheckout, type PendingOfflineCheckout } from './lib/offline-checkout';
+import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout, type PendingOfflineCheckout } from './lib/offline-checkout';
 
 type NavSection =
   | 'pos'
@@ -621,6 +621,72 @@ export default function App() {
       }
       throw error;
     }
+  };
+
+  const handleSyncPendingCheckouts = async (): Promise<number> => {
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
+        active.identity.tenantId !== authUser.tenantId ||
+        active.identity.actorId !== authUser.id) {
+      throw new Error('Pending checkout sync requires the same authenticated tenant/staff account and ready local SQLite storage.');
+    }
+
+    const pending = await listPendingOfflineCheckouts(active.client, active.identity);
+    let syncedCount = 0;
+    for (const checkout of pending) {
+      let response: Response;
+      try {
+        response = await fetch('/api/orders', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(checkout.request),
+        });
+      } catch {
+        throw new Error(`Connection failed while syncing checkout ${checkout.checkoutRequestId}. It remains safely stored as Pending Sync.`);
+      }
+      const json = await response.json().catch(() => ({})) as {
+        error?: string;
+        order?: { id?: string; displayId?: string; tenantId?: string; checkoutRequestId?: string; totalMmk?: number };
+        syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (!response.ok) {
+        throw new Error(`Checkout ${checkout.checkoutRequestId} remains Pending Sync: ${json.error || `server returned HTTP ${response.status}`}`);
+      }
+      if (!json.order || !json.syncReceipt ||
+          json.syncReceipt.eventId !== checkout.checkoutRequestId ||
+          json.syncReceipt.tenantId !== active.identity.tenantId ||
+          json.syncReceipt.acceptedRevision !== 1 ||
+          json.order.checkoutRequestId !== checkout.checkoutRequestId ||
+          json.order.tenantId !== active.identity.tenantId ||
+          typeof json.order.id !== 'string' ||
+          typeof json.order.displayId !== 'string' ||
+          typeof json.order.totalMmk !== 'number') {
+        throw new Error(`Server response for checkout ${checkout.checkoutRequestId} did not include a matching order and sync receipt. The local item remains pending for a safe retry.`);
+      }
+
+      await acknowledgePendingOfflineCheckout(
+        active.client,
+        active.identity,
+        checkout.checkoutRequestId,
+        {
+          eventId: json.syncReceipt.eventId,
+          tenantId: json.syncReceipt.tenantId,
+          acceptedRevision: json.syncReceipt.acceptedRevision,
+        },
+        {
+          id: json.order.id,
+          displayId: json.order.displayId,
+          tenantId: json.order.tenantId,
+          checkoutRequestId: json.order.checkoutRequestId,
+          totalMmk: json.order.totalMmk,
+        },
+      );
+      syncedCount += 1;
+      setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+    }
+
+    if (syncedCount > 0) await fetchBootstrap();
+    return syncedCount;
   };
 
   const handleHoldTicket = async (payload: {
@@ -1673,6 +1739,7 @@ export default function App() {
                 canApplyDiscount={activePermissions.applyDiscount}
                 maintenanceReadOnly={Boolean(data.platformConfig?.maintenanceReadOnly)}
                 pendingOfflineCheckouts={pendingOfflineCheckouts}
+                onSyncPendingCheckouts={handleSyncPendingCheckouts}
                 onCompleteOrder={handleCompleteOrder}
                 onHoldTicket={handleHoldTicket}
                 onDeleteHeldTicket={handleDeleteHeldTicket}

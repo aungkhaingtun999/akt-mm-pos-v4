@@ -55,6 +55,7 @@ interface PosTerminalProps {
   canApplyDiscount: boolean;
   maintenanceReadOnly: boolean;
   pendingOfflineCheckouts: PendingOfflineCheckout[];
+  onSyncPendingCheckouts: () => Promise<number>;
   onCompleteOrder: (payload: {
     checkoutRequestId: string;
     tenantId: string;
@@ -107,6 +108,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
   canApplyDiscount,
   maintenanceReadOnly,
   pendingOfflineCheckouts,
+  onSyncPendingCheckouts,
   onCompleteOrder,
   onHoldTicket,
   onDeleteHeldTicket,
@@ -145,6 +147,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
   const [checkoutRequestId, setCheckoutRequestId] = useState(() => crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
+  const [syncingPending, setSyncingPending] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success' | 'pending'; message: string } | null>(null);
 
   const isSuspended = tenant.status === 'suspended' || maintenanceReadOnly;
@@ -1131,8 +1134,33 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
             {pendingOfflineCheckouts.length > 0 && (
               <section aria-label="Pending offline checkouts" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-xs text-amber-950">
-                <div className="flex items-center justify-between gap-2"><div className="font-semibold">Pending Sync ({pendingOfflineCheckouts.length})</div><span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-semibold">NOT SERVER ORDERS</span></div>
-                <p className="mt-1 text-[11px]">These checkout intents are saved on this device. Payment, stock and order completion have not been confirmed by the server.</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold">Pending Sync ({pendingOfflineCheckouts.length})</div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-semibold">NOT SERVER ORDERS</span>
+                    <button
+                      type="button"
+                      disabled={syncingPending}
+                      onClick={async () => {
+                        setSyncingPending(true);
+                        try {
+                          const syncedCount = await onSyncPendingCheckouts();
+                          setFeedback({ type: 'success', message: syncedCount > 0
+                            ? `Server validated and accepted ${syncedCount} pending checkout(s). Orders are now server-confirmed.`
+                            : 'There are no pending checkouts to sync.' });
+                        } catch (error) {
+                          setFeedback({ type: 'error', message: error instanceof Error ? error.message : 'Unable to sync pending checkouts.' });
+                        } finally {
+                          setSyncingPending(false);
+                        }
+                      }}
+                      className="rounded-md bg-amber-900 px-3 py-1.5 text-[10px] font-semibold text-white hover:bg-amber-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {syncingPending ? 'Validating…' : 'Validate & Sync Pending'}
+                    </button>
+                  </div>
+                </div>
+                <p className="mt-1 text-[11px]">These checkout intents are saved on this device. The server must revalidate current stock, pricing, discounts and permissions before creating or replaying an Order.</p>
                 <ul className="mt-2 space-y-2">
                   {pendingOfflineCheckouts.slice(0, 5).map((pending) => (
                     <li key={pending.checkoutRequestId} className="border-t border-amber-200 pt-2">
