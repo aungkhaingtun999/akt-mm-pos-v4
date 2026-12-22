@@ -4178,6 +4178,7 @@ export async function startServer() {
     const body = req.body as {
       tenantId?: string;
       checkoutRequestId?: string;
+      shiftId?: string | null;
       customerId?: string;
       customerName?: string;
       customerPhone?: string;
@@ -4220,7 +4221,7 @@ export async function startServer() {
     const requestFingerprint = JSON.stringify({
       tenantId: body.tenantId, customerId: body.customerId, customerName: body.customerName,
       customerPhone: body.customerPhone, customerAddress: body.customerAddress,
-      tableId: body.tableId, serviceType: body.serviceType,
+      tableId: body.tableId, serviceType: body.serviceType, shiftId: body.shiftId,
       paymentMethod: body.paymentMethod, paymentReferenceNo: body.paymentReferenceNo,
       cashTenderedMmk: body.cashTenderedMmk,
       splitCashMmk: body.splitCashMmk, splitDigitalMmk: body.splitDigitalMmk,
@@ -4247,6 +4248,38 @@ export async function startServer() {
       res.status(200).json({ order: replay.order, idempotentReplay: true, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: acceptedChange.revision } });
       return;
     }
+    // A supplied shiftId is the cashier's checkout-time snapshot. Never silently
+    // attach a delayed offline sale to a different shift that happens to be open now.
+    let checkoutShift: ShiftSession | undefined;
+    if (body.shiftId === null) {
+      checkoutShift = undefined;
+    } else if (typeof body.shiftId === 'string') {
+      if (!body.shiftId.trim()) {
+        res.status(400).json({ error: 'Checkout shift ID cannot be empty.' });
+        return;
+      }
+      checkoutShift = db.shifts.find((shift) =>
+        shift.id === body.shiftId && shift.tenantId === tenant.id &&
+        shift.status === 'open' &&
+        (shift.cashierId ? shift.cashierId === auth.id : shift.cashierName === auth.name)
+      );
+      if (!checkoutShift) {
+        res.status(409).json({
+          error: 'The cash shift recorded when this checkout was created is no longer open or does not belong to this staff account. The checkout remains pending for manual shift reconciliation; it will not be moved to another shift.',
+          code: 'CHECKOUT_SHIFT_CONFLICT',
+        });
+        return;
+      }
+    } else {
+      // Compatibility for older online clients. New POS clients always send
+      // an explicit shift ID or null; legacy pending offline intents are
+      // blocked by the client until their original shift is reviewed.
+      checkoutShift = db.shifts.find((shift) =>
+        shift.tenantId === tenant.id && shift.status === 'open' &&
+        (shift.cashierId === auth.id || (!shift.cashierId && shift.cashierName === auth.name))
+      );
+    }
+
     if ((body.discountMmk || 0) > 0 && !hasPermission(auth, 'applyDiscount')) {
       res.status(403).json({ error: 'Your role does not have permission to apply discounts.' });
       return;
@@ -4586,7 +4619,6 @@ export async function startServer() {
       }
     }
 
-    const openShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
     const newOrder: Order = {
       id: orderId,
       checkoutRequestId: requestId,
@@ -4596,7 +4628,7 @@ export async function startServer() {
       salesChannelId: tenant.salesChannelId,
       cashierId: auth.id,
       cashierName: auth.name,
-      shiftId: openShift?.id,
+      shiftId: checkoutShift?.id,
       customerId: linkedCustomerId,
       customerName: cleanName || (table ? `${table.label} Guest` : 'Walk-in Customer'),
       customerPhone: cleanPhone || undefined,
@@ -4630,25 +4662,25 @@ export async function startServer() {
       table.activeOrderId = newOrder.id;
     }
 
-    if (openShift) {
-      openShift.orderCount += 1;
+    if (checkoutShift) {
+      checkoutShift.orderCount += 1;
       if (paymentMethod === 'cash') {
-        openShift.cashSalesMmk += totalMmk;
-        openShift.expectedCashMmk += totalMmk;
+        checkoutShift.cashSalesMmk += totalMmk;
+        checkoutShift.expectedCashMmk += totalMmk;
       } else if (paymentMethod === 'split') {
         const cashPart = Math.round(body.splitCashMmk || 0);
         const digitalPart = Math.max(0, totalMmk - cashPart);
-        openShift.cashSalesMmk += cashPart;
-        openShift.digitalSalesMmk += digitalPart;
-        openShift.expectedCashMmk += cashPart;
+        checkoutShift.cashSalesMmk += cashPart;
+        checkoutShift.digitalSalesMmk += digitalPart;
+        checkoutShift.expectedCashMmk += cashPart;
       } else if (paymentMethod === 'credit') {
         const cashUpfront = upfrontPaidMmk || 0;
         const creditPortion = creditDueMmk || 0;
-        openShift.cashSalesMmk += cashUpfront;
-        openShift.expectedCashMmk += cashUpfront;
-        openShift.creditSalesMmk = (openShift.creditSalesMmk || 0) + creditPortion;
+        checkoutShift.cashSalesMmk += cashUpfront;
+        checkoutShift.expectedCashMmk += cashUpfront;
+        checkoutShift.creditSalesMmk = (checkoutShift.creditSalesMmk || 0) + creditPortion;
       } else {
-        openShift.digitalSalesMmk += totalMmk;
+        checkoutShift.digitalSalesMmk += totalMmk;
       }
     }
 
@@ -4694,10 +4726,10 @@ export async function startServer() {
         actorId: auth.id, actorRole: auth.role, occurredAt: newOrder.createdAt, payload: changedCustomer,
       });
     }
-    if (openShift) appendTenantSyncChange(db, {
-      tenantId: tenant.id, eventId: `${requestId}:shift:${openShift.id}`,
-      aggregateType: 'shift', aggregateId: openShift.id, operation: 'update',
-      actorId: auth.id, actorRole: auth.role, occurredAt: newOrder.createdAt, payload: openShift,
+    if (checkoutShift) appendTenantSyncChange(db, {
+      tenantId: tenant.id, eventId: `${requestId}:shift:${checkoutShift.id}`,
+      aggregateType: 'shift', aggregateId: checkoutShift.id, operation: 'update',
+      actorId: auth.id, actorRole: auth.role, occurredAt: newOrder.createdAt, payload: checkoutShift,
     });
     if (table) appendTenantSyncChange(db, {
       tenantId: tenant.id, eventId: `${requestId}:table:${table.id}`,
