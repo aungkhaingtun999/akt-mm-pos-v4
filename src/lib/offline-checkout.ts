@@ -1,7 +1,7 @@
 import type { PaymentMethod, SelectedModifier } from '../types/pos.ts';
 import type { TenantDatabaseIdentity } from './tenant-device-identity.ts';
 import type { SyncEvent, SyncReceipt } from './offline-sync-contract.ts';
-import { commitLocalMutationIdempotent, listPendingSyncEvents } from './local-pos-database.ts';
+import { commitLocalMutationIdempotent, getLocalRecord, listPendingSyncEvents } from './local-pos-database.ts';
 import type { OpfsSqliteWorkerClient } from './opfs-sqlite-worker-client.ts';
 
 export interface OfflineCheckoutRequest {
@@ -219,9 +219,20 @@ export async function queuePendingOfflineCheckout(
 /** List only this authenticated actor's pending checkout intents on this tenant/device DB. */
 export async function listPendingOfflineCheckouts(client: OpfsSqliteWorkerClient, identity: TenantDatabaseIdentity, limit = 100): Promise<PendingOfflineCheckout[]> {
   const events = await listPendingSyncEvents<PendingOfflineCheckout>(client, identity.tenantId, limit);
-  return events.filter((event) => event.actorId === identity.actorId && event.deviceId === identity.deviceId)
-    .map((event) => event.payload)
-    .filter((payload) => Boolean(payload) && payload.kind === 'pending_offline_checkout' && payload.status === 'pending_sync' && payload.tenantId === identity.tenantId && payload.actorId === identity.actorId && payload.deviceId === identity.deviceId);
+  const scopedEvents = events.filter((event) =>
+    event.actorId === identity.actorId && event.deviceId === identity.deviceId &&
+    event.aggregateType === 'order' && event.operation === 'create'
+  );
+  // Read the aggregate payload, not the immutable outbox event payload. Sync
+  // failure metadata belongs to the local record and must not alter retry identity.
+  const records = await Promise.all(scopedEvents.map((event) =>
+    getLocalRecord<PendingOfflineCheckout>(client, identity.tenantId, 'order', event.aggregateId)
+  ));
+  return records.map((record) => record?.payload).filter((payload): payload is PendingOfflineCheckout =>
+    Boolean(payload) && payload.kind === 'pending_offline_checkout' &&
+    payload.status === 'pending_sync' && payload.tenantId === identity.tenantId &&
+    payload.actorId === identity.actorId && payload.deviceId === identity.deviceId
+  );
 }
 
 
