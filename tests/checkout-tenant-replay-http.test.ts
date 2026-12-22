@@ -365,7 +365,7 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({
-        ...makeBody(tenantA.id, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+        ...makeBody(tenantA.id, '99999999-9999-4999-8999-999999999999'),
         shiftId: openedShiftId,
       }),
     });
@@ -381,7 +381,7 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({
-        ...makeBody(tenantA.id, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'),
+        ...makeBody(tenantA.id, '88888888-8888-4888-8888-888888888888'),
         shiftId: 42,
       }),
     });
