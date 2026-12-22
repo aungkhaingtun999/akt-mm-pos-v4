@@ -60,7 +60,7 @@ import { ReceiptModal } from './components/ReceiptModal';
 import { IndexedDbDeviceIdentityStore } from './lib/indexeddb-device-identity-store';
 import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-device-identity';
 import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
-import { initializeLocalPosSchema } from './lib/local-pos-database';
+import { advanceTenantSyncCursor, getTenantSyncCursor, initializeLocalPosSchema } from './lib/local-pos-database';
 import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot } from './lib/local-bootstrap-snapshot';
 import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout, recordPendingOfflineCheckoutSyncError, type PendingOfflineCheckout } from './lib/offline-checkout';
 
@@ -206,8 +206,8 @@ export default function App() {
     await fetchAuthStatus();
   }, [authToken, fetchAuthStatus]);
 
-  const fetchBootstrap = useCallback(async () => {
-    if (!authToken) return;
+  const fetchBootstrap = useCallback(async (): Promise<boolean> => {
+    if (!authToken) return false;
     let allowCachedFallback = true;
     try {
       setLoadError(null);
@@ -225,7 +225,7 @@ export default function App() {
         setAuthUser(null);
         setData(null);
         await fetchAuthStatus();
-        return;
+        return false;
       }
       if (!res.ok) {
         if (res.status < 500) allowCachedFallback = false;
@@ -242,15 +242,103 @@ export default function App() {
       setActiveTenantId((prev) =>
         json.tenants.some((t) => t.id === prev) ? prev : json.tenants[0]?.id || ''
       );
+      return true;
     } catch (err) {
       setBootstrapOfflineEligible(allowCachedFallback);
       if (bootstrapSourceRef.current !== 'cache') {
         setLoadError(err instanceof Error ? err.message : 'Unable to connect to server.');
       }
+      return false;
     } finally {
       setLoading(false);
     }
   }, [authToken, fetchAuthStatus]);
+
+  const pullTenantSyncChanges = useCallback(async (): Promise<boolean> => {
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || authUser.role === 'super_admin' ||
+        localDatabaseStatus !== 'ready' || !active ||
+        active.identity.tenantId !== authUser.tenantId ||
+        active.identity.actorId !== authUser.id) return false;
+
+    let cursor = await getTenantSyncCursor(active.client, active.identity);
+    let nextCursor = cursor;
+    let latestRevision = cursor;
+    let hasMore = true;
+    let pages = 0;
+    let hasVisibleChanges = false;
+
+    while (hasMore && pages < 20) {
+      const response = await fetch(`/api/sync/changes?cursor=${nextCursor}&limit=200`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (response.status === 401) {
+        await fetchBootstrap();
+        return false;
+      }
+      if (!response.ok) throw new Error(`Tenant sync downlink failed (HTTP ${response.status}).`);
+      const page = await response.json() as {
+        tenantId?: string;
+        changes?: unknown[];
+        nextCursor?: number;
+        latestRevision?: number;
+        hasMore?: boolean;
+      };
+      if (page.tenantId !== active.identity.tenantId ||
+          !Number.isSafeInteger(page.nextCursor) || (page.nextCursor as number) < nextCursor ||
+          !Number.isSafeInteger(page.latestRevision) || (page.latestRevision as number) < 0 ||
+          !Array.isArray(page.changes)) {
+        throw new Error('Tenant sync downlink returned an invalid tenant scope, cursor, or change page.');
+      }
+      if (page.hasMore && page.nextCursor === nextCursor) {
+        throw new Error('Tenant sync downlink cursor did not advance while more changes remain.');
+      }
+      nextCursor = page.nextCursor as number;
+      latestRevision = page.latestRevision as number;
+      hasVisibleChanges ||= page.changes.length > 0;
+      hasMore = page.hasMore === true;
+      pages += 1;
+    }
+
+    // A restored server database can legitimately have an older revision than
+    // this device. Refresh the authenticated snapshot before resetting cursor.
+    if (latestRevision < cursor) {
+      if (!await fetchBootstrap()) return false;
+      nextCursor = latestRevision;
+    } else if (hasVisibleChanges || latestRevision > cursor) {
+      // The current application reads shared state from its authenticated
+      // bootstrap snapshot. Refresh that snapshot before committing the cursor.
+      if (!await fetchBootstrap()) return false;
+    }
+
+    await advanceTenantSyncCursor(active.client, active.identity, nextCursor);
+    return true;
+  }, [authToken, authUser, localDatabaseStatus, fetchBootstrap]);
+
+  useEffect(() => {
+    if (!authToken || !authUser || authUser.role === 'super_admin' || localDatabaseStatus !== 'ready') return;
+    let cancelled = false;
+    let running = false;
+    const pull = async () => {
+      if (cancelled || running || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      running = true;
+      try {
+        await pullTenantSyncChanges();
+      } catch (error) {
+        if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Tenant sync downlink failed.');
+      } finally {
+        running = false;
+      }
+    };
+    void pull();
+    const interval = window.setInterval(() => { void pull(); }, 20000);
+    window.addEventListener('online', pull);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      window.removeEventListener('online', pull);
+    };
+  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pullTenantSyncChanges]);
 
   useEffect(() => {
     if (authToken) {
@@ -700,7 +788,7 @@ export default function App() {
       if (!json.order || !json.syncReceipt ||
           json.syncReceipt.eventId !== checkout.checkoutRequestId ||
           json.syncReceipt.tenantId !== active.identity.tenantId ||
-          json.syncReceipt.acceptedRevision !== 1 ||
+          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0 ||
           json.order.checkoutRequestId !== checkout.checkoutRequestId ||
           json.order.tenantId !== active.identity.tenantId ||
           typeof json.order.id !== 'string' ||
