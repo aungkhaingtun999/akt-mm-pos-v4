@@ -73,6 +73,15 @@ const LOCAL_SCHEMA = `
     cloud_revision INTEGER NOT NULL DEFAULT 0 CHECK (cloud_revision >= 0),
     updated_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS local_sync_actor_state (
+    tenant_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    cloud_revision INTEGER NOT NULL DEFAULT 0 CHECK (cloud_revision >= 0),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, device_id, actor_id)
+  );
 `;
 
 function parsePayload(value: unknown): unknown {
@@ -500,5 +509,39 @@ export async function acknowledgeLocalSyncEvent(
   await client.exec(
     "UPDATE local_sync_outbox SET status = 'acknowledged', acknowledged_revision = ? WHERE event_id = ? AND tenant_id = ?",
     [receipt.acceptedRevision, receipt.eventId, receipt.tenantId],
+  );
+}
+
+
+/** Read the downsync cursor for this exact tenant/device/actor permission scope. */
+export async function getTenantSyncCursor(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+): Promise<number> {
+  const rows = await client.select<SqlRow>(
+    'SELECT cloud_revision FROM local_sync_actor_state WHERE tenant_id = ? AND device_id = ? AND actor_id = ?',
+    [identity.tenantId, identity.deviceId, identity.actorId],
+  );
+  return rows[0] ? Number(rows[0].cloud_revision) : 0;
+}
+
+/** Advance a downsync cursor monotonically after a successful server snapshot refresh. */
+export async function advanceTenantSyncCursor(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  revision: number,
+  updatedAt = new Date().toISOString(),
+): Promise<void> {
+  if (!Number.isSafeInteger(revision) || revision < 0) {
+    throw new Error('Tenant sync cursor must be a non-negative safe integer.');
+  }
+  if (Number.isNaN(Date.parse(updatedAt))) throw new Error('Tenant sync cursor timestamp is invalid.');
+  await client.exec(
+    `INSERT INTO local_sync_actor_state (tenant_id, device_id, actor_id, cloud_revision, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (tenant_id, device_id, actor_id) DO UPDATE SET
+       cloud_revision = MAX(local_sync_actor_state.cloud_revision, excluded.cloud_revision),
+       updated_at = excluded.updated_at`,
+    [identity.tenantId, identity.deviceId, identity.actorId, revision, updatedAt],
   );
 }
