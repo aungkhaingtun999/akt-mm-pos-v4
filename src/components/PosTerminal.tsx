@@ -36,6 +36,12 @@ import { calculatePriceFromRules } from '../core/pricing-rules';
 import { roundMmk } from '../core/pricing';
 import BarcodeCameraScanner from './BarcodeCameraScanner';
 
+type PendingCheckoutResult = {
+  kind: 'pending_offline_checkout';
+  checkoutRequestId: string;
+  createdAt: string;
+};
+
 interface PosTerminalProps {
   tenant: Tenant;
   products: Product[];
@@ -70,7 +76,7 @@ interface PosTerminalProps {
       modifiers: SelectedModifier[];
       note?: string;
     }>;
-  }) => Promise<Order>;
+  }) => Promise<Order | PendingCheckoutResult>;
   onHoldTicket: (payload: {
     tenantId: string;
     label: string;
@@ -136,7 +142,7 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
 
   const [checkoutRequestId, setCheckoutRequestId] = useState(() => crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'error' | 'success' | 'pending'; message: string } | null>(null);
 
   const isSuspended = tenant.status === 'suspended' || maintenanceReadOnly;
 
@@ -428,8 +434,15 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
       setCustomerPhone('');
       setCustomerAddress('');
       setPaymentReferenceNo('');
-      setFeedback({ type: 'success', message: `Order ${order.displayId} completed.` });
-      onShowReceipt(order);
+      if ('kind' in order && order.kind === 'pending_offline_checkout') {
+        setFeedback({
+          type: 'pending',
+          message: `PENDING SYNC — Checkout ${order.checkoutRequestId} was saved to this device. It is NOT a completed order and payment is NOT server-confirmed. Keep this device data intact and reconnect to sync.`,
+        });
+      } else {
+        setFeedback({ type: 'success', message: `Order ${order.displayId} completed.` });
+        onShowReceipt(order);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to complete order.';
       if (message.includes('already used with different order details')) {
@@ -1116,6 +1129,8 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                 className={`rounded-lg px-3 py-2 text-xs ${
                   feedback.type === 'error'
                     ? 'border border-red-200 bg-red-50 text-red-800'
+                    : feedback.type === 'pending'
+                    ? 'border border-amber-300 bg-amber-50 text-amber-950'
                     : 'border border-emerald-200 bg-emerald-50 text-emerald-800'
                 }`}
               >

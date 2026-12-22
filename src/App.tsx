@@ -62,6 +62,7 @@ import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-
 import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
 import { initializeLocalPosSchema } from './lib/local-pos-database';
 import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot } from './lib/local-bootstrap-snapshot';
+import { queuePendingOfflineCheckout } from './lib/offline-checkout';
 
 type NavSection =
   | 'pos'
@@ -570,16 +571,41 @@ export default function App() {
       modifiers: SelectedModifier[];
       note?: string;
     }>;
-  }): Promise<Order> => {
-    const res = await fetch('/api/orders', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Checkout failed.');
-    await fetchBootstrap();
-    return json.order as Order;
+  }): Promise<Order | { kind: 'pending_offline_checkout'; checkoutRequestId: string; createdAt: string }> => {
+    const queueLocally = async (cause: Error) => {
+      const active = localDatabaseRef.current;
+      if (!active || localDatabaseStatus !== 'ready' || !authUser ||
+          !['store_owner', 'manager', 'cashier'].includes(authUser.role) ||
+          active.identity.tenantId !== payload.tenantId ||
+          active.identity.actorId !== authUser.id ||
+          active.identity.tenantId !== authUser.tenantId) {
+        throw new Error(`${cause.message} Local offline checkout storage is not ready for this authenticated tenant and staff account; the cart has not been saved.`);
+      }
+      const createdAt = new Date().toISOString();
+      await queuePendingOfflineCheckout(active.client, active.identity, payload, createdAt);
+      return { kind: 'pending_offline_checkout' as const, checkoutRequestId: payload.checkoutRequestId, createdAt };
+    };
+
+    try {
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const error = new Error(json.error || 'Checkout failed.');
+        if (res.status >= 500) return await queueLocally(error);
+        throw error;
+      }
+      await fetchBootstrap();
+      return json.order as Order;
+    } catch (error) {
+      if (error instanceof TypeError) {
+        return await queueLocally(new Error('Server connection was lost during checkout.'));
+      }
+      throw error;
+    }
   };
 
   const handleHoldTicket = async (payload: {
