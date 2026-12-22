@@ -19,6 +19,7 @@ const event: SyncEvent<{ totalMmk: number }> = {
   operation: 'create',
   baseRevision: 10,
   occurredAt: '2026-12-21T10:00:00.000Z',
+  schemaVersion: 1,
   payload: { totalMmk: 1200 },
 };
 
@@ -39,6 +40,7 @@ test('validates event identity, tenant/device/actor scope, revision and timestam
   assert.throws(() => validateSyncEvent({ ...event, actorId: '' }), /Actor ID/u);
   assert.throws(() => validateSyncEvent({ ...event, baseRevision: -1 }), /Base revision/u);
   assert.throws(() => validateSyncEvent({ ...event, occurredAt: 'invalid' }), /timestamp/u);
+  assert.throws(() => validateSyncEvent({ ...event, schemaVersion: 2 }), /schema version/u);
 });
 
 test('records a send attempt and safely returns a failed attempt to pending', () => {
