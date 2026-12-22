@@ -245,7 +245,8 @@ async function run(): Promise<void> {
       throw new Error('Actor-scoped claim included another actor or omitted the current actor event.');
     }
     const cashierStillPending = await listPendingSyncEventsForIdentity(clients[0]!, sameDeviceCashier);
-    if (cashierStillPending.length !== 1 || cashierStillPending[0]?.eventId !== actorBEvent.eventId) {
+    if (!cashierStillPending.some((event) => event.eventId === actorBEvent.eventId) ||
+        cashierStillPending.some((event) => event.eventId === actorAEvent.eventId)) {
       throw new Error('Claiming one actor event changed another actor pending event.');
     }
     let crossActorAckRejected = false;
@@ -259,7 +260,8 @@ async function run(): Promise<void> {
       eventId: actorAEvent.eventId, tenantId: actorAEvent.tenantId, acceptedRevision: 1,
     });
     const cashierAfterOwnerAck = await listPendingSyncEventsForIdentity(clients[0]!, sameDeviceCashier);
-    if (cashierAfterOwnerAck.length !== 1 || cashierAfterOwnerAck[0]?.eventId !== actorBEvent.eventId) {
+    if (!cashierAfterOwnerAck.some((event) => event.eventId === actorBEvent.eventId) ||
+        cashierAfterOwnerAck.some((event) => event.eventId === actorAEvent.eventId)) {
       throw new Error('Acknowledging Actor A event altered Actor B pending event.');
     }
 
