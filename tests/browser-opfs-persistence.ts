@@ -223,8 +223,8 @@ async function run(): Promise<void> {
     };
     await commitLocalMutation(clients[0]!, identities[0]!, actorAEvent);
     await commitLocalMutation(clients[0]!, sameDeviceCashier, actorBEvent);
-    const ownerPrivateRecord = await getLocalPendingRecord(clients[0]!, identities[0]!, 'customer', actorAEvent.aggregateId);
-    const cashierPrivateRecord = await getLocalPendingRecord(clients[0]!, sameDeviceCashier, 'customer', actorBEvent.aggregateId);
+    const ownerPrivateRecord = await getLocalPendingRecord<{ marker: string }>(clients[0]!, identities[0]!, 'customer', actorAEvent.aggregateId);
+    const cashierPrivateRecord = await getLocalPendingRecord<{ marker: string }>(clients[0]!, sameDeviceCashier, 'customer', actorBEvent.aggregateId);
     const crossActorRecord = await getLocalPendingRecord(clients[0]!, identities[0]!, 'customer', actorBEvent.aggregateId);
     const sharedUnacceptedA = await getLocalRecord(clients[0]!, identities[0]!.tenantId, 'customer', actorAEvent.aggregateId);
     const sharedUnacceptedB = await getLocalRecord(clients[0]!, identities[0]!.tenantId, 'customer', actorBEvent.aggregateId);
