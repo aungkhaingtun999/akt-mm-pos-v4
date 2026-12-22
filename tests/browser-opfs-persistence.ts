@@ -470,7 +470,8 @@ async function run(): Promise<void> {
     const acceptedReceipt = {
       eventId: offlineCheckoutRequest.checkoutRequestId,
       tenantId: identities[0]!.tenantId,
-      acceptedRevision: 1,
+      // Tenant-wide revisions are shared across domains; checkout need not be revision 1.
+      acceptedRevision: 17,
     };
     await acknowledgePendingOfflineCheckout(
       clients[0]!, identities[0]!, offlineCheckoutRequest.checkoutRequestId,
@@ -491,7 +492,7 @@ async function run(): Promise<void> {
         afterAcknowledgement.payload.status !== 'synced' ||
         afterAcknowledgement.payload.serverOrderId !== acceptedServerOrder.id ||
         acknowledgedOutbox.length !== 1 || acknowledgedOutbox[0]?.status !== 'acknowledged' ||
-        acknowledgedOutbox[0]?.acknowledged_revision !== 1) {
+        acknowledgedOutbox[0]?.acknowledged_revision !== 17) {
       throw new Error('Server acknowledgement did not atomically mark the local order and outbox as synced.');
     }
     const pendingAfterAcknowledgement = await listPendingOfflineCheckouts(clients[0]!, identities[0]!);
