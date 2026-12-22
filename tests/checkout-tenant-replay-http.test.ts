@@ -288,6 +288,72 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
     assert.equal(platformOwnerShift.status, 403, 'Platform Owner must not open customer cash shifts');
     assert.equal(await readFile(databasePath, 'utf8'), beforePlatformOwnerAttempt, 'blocked Platform Owner shift opening must not mutate tenant data');
 
+    // Shift open/close remain online-only commands, but every accepted state
+    // transition must be visible to other authorized tenant devices via feed.
+    const beforeShiftOpenRevision = JSON.parse(await readFile(databasePath, 'utf8')).tenantSyncRevisions?.[tenantA.id] || 0;
+    const shiftOpenResponse = await fetch(`${baseUrl}/api/shifts/open`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ tenantId: tenantA.id, openingCashMmk: 125000 }),
+    });
+    assert.equal(shiftOpenResponse.status, 201, 'authorized tenant staff can open a cash shift online');
+    const shiftOpenResult = await shiftOpenResponse.json() as {
+      shift?: { id?: string; status?: string; cashierId?: string; openingCashMmk?: number };
+      syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+    };
+    const openedShiftId = shiftOpenResult.shift?.id;
+    assert.ok(openedShiftId, 'server must issue a canonical shift ID');
+    assert.equal(shiftOpenResult.shift?.cashierId, maker.id, 'shift actor must come from the authenticated session');
+    assert.equal(shiftOpenResult.shift?.openingCashMmk, 125000);
+    assert.equal(shiftOpenResult.syncReceipt?.tenantId, tenantA.id);
+    assert.ok((shiftOpenResult.syncReceipt?.acceptedRevision || 0) > beforeShiftOpenRevision);
+    const shiftOpenFeedResponse = await fetch(
+      `${baseUrl}/api/sync/changes?cursor=${beforeShiftOpenRevision}&limit=200`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    const shiftOpenFeed = await shiftOpenFeedResponse.json() as {
+      changes?: Array<{ aggregateType?: string; aggregateId?: string; operation?: string; payload?: { status?: string; openingCashMmk?: number } }>;
+    };
+    const openedShiftChange = shiftOpenFeed.changes?.find((change) => change.aggregateId === openedShiftId);
+    assert.equal(openedShiftChange?.aggregateType, 'shift');
+    assert.equal(openedShiftChange?.operation, 'create');
+    assert.equal(openedShiftChange?.payload?.status, 'open');
+    assert.equal(openedShiftChange?.payload?.openingCashMmk, 125000);
+
+    const shiftCloseResponse = await fetch(`${baseUrl}/api/shifts/${openedShiftId}/close`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ actualCashMmk: 124000 }),
+    });
+    assert.equal(shiftCloseResponse.status, 200, 'authorized tenant staff can close their own shift online');
+    const shiftCloseResult = await shiftCloseResponse.json() as {
+      shift?: { status?: string; expectedCashMmk?: number; actualCashMmk?: number; varianceMmk?: number };
+      syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+    };
+    assert.equal(shiftCloseResult.shift?.status, 'closed');
+    assert.equal(shiftCloseResult.shift?.actualCashMmk, 124000);
+    assert.equal(shiftCloseResult.shift?.varianceMmk, -1000);
+    assert.equal(shiftCloseResult.syncReceipt?.tenantId, tenantA.id);
+    assert.ok((shiftCloseResult.syncReceipt?.acceptedRevision || 0) > (shiftOpenResult.syncReceipt?.acceptedRevision || 0));
+    const shiftCloseFeedResponse = await fetch(
+      `${baseUrl}/api/sync/changes?cursor=${shiftOpenResult.syncReceipt?.acceptedRevision || 0}&limit=200`,
+      { headers: { authorization: `Bearer ${token}` } },
+    );
+    const shiftCloseFeed = await shiftCloseFeedResponse.json() as {
+      changes?: Array<{ aggregateType?: string; aggregateId?: string; operation?: string; payload?: { status?: string; actualCashMmk?: number; varianceMmk?: number } }>;
+    };
+    const closedShiftChange = shiftCloseFeed.changes?.find((change) => change.aggregateId === openedShiftId);
+    assert.equal(closedShiftChange?.aggregateType, 'shift');
+    assert.equal(closedShiftChange?.operation, 'update');
+    assert.equal(closedShiftChange?.payload?.status, 'closed');
+    assert.equal(closedShiftChange?.payload?.actualCashMmk, 124000);
+    assert.equal(closedShiftChange?.payload?.varianceMmk, -1000);
+    const afterShiftAudit = JSON.parse(await readFile(databasePath, 'utf8'));
+    assert.ok(afterShiftAudit.adminAuditLogs.some((entry: { action?: string; tenantId?: string }) =>
+      entry.action === 'Cash Shift Opened' && entry.tenantId === tenantA.id));
+    assert.ok(afterShiftAudit.adminAuditLogs.some((entry: { action?: string; tenantId?: string }) =>
+      entry.action === 'Cash Shift Closed' && entry.tenantId === tenantA.id));
+
     const checker = initial.staff.find((member) => member.tenantId === tenantA.id && member.role === 'store_owner');
     assert.ok(checker, 'Tenant A Checker account must exist');
     const checkerToken = signSessionToken({
