@@ -2455,6 +2455,11 @@ export async function startServer() {
         const table = projected.tables.find((item) => item.id === change.aggregateId);
         return table ? { ...change, payload: table } : null;
       }
+      if (change.aggregateType === 'approval_request') {
+        const approval = projected.inventoryApprovalRequests.find((item) => item.id === change.aggregateId);
+        if (!approval || (!canReviewInventoryApproval(auth) && approval.makerId !== auth.id)) return null;
+        return { ...change, payload: approval };
+      }
       if (change.aggregateType === 'stock_movement') return change;
       return null;
     }).filter((change): change is NonNullable<typeof change> => change !== null);
@@ -2464,7 +2469,7 @@ export async function startServer() {
       nextCursor: page.nextCursor,
       latestRevision: page.latestRevision,
       hasMore: page.hasMore,
-      supportedAggregates: ['order', 'product', 'stock_movement', 'customer', 'shift', 'table'],
+      supportedAggregates: ['order', 'product', 'stock_movement', 'customer', 'shift', 'table', 'approval_request'],
     });
   });
 
@@ -3248,8 +3253,13 @@ export async function startServer() {
     }
     db.inventoryApprovalRequests.unshift(request);
     recordAudit(db, req, { tenantId: tenant.id, tenantName: tenant.name, action: 'Inventory Approval Requested', detail: `${request.summary} (${request.id}) submitted by ${auth.name}.` });
+    const acceptedChange = appendTenantSyncChange(db, {
+      tenantId: tenant.id, eventId: crypto.randomUUID(), aggregateType: 'approval_request',
+      aggregateId: request.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+      occurredAt: request.createdAt, payload: request,
+    });
     saveDb(db);
-    res.status(201).json({ request });
+    res.status(201).json({ request, syncReceipt: { eventId: acceptedChange.eventId, tenantId: tenant.id, acceptedRevision: acceptedChange.revision } });
   });
 
   app.get('/api/inventory-approvals', (req: AuthenticatedRequest, res) => {
@@ -3407,6 +3417,47 @@ export async function startServer() {
         tenantName: tenant?.name || approval.tenantId,
         action: body.decision === 'approve' ? 'Inventory Approval Approved' : 'Inventory Approval Rejected',
         detail: `${approval.id} ${body.decision} by ${auth.name}. ${reviewNote.slice(0, 300)}`,
+      });
+    }
+    const approvalChangeEventId = `${approval.id}:review:${reviewedAt}`;
+    appendTenantSyncChange(nextDb, {
+      tenantId: approval.tenantId, eventId: approvalChangeEventId, aggregateType: 'approval_request',
+      aggregateId: approval.id, operation: 'update', actorId: auth.id, actorRole: auth.role,
+      occurredAt: reviewedAt, payload: nextApproval,
+    });
+    const changedProducts = nextDb.products.filter((candidate) => {
+      const previous = db.products.find((item) => item.id === candidate.id && item.tenantId === candidate.tenantId);
+      return candidate.tenantId === approval.tenantId && (!previous || JSON.stringify(previous) !== JSON.stringify(candidate));
+    });
+    for (const product of changedProducts) {
+      appendTenantSyncChange(nextDb, {
+        tenantId: approval.tenantId, eventId: `${approvalChangeEventId}:product:${product.id}`,
+        aggregateType: 'product', aggregateId: product.id, operation: db.products.some((item) => item.id === product.id) ? 'update' : 'create',
+        actorId: auth.id, actorRole: auth.role, occurredAt: reviewedAt, payload: product,
+      });
+    }
+    const removedProducts = db.products.filter((previous) =>
+      previous.tenantId === approval.tenantId && !nextDb.products.some((candidate) => candidate.id === previous.id)
+    );
+    for (const product of removedProducts) {
+      appendTenantSyncChange(nextDb, {
+        tenantId: approval.tenantId, eventId: `${approvalChangeEventId}:product-delete:${product.id}`,
+        aggregateType: 'product', aggregateId: product.id, operation: 'delete',
+        actorId: auth.id, actorRole: auth.role, occurredAt: reviewedAt,
+        payload: { id: product.id, tenantId: product.tenantId },
+      });
+    }
+    const previousLedgerIds = new Set(db.itemLedger.map((entry) => entry.id));
+    for (const entry of nextDb.itemLedger.filter((item) => item.tenantId === approval.tenantId && !previousLedgerIds.has(item.id))) {
+      appendTenantSyncChange(nextDb, {
+        tenantId: approval.tenantId, eventId: `${approvalChangeEventId}:stock:${entry.id}`,
+        aggregateType: 'stock_movement', aggregateId: entry.id, operation: 'create',
+        actorId: auth.id, actorRole: auth.role, occurredAt: entry.createdAt || reviewedAt,
+        payload: {
+          productId: entry.productId, variantId: entry.variantId, quantityDelta: entry.qtyDelta,
+          balanceAfter: entry.balanceAfter, referenceId: entry.referenceId, ledgerEntryId: entry.id,
+          makerId: approval.makerId, checkerId: auth.id,
+        },
       });
     }
     saveDb(nextDb);
