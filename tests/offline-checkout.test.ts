@@ -41,6 +41,20 @@ test('creates a tenant/actor/device-scoped pending order outbox event', () => {
   assert.equal('completedAt' in event.payload, false, 'local intent must not claim completion');
 });
 
+test('preserves the checkout-time shift identity, including an explicit no-shift snapshot', () => {
+  const activeShiftEvent = createPendingOfflineCheckoutEvent(identity, {
+    ...request,
+    shiftId: 'shift-original',
+  }, createdAt);
+  assert.equal(activeShiftEvent.payload.request.shiftId, 'shift-original');
+
+  const noShiftEvent = createPendingOfflineCheckoutEvent(identity, {
+    ...request,
+    shiftId: null,
+  }, createdAt);
+  assert.equal(noShiftEvent.payload.request.shiftId, null);
+});
+
 test('rejects cross-tenant checkout requests', () => {
   assert.throws(
     () => createPendingOfflineCheckoutEvent(identity, { ...request, tenantId: 'tenant-b' }, createdAt),
