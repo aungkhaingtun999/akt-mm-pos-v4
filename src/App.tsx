@@ -61,7 +61,7 @@ import { IndexedDbDeviceIdentityStore } from './lib/indexeddb-device-identity-st
 import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-device-identity';
 import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
 import { initializeLocalPosSchema } from './lib/local-pos-database';
-import { initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot } from './lib/local-bootstrap-snapshot';
+import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot } from './lib/local-bootstrap-snapshot';
 
 type NavSection =
   | 'pos'
@@ -112,6 +112,9 @@ export default function App() {
   const [approvalsError, setApprovalsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [bootstrapOfflineEligible, setBootstrapOfflineEligible] = useState(false);
+  const [bootstrapSource, setBootstrapSource] = useState<'none' | 'server' | 'cache'>('none');
+  const bootstrapSourceRef = useRef<'none' | 'server' | 'cache'>('none');
 
   const [activeTenantId, setActiveTenantId] = useState<string>(urlStoreId || 'ten_mingalar_mart');
   const [activeSection, setActiveSection] = useState<NavSection>('pos');
@@ -182,6 +185,9 @@ export default function App() {
 
   const handleSignOut = useCallback(async () => {
     const tok = authToken;
+    bootstrapSourceRef.current = 'none';
+    setBootstrapSource('none');
+    setBootstrapOfflineEligible(false);
     setAuthToken(null);
     setAuthUser(null);
     setData(null);
@@ -198,21 +204,33 @@ export default function App() {
 
   const fetchBootstrap = useCallback(async () => {
     if (!authToken) return;
+    let allowCachedFallback = true;
     try {
       setLoadError(null);
+      setBootstrapOfflineEligible(false);
       setLoading(true);
       const res = await fetch('/api/bootstrap', {
         headers: { Authorization: `Bearer ${authToken}` },
       });
       if (res.status === 401) {
+        allowCachedFallback = false;
+        bootstrapSourceRef.current = 'none';
+        setBootstrapSource('none');
+        setBootstrapOfflineEligible(false);
         setAuthToken(null);
         setAuthUser(null);
         setData(null);
         await fetchAuthStatus();
         return;
       }
-      if (!res.ok) throw new Error('Failed to load workspace data.');
+      if (!res.ok) {
+        if (res.status < 500) allowCachedFallback = false;
+        throw new Error(res.status >= 500 ? 'Server is temporarily unavailable.' : 'Failed to load workspace data.');
+      }
       const json = (await res.json()) as BootstrapPayload;
+      bootstrapSourceRef.current = 'server';
+      setBootstrapSource('server');
+      setBootstrapOfflineEligible(false);
       setData(json);
       if (json.currentUser) {
         setAuthUser(json.currentUser);
@@ -221,7 +239,10 @@ export default function App() {
         json.tenants.some((t) => t.id === prev) ? prev : json.tenants[0]?.id || ''
       );
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to connect to server.');
+      setBootstrapOfflineEligible(allowCachedFallback);
+      if (bootstrapSourceRef.current !== 'cache') {
+        setLoadError(err instanceof Error ? err.message : 'Unable to connect to server.');
+      }
     } finally {
       setLoading(false);
     }
@@ -313,9 +334,41 @@ export default function App() {
   }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role]);
 
   useEffect(() => {
+    if (!bootstrapOfflineEligible || data || !authToken || !authUser || authUser.role === 'super_admin' || localDatabaseStatus !== 'ready') return;
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) return;
+
+    let cancelled = false;
+    void getLocalBootstrapSnapshot(active.client, active.identity).then((snapshot) => {
+      if (cancelled) return;
+      const cachedUser = snapshot?.payload.currentUser as { id?: unknown; tenantId?: unknown; role?: unknown } | undefined;
+      if (!snapshot || snapshot.role !== authUser.role || cachedUser?.id !== authUser.id ||
+          cachedUser.tenantId !== authUser.tenantId || cachedUser.role !== authUser.role) {
+        throw new Error('No valid cached workspace snapshot exists for this authenticated staff account.');
+      }
+      const cachedData = snapshot.payload as unknown as BootstrapPayload;
+      if (!Array.isArray(cachedData.tenants) || cachedData.tenants.length !== 1 || cachedData.tenants[0]?.id !== authUser.tenantId) {
+        throw new Error('Cached workspace tenant scope is invalid.');
+      }
+      bootstrapSourceRef.current = 'cache';
+      setBootstrapSource('cache');
+      setData(cachedData);
+      setActiveTenantId(authUser.tenantId || '');
+      setLoadError(null);
+      setBootstrapOfflineEligible(false);
+    }).catch((error: unknown) => {
+      if (!cancelled) {
+        setBootstrapOfflineEligible(false);
+        setLoadError(error instanceof Error ? 'Server unavailable; offline cache unavailable: ' + error.message : 'Server unavailable; offline cache unavailable.');
+      }
+    });
+    return () => { cancelled = true; };
+  }, [bootstrapOfflineEligible, data, authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus]);
+
+  useEffect(() => {
     const active = localDatabaseRef.current;
     const currentUser = data?.currentUser;
-    if (localDatabaseStatus !== 'ready' || !active || !data || !currentUser ||
+    if (bootstrapSource !== 'server' || localDatabaseStatus !== 'ready' || !active || !data || !currentUser ||
         currentUser.role === 'super_admin' ||
         currentUser.tenantId !== active.identity.tenantId ||
         currentUser.id !== active.identity.actorId ||
@@ -347,7 +400,7 @@ export default function App() {
       }
     });
     return () => { cancelled = true; };
-  }, [data, localDatabaseStatus]);
+  }, [data, localDatabaseStatus, bootstrapSource]);
 
   const activeTenant = useMemo(() => {
     if (!data) return undefined;
@@ -1540,7 +1593,7 @@ export default function App() {
             )}
             {operatorRole !== 'super_admin' && localDatabaseStatus === 'ready' && (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900" role="status">
-                Local SQLite database is open for this tenant and device. {localSnapshotStatus === 'saving' ? 'Saving the latest bootstrap snapshot…' : localSnapshotStatus === 'saved' ? 'Latest authenticated bootstrap snapshot saved.' : localSnapshotStatus === 'unavailable' ? 'Bootstrap snapshot could not be saved.' : 'Waiting for authenticated bootstrap data.'} POS data is not yet running offline.
+                Local SQLite database is open for this tenant and device. {bootstrapSource === 'cache' ? 'Showing the last authenticated local snapshot; server connection is unavailable. POS changes still require server connectivity.' : localSnapshotStatus === 'saving' ? 'Saving the latest bootstrap snapshot…' : localSnapshotStatus === 'saved' ? 'Latest authenticated bootstrap snapshot saved.' : localSnapshotStatus === 'unavailable' ? 'Bootstrap snapshot could not be saved.' : 'Waiting for authenticated bootstrap data.'} POS data is not yet running offline.
               </div>
             )}
             {operatorRole !== 'super_admin' && localDatabaseStatus === 'unavailable' && (
