@@ -1272,7 +1272,7 @@ export default function App() {
               method: 'POST', headers: authHeaders(),
               body: JSON.stringify({ ...pending.command.ticket, syncEventId: pending.eventId }),
             });
-          } else if (pending.command.commandType === 'table_status') {
+          } else if ('tableId' in pending.command) {
             response = await fetch(`/api/tables/${encodeURIComponent(pending.command.tableId)}`, {
               method: 'PATCH', headers: authHeaders(),
               body: JSON.stringify({
