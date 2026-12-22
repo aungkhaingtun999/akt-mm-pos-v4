@@ -2452,6 +2452,10 @@ export async function startServer() {
         const transaction = projected.creditTransactions.find((item) => item.id === change.aggregateId);
         return transaction ? { ...change, payload: transaction } : null;
       }
+      if (change.aggregateType === 'expense') {
+        const expense = projected.expenses.find((item) => item.id === change.aggregateId);
+        return expense ? { ...change, payload: expense } : null;
+      }
       if (change.aggregateType === 'shift') {
         const shift = projected.shifts.find((item) => item.id === change.aggregateId);
         return shift ? { ...change, payload: shift } : null;
@@ -2474,7 +2478,7 @@ export async function startServer() {
       nextCursor: page.nextCursor,
       latestRevision: page.latestRevision,
       hasMore: page.hasMore,
-      supportedAggregates: ['order', 'product', 'stock_movement', 'customer', 'shift', 'table', 'approval_request', 'customer_credit'],
+      supportedAggregates: ['order', 'product', 'stock_movement', 'customer', 'shift', 'table', 'approval_request', 'customer_credit', 'expense'],
     });
   });
 
@@ -5600,6 +5604,7 @@ export async function startServer() {
       title?: string;
       amountMmk?: number;
       paidFromCashDrawer?: boolean;
+      syncEventId?: string;
     };
     const tenant = db.tenants.find((t) => t.id === body.tenantId);
     if (!tenant) {
@@ -5607,6 +5612,33 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, tenant.id, res)) return;
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+        res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        tenantId: tenant.id, category: body.category || 'other', title: body.title?.trim(),
+        amountMmk: Math.round(Number(body.amountMmk) || 0), paidFromCashDrawer: Boolean(body.paidFromCashDrawer),
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === tenant.id && change.eventId === syncEventId
+      );
+      if (previous) {
+        if (previous.aggregateType !== 'expense' || previous.actorId !== auth.id ||
+            previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Expense sync event ID was already used with a different domain, details, or actor.' }); return;
+        }
+        const existingExpense = db.expenses.find((item) => item.id === previous.aggregateId);
+        if (!existingExpense) { res.status(409).json({ error: 'Previously accepted expense is unavailable.' }); return; }
+        res.status(200).json({
+          expense: existingExpense, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: tenant.id, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+    }
     if (!body.title?.trim() || typeof body.amountMmk !== 'number' || body.amountMmk <= 0) {
       res.status(400).json({ error: 'Expense description and valid amount are required.' });
       return;
@@ -5615,7 +5647,7 @@ export async function startServer() {
     const paidFromDrawer = Boolean(body.paidFromCashDrawer);
 
     const expense: ExpenseRecord = {
-      id: `exp_${Date.now()}`,
+      id: syncEventId ? `exp_${syncEventId}` : `exp_${Date.now()}`,
       tenantId: tenant.id,
       category: body.category || 'other',
       title: body.title.trim(),
@@ -5626,15 +5658,30 @@ export async function startServer() {
     };
     db.expenses.unshift(expense);
 
+    let affectedShift: ShiftSession | undefined;
     if (paidFromDrawer) {
-      const openShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
-      if (openShift) {
-        openShift.expectedCashMmk = Math.max(0, openShift.expectedCashMmk - amt);
+      affectedShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
+      if (affectedShift) {
+        affectedShift.expectedCashMmk = Math.max(0, affectedShift.expectedCashMmk - amt);
       }
     }
 
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: tenant.id, eventId: syncEventId, aggregateType: 'expense',
+        aggregateId: expense.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+        occurredAt: expense.createdAt, payload: expense, payloadFingerprint: requestFingerprint,
+      });
+      if (affectedShift) appendTenantSyncChange(db, {
+        tenantId: tenant.id, eventId: `${syncEventId}:shift:${affectedShift.id}`,
+        aggregateType: 'shift', aggregateId: affectedShift.id, operation: 'update',
+        actorId: auth.id, actorRole: auth.role, occurredAt: expense.createdAt, payload: affectedShift,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: tenant.id, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.status(201).json({ expense });
+    res.status(201).json({ expense, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.delete('/api/expenses/:id', (req: AuthenticatedRequest, res) => {
