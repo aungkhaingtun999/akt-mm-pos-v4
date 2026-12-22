@@ -70,6 +70,7 @@ import type {
   RestaurantTable,
   StaffMember,
   StaffPermissions,
+  ShiftSession,
   Tenant,
   TenantFeatureFlags,
   TenantStatus,
