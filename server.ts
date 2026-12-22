@@ -5014,11 +5014,12 @@ export async function startServer() {
       }
     }
 
+    let affectedShift: ShiftSession | undefined;
     if (settlement === 'cash') {
-      const openShift = db.shifts.find((s) => s.tenantId === order.tenantId && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
-      if (openShift) {
-        openShift.expectedCashMmk = Math.max(0, openShift.expectedCashMmk - refundAmountMmk);
-        openShift.refundCashMmk = (openShift.refundCashMmk || 0) + refundAmountMmk;
+      affectedShift = db.shifts.find((s) => s.tenantId === order.tenantId && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
+      if (affectedShift) {
+        affectedShift.expectedCashMmk = Math.max(0, affectedShift.expectedCashMmk - refundAmountMmk);
+        affectedShift.refundCashMmk = (affectedShift.refundCashMmk || 0) + refundAmountMmk;
       }
     } else if (settlement === 'credit_offset' && order.customerId) {
       const cust = db.customers.find((c) => c.id === order.customerId && c.tenantId === order.tenantId);
@@ -5073,6 +5074,31 @@ export async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.refundIdempotencyRecords.push(receipt);
+
+    const refundEventBase = `refund:${order.id}:${idempotencyKey}`;
+    appendTenantSyncChange(db, {
+      tenantId: order.tenantId,
+      eventId: `${refundEventBase}:order`,
+      aggregateType: 'order',
+      aggregateId: order.id,
+      operation: 'update',
+      actorId: auth.id,
+      actorRole: auth.role,
+      occurredAt: order.refundedAt,
+      payload: order,
+      payloadFingerprint: requestFingerprint,
+    });
+    if (affectedShift) appendTenantSyncChange(db, {
+      tenantId: order.tenantId,
+      eventId: `${refundEventBase}:shift:${affectedShift.id}`,
+      aggregateType: 'shift',
+      aggregateId: affectedShift.id,
+      operation: 'update',
+      actorId: auth.id,
+      actorRole: auth.role,
+      occurredAt: order.refundedAt,
+      payload: affectedShift,
+    });
 
     saveDb(db);
     res.json({ order, refundAmountMmk, replayed: false });
