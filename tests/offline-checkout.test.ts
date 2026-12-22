@@ -124,7 +124,7 @@ test('records a server conflict as metadata without changing the original checko
   await recordPendingOfflineCheckoutSyncError(client, identity, request.checkoutRequestId, {
     status: 409, message: 'Stock changed; review this checkout.',
   }, '2026-12-22T04:05:00.000Z');
-  const update = statements.find((entry) => entry.sql.includes('UPDATE local_pos_records'));
+  const update = statements.find((entry) => entry.sql.includes('UPDATE local_pending_records'));
   assert.ok(update);
   const updated = JSON.parse(String(update.params?.[0])) as Record<string, unknown>;
   assert.deepEqual(updated.request, request, 'the original checkout intent must remain byte-for-byte equivalent as data');
