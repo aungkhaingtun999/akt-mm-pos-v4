@@ -5326,7 +5326,37 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, customer.tenantId, res)) return;
-    const body = req.body as Partial<Customer>;
+    const body = req.body as Partial<Customer> & { syncEventId?: string };
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+        res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+      }
+      const patch = {
+        name: body.name, phone: body.phone, address: body.address,
+        email: body.email, notes: body.notes, creditLimitMmk: body.creditLimitMmk,
+      };
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        customerId: customer.id, tenantId: customer.tenantId, patch,
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === customer.tenantId && change.eventId === syncEventId && change.aggregateType === 'customer'
+      );
+      if (previous) {
+        if (previous.actorId !== auth.id || previous.aggregateId !== customer.id ||
+            previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Customer update sync event ID was already used with different details or actor.' }); return;
+        }
+        const currentCustomer = db.customers.find((item) => item.id === customer.id);
+        if (!currentCustomer) { res.status(409).json({ error: 'Previously updated customer is unavailable.' }); return; }
+        res.status(200).json({
+          customer: currentCustomer, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: customer.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+    }
     if (body.name?.trim()) customer.name = body.name.trim();
     if (body.phone?.trim()) customer.phone = body.phone.trim();
     if (body.address !== undefined) customer.address = body.address?.trim() || undefined;
@@ -5341,8 +5371,17 @@ export async function startServer() {
     if (typeof body.creditBalanceMmk === 'number' && body.creditBalanceMmk >= 0) {
       customer.creditBalanceMmk = Math.round(body.creditBalanceMmk);
     }
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: customer.tenantId, eventId: syncEventId, aggregateType: 'customer',
+        aggregateId: customer.id, operation: 'update', actorId: auth.id, actorRole: auth.role,
+        occurredAt: new Date().toISOString(), payload: customer, payloadFingerprint: requestFingerprint,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: customer.tenantId, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.json({ customer });
+    res.json({ customer, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   // Record Customer Credit Repayment or Manual Adjustment
