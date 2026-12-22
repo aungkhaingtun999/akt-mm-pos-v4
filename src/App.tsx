@@ -103,6 +103,7 @@ export default function App() {
   const [pendingOfflineCheckouts, setPendingOfflineCheckouts] = useState<PendingOfflineCheckout[]>([]);
   const [pendingOfflineInventoryApprovals, setPendingOfflineInventoryApprovals] = useState<PendingOfflineInventoryApproval[]>([]);
   const inventoryApprovalSyncInFlightRef = useRef(false);
+  const offlineWorkSyncInFlightRef = useRef(false);
   const localDatabaseRef = useRef<{ client: OpfsSqliteWorkerClient; identity: Awaited<ReturnType<typeof createTenantDatabaseIdentity>> } | null>(null);
   const localSnapshotWriteQueue = useRef<Promise<void>>(Promise.resolve());
   const pendingSyncInFlightRef = useRef(false);
@@ -975,9 +976,17 @@ export default function App() {
   };
 
   const handleSyncPendingOfflineWork = async (): Promise<Order[]> => {
-    const orders = await handleSyncPendingCheckouts();
-    await handleSyncPendingInventoryApprovals();
-    return orders;
+    if (offlineWorkSyncInFlightRef.current) {
+      throw new Error('Offline synchronization is already running on this device.');
+    }
+    offlineWorkSyncInFlightRef.current = true;
+    try {
+      const orders = await handleSyncPendingCheckouts();
+      await handleSyncPendingInventoryApprovals();
+      return orders;
+    } finally {
+      offlineWorkSyncInFlightRef.current = false;
+    }
   };
 
   const automaticSyncHandlerRef = useRef(handleSyncPendingOfflineWork);
@@ -997,7 +1006,7 @@ export default function App() {
       }
     };
     const attemptSync = async () => {
-      if (cancelled || !navigator.onLine || pendingSyncInFlightRef.current) return;
+      if (cancelled || !navigator.onLine || offlineWorkSyncInFlightRef.current) return;
       try {
         await automaticSyncHandlerRef.current();
         state.attempts = 0;
@@ -1005,7 +1014,10 @@ export default function App() {
       } catch (error) {
         const retryable = Boolean(error && typeof error === 'object' && 'retryable' in error &&
           (error as { retryable?: unknown }).retryable === true);
-        if (!retryable || cancelled) return;
+        if (!retryable || cancelled) {
+          if (!cancelled && error instanceof Error) setLocalDatabaseError(error.message);
+          return;
+        }
         state.attempts = Math.min(state.attempts + 1, 8);
         const delayMs = Math.min(1000 * (2 ** (state.attempts - 1)), 120000);
         clearRetry();
