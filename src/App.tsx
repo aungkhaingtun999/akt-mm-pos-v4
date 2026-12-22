@@ -232,6 +232,26 @@ export default function App() {
         throw new Error(res.status >= 500 ? 'Server is temporarily unavailable.' : 'Failed to load workspace data.');
       }
       const json = (await res.json()) as BootstrapPayload;
+      const activeLocal = localDatabaseRef.current;
+      const currentUser = json.currentUser;
+      if (activeLocal && currentUser &&
+          currentUser.tenantId === activeLocal.identity.tenantId &&
+          currentUser.id === activeLocal.identity.actorId &&
+          ['store_owner', 'manager', 'cashier'].includes(currentUser.role)) {
+        const snapshot = {
+          tenantId: activeLocal.identity.tenantId,
+          actorId: activeLocal.identity.actorId,
+          role: currentUser.role as 'store_owner' | 'manager' | 'cashier',
+          fetchedAt: new Date().toISOString(),
+          payload: json as unknown as Record<string, unknown>,
+        };
+        const snapshotWrite = localSnapshotWriteQueue.current
+          .catch(() => undefined)
+          .then(() => saveLocalBootstrapSnapshot(activeLocal.client, activeLocal.identity, snapshot));
+        localSnapshotWriteQueue.current = snapshotWrite;
+        await snapshotWrite;
+        if (localDatabaseRef.current?.client === activeLocal.client) setLocalSnapshotStatus('saved');
+      }
       bootstrapSourceRef.current = 'server';
       setBootstrapSource('server');
       setBootstrapOfflineEligible(false);
