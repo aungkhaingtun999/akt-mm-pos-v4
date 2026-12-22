@@ -30,6 +30,22 @@ const LOCAL_SCHEMA = `
     PRIMARY KEY (tenant_id, aggregate_type, aggregate_id)
   );
 
+  CREATE TABLE IF NOT EXISTS local_pending_records (
+    tenant_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    aggregate_type TEXT NOT NULL,
+    aggregate_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    local_revision INTEGER NOT NULL CHECK (local_revision > 0),
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, device_id, actor_id, aggregate_type, aggregate_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS local_pending_records_actor_idx
+    ON local_pending_records (tenant_id, device_id, actor_id, updated_at);
+
   CREATE TABLE IF NOT EXISTS local_sync_outbox (
     event_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -71,6 +87,43 @@ function parsePayload(value: unknown): unknown {
 export async function initializeLocalPosSchema(client: OpfsSqliteWorkerClient): Promise<void> {
   await client.exec(LOCAL_SCHEMA);
   await client.exec("UPDATE local_sync_outbox SET status = 'pending' WHERE status = 'in_flight'");
+  // Migrate unaccepted records out of the shared accepted-data table. This is
+  // safe to repeat and preserves each pending row's original actor/device scope.
+  await client.exec('BEGIN IMMEDIATE');
+  try {
+    await client.exec(
+      `INSERT INTO local_pending_records
+        (tenant_id, device_id, actor_id, aggregate_type, aggregate_id, payload_json,
+         local_revision, is_deleted, updated_at)
+       SELECT r.tenant_id, o.device_id, o.actor_id, r.aggregate_type, r.aggregate_id,
+              r.payload_json, r.local_revision, r.is_deleted, r.updated_at
+       FROM local_pos_records r
+       JOIN local_sync_outbox o
+         ON o.tenant_id = r.tenant_id
+        AND o.aggregate_type = r.aggregate_type
+        AND o.aggregate_id = r.aggregate_id
+       WHERE o.status = 'pending'
+       ON CONFLICT (tenant_id, device_id, actor_id, aggregate_type, aggregate_id)
+       DO UPDATE SET payload_json = excluded.payload_json,
+                     local_revision = excluded.local_revision,
+                     is_deleted = excluded.is_deleted,
+                     updated_at = excluded.updated_at`,
+    );
+    await client.exec(
+      `DELETE FROM local_pos_records
+       WHERE EXISTS (
+         SELECT 1 FROM local_sync_outbox o
+         WHERE o.tenant_id = local_pos_records.tenant_id
+           AND o.aggregate_type = local_pos_records.aggregate_type
+           AND o.aggregate_id = local_pos_records.aggregate_id
+           AND o.status = 'pending'
+       )`,
+    );
+    await client.exec('COMMIT');
+  } catch (error) {
+    try { await client.exec('ROLLBACK'); } catch { /* preserve original failure */ }
+    throw error;
+  }
 }
 
 /**
@@ -123,16 +176,19 @@ async function commitLocalMutationInternal<TPayload>(
     }
 
     await client.exec(
-      `INSERT INTO local_pos_records
-        (tenant_id, aggregate_type, aggregate_id, payload_json, local_revision, is_deleted, updated_at)
-       VALUES (?, ?, ?, ?, 1, ?, ?)
-       ON CONFLICT (tenant_id, aggregate_type, aggregate_id) DO UPDATE SET
+      `INSERT INTO local_pending_records
+        (tenant_id, device_id, actor_id, aggregate_type, aggregate_id, payload_json,
+         local_revision, is_deleted, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+       ON CONFLICT (tenant_id, device_id, actor_id, aggregate_type, aggregate_id) DO UPDATE SET
          payload_json = excluded.payload_json,
-         local_revision = local_pos_records.local_revision + 1,
+         local_revision = local_pending_records.local_revision + 1,
          is_deleted = excluded.is_deleted,
          updated_at = excluded.updated_at`,
       [
         event.tenantId,
+        event.deviceId,
+        event.actorId,
         event.aggregateType,
         event.aggregateId,
         payloadJson,
@@ -202,6 +258,34 @@ export async function getLocalRecord<TPayload = unknown>(
      FROM local_pos_records
      WHERE tenant_id = ? AND aggregate_type = ? AND aggregate_id = ?`,
     [tenantId, aggregateType, aggregateId],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    tenantId: String(row.tenant_id),
+    aggregateType: row.aggregate_type as SyncEvent['aggregateType'],
+    aggregateId: String(row.aggregate_id),
+    payload: parsePayload(row.payload_json) as TPayload,
+    localRevision: Number(row.local_revision),
+    deleted: Number(row.is_deleted) === 1,
+    updatedAt: String(row.updated_at),
+  };
+}
+
+/** Read a private unaccepted local record only for its authenticated actor/device. */
+export async function getLocalPendingRecord<TPayload = unknown>(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  aggregateType: SyncEvent['aggregateType'],
+  aggregateId: string,
+): Promise<LocalPosRecord<TPayload> | null> {
+  const rows = await client.select<SqlRow>(
+    `SELECT tenant_id, aggregate_type, aggregate_id, payload_json,
+            local_revision, is_deleted, updated_at
+     FROM local_pending_records
+     WHERE tenant_id = ? AND device_id = ? AND actor_id = ?
+       AND aggregate_type = ? AND aggregate_id = ?`,
+    [identity.tenantId, identity.deviceId, identity.actorId, aggregateType, aggregateId],
   );
   const row = rows[0];
   if (!row) return null;
