@@ -8,7 +8,8 @@ export type SyncAggregateType =
   | 'staff'
   | 'table'
   | 'approval_request'
-  | 'customer_credit';
+  | 'customer_credit'
+  | 'held_ticket';
 
 export type SyncOperation = 'create' | 'update' | 'delete';
 
@@ -57,7 +58,7 @@ export function validateSyncEvent(event: SyncEvent): void {
   requiredText(event.deviceId, 'Device ID');
   requiredText(event.actorId, 'Actor ID');
   requiredText(event.aggregateId, 'Aggregate ID');
-  if (!['order', 'stock_movement', 'product', 'customer', 'shift', 'expense', 'staff', 'table', 'approval_request', 'customer_credit'].includes(event.aggregateType)) {
+  if (!['order', 'stock_movement', 'product', 'customer', 'shift', 'expense', 'staff', 'table', 'approval_request', 'customer_credit', 'held_ticket'].includes(event.aggregateType)) {
     throw new Error('Unsupported sync aggregate type.');
   }
   if (!['create', 'update', 'delete'].includes(event.operation)) {
