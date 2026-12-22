@@ -164,13 +164,6 @@ try {
     response.url().endsWith('/api/bootstrap') && response.request().method() === 'GET');
   const automaticSyncResponsePromise = page.waitForResponse((response) =>
     response.url().endsWith('/api/orders') && response.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Continue' }).click();
-  assert.equal((await post401Bootstrap).status(), 200, 'Fresh login after a 401 should succeed.');
-  const post401PendingPanel = page.getByRole('region', { name: 'Pending offline checkouts' });
-  await post401PendingPanel.getByText(checkoutRequestId, { exact: true }).waitFor({ timeout: 15000 });
-
-  // Automatic reconnect replay uses the existing server checkout validator.
-  // The server must create one canonical Order and return a receipt.
   const beforeServerSyncDb = JSON.parse(await readFile(dbFile, 'utf8'));
   const beforeServerSyncOrders = beforeServerSyncDb.orders.length;
   const beforeServerSyncProduct = beforeServerSyncDb.products.find((product) => product.id === offlineProduct.id);
@@ -181,6 +174,13 @@ try {
   const beforeServerSyncSaleLedger = beforeServerSyncDb.itemLedger.filter((entry) =>
     entry.productId === offlineProduct.id && entry.variantId === offlineProduct.variants[0].id && entry.type === 'sale'
   ).length;
+  await page.getByRole('button', { name: 'Continue' }).click();
+  assert.equal((await post401Bootstrap).status(), 200, 'Fresh login after a 401 should succeed.');
+  const post401PendingPanel = page.getByRole('region', { name: 'Pending offline checkouts' });
+  await post401PendingPanel.getByText(checkoutRequestId, { exact: true }).waitFor({ timeout: 15000 });
+
+  // Automatic reconnect replay uses the existing server checkout validator.
+  // The server must create one canonical Order and return a receipt.
   // The app automatically retries the durable intent after authenticated reconnection.
   const syncResponse = await automaticSyncResponsePromise;
   assert.equal(syncResponse.status(), 201, 'First server replay must create a validated Order.');
