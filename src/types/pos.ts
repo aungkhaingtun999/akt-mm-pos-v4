@@ -545,6 +545,20 @@ export interface StaffSignInIdentityMapping {
   revokedAt?: string;
 }
 
+export interface TenantSyncChange {
+  tenantId: string;
+  revision: number;
+  eventId: string;
+  aggregateType: 'order' | 'stock_movement' | 'product' | 'customer' | 'shift' | 'expense' | 'staff' | 'table' | 'approval_request' | 'customer_credit' | 'held_ticket';
+  aggregateId: string;
+  operation: 'create' | 'update' | 'delete';
+  actorId: string;
+  actorRole: OperatorRole;
+  occurredAt: string;
+  payload: unknown;
+  payloadFingerprint?: string;
+}
+
 export interface PosDatabase {
   tenants: Tenant[];
   locations?: BranchLocation[];
@@ -573,6 +587,9 @@ export interface PosDatabase {
   adminAuditLogs: AdminAuditLog[];
   rentalInvoices: RentalInvoice[];
   platformConfig: PlatformConfig;
+  /** Private, tenant-scoped accepted change feed for offline device downsync. */
+  tenantSyncRevisions?: Record<string, number>;
+  tenantSyncChanges?: TenantSyncChange[];
 }
 
 export const PLAN_CATALOG: Record<PlanTier, PlanDefinition> = {

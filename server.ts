@@ -14,6 +14,7 @@ import { createServer as createViteServer } from 'vite';
 import { createInitialDatabase } from './server/seed.ts';
 import { getOrderStatusMutationError } from './server/order-status-guard.ts';
 import { resolveCheckoutReplay } from './server/checkout-idempotency.ts';
+import { appendTenantSyncChange, readTenantSyncChanges } from './server/tenant-sync.ts';
 import { resolveRefundUnitCostMmk } from './server/refund-cost.ts';
 import { applyApprovedStockDelta, canReviewInventoryApproval, canSubmitInventoryApproval, getDirectCatalogMutationBlock, getInventoryApprovalReviewError, hasApprovalSnapshotConflict } from './server/inventory-approval-guard.ts';
 import { validateVariantIdentityUniqueness } from './server/inventory-identity-guard.ts';
@@ -69,6 +70,7 @@ import type {
   RestaurantTable,
   StaffMember,
   StaffPermissions,
+  ShiftSession,
   Tenant,
   TenantFeatureFlags,
   TenantStatus,
@@ -367,6 +369,8 @@ function ensureDb(): PosDatabase {
       adminAuditLogs: parsed.adminAuditLogs || seed.adminAuditLogs,
       rentalInvoices: parsed.rentalInvoices || seed.rentalInvoices,
       platformConfig,
+      tenantSyncRevisions: parsed.tenantSyncRevisions && typeof parsed.tenantSyncRevisions === 'object' ? parsed.tenantSyncRevisions : {},
+      tenantSyncChanges: Array.isArray(parsed.tenantSyncChanges) ? parsed.tenantSyncChanges : [],
     };
 
     if (!Array.isArray(parsed.inventoryBatches)) {
@@ -2405,6 +2409,111 @@ export async function startServer() {
     }
   });
 
+  app.get('/api/sync/changes', (req: AuthenticatedRequest, res) => {
+    const db = ensureDb();
+    const auth = requireAuth(req, res, db);
+    if (!auth) return;
+    if (!assertCustomerStoreOperator(auth, res)) return;
+    const tenantId = auth.tenantId;
+    if (!tenantId || !db.tenants.some((tenant) => tenant.id === tenantId)) {
+      res.status(403).json({ error: 'An authenticated tenant staff account is required for sync downlink.' });
+      return;
+    }
+    const cursorRaw = typeof req.query.cursor === 'string' ? req.query.cursor : '0';
+    const limitRaw = typeof req.query.limit === 'string' ? req.query.limit : '100';
+    if (!/^\d+$/.test(cursorRaw) || !/^\d+$/.test(limitRaw)) {
+      res.status(400).json({ error: 'Sync cursor and page size must be non-negative whole numbers.' });
+      return;
+    }
+    const cursor = Number(cursorRaw);
+    const limit = Number(limitRaw);
+    let page;
+    try {
+      page = readTenantSyncChanges(db, tenantId, cursor, limit);
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid sync cursor.' });
+      return;
+    }
+    const projected = sanitizeDatabaseForUser(db, auth, Boolean(getEnvSuperAdminPassword()));
+    const changes = page.changes.map((change) => {
+      const isTenantScopedDelete = change.operation === 'delete' &&
+        Boolean(change.payload) && typeof change.payload === 'object' &&
+        (change.payload as { tenantId?: string; id?: string }).tenantId === tenantId &&
+        (change.payload as { id?: string }).id === change.aggregateId;
+      if (change.aggregateType === 'order') {
+        const order = projected.orders.find((item) => item.id === change.aggregateId);
+        return order ? { ...change, payload: order } : null;
+      }
+      if (change.aggregateType === 'product') {
+        if (change.operation === 'delete') {
+          if (!isTenantScopedDelete) return null;
+          const tombstoneDb = {
+            ...db,
+            products: [...db.products.filter((item) => item.id !== change.aggregateId), change.payload as Product],
+          } as PosDatabase;
+          const deletedProduct = sanitizeDatabaseForUser(
+            tombstoneDb, auth, Boolean(getEnvSuperAdminPassword()),
+          ).products.find((item) => item.id === change.aggregateId);
+          return deletedProduct ? { ...change, payload: deletedProduct } : null;
+        }
+        const product = projected.products.find((item) => item.id === change.aggregateId);
+        return product ? { ...change, payload: product } : null;
+      }
+      if (change.aggregateType === 'customer') {
+        if (change.operation === 'delete') {
+          if (!isTenantScopedDelete) return null;
+          const tombstoneDb = {
+            ...db,
+            customers: [...db.customers.filter((item) => item.id !== change.aggregateId), change.payload as Customer],
+          } as PosDatabase;
+          const deletedCustomer = sanitizeDatabaseForUser(
+            tombstoneDb, auth, Boolean(getEnvSuperAdminPassword()),
+          ).customers.find((item) => item.id === change.aggregateId);
+          return deletedCustomer ? { ...change, payload: deletedCustomer } : null;
+        }
+        const customer = projected.customers.find((item) => item.id === change.aggregateId);
+        return customer ? { ...change, payload: customer } : null;
+      }
+      if (change.aggregateType === 'customer_credit') {
+        const transaction = projected.creditTransactions.find((item) => item.id === change.aggregateId);
+        return transaction ? { ...change, payload: transaction } : null;
+      }
+      if (change.aggregateType === 'expense') {
+        const expense = projected.expenses.find((item) => item.id === change.aggregateId);
+        return expense ? { ...change, payload: expense } : null;
+      }
+      if (change.aggregateType === 'held_ticket') {
+        if (change.operation === 'delete') return isTenantScopedDelete ? change : null;
+        const ticket = projected.heldTickets.find((item) => item.id === change.aggregateId);
+        return ticket ? { ...change, payload: ticket } : null;
+      }
+      if (change.aggregateType === 'shift') {
+        const shift = projected.shifts.find((item) => item.id === change.aggregateId);
+        return shift ? { ...change, payload: shift } : null;
+      }
+      if (change.aggregateType === 'table') {
+        if (change.operation === 'delete') return isTenantScopedDelete ? change : null;
+        const table = projected.tables.find((item) => item.id === change.aggregateId);
+        return table ? { ...change, payload: table } : null;
+      }
+      if (change.aggregateType === 'approval_request') {
+        const approval = projected.inventoryApprovalRequests.find((item) => item.id === change.aggregateId);
+        if (!approval || (!canReviewInventoryApproval(auth) && approval.makerId !== auth.id)) return null;
+        return { ...change, payload: approval };
+      }
+      if (change.aggregateType === 'stock_movement') return change;
+      return null;
+    }).filter((change): change is NonNullable<typeof change> => change !== null);
+    res.json({
+      tenantId,
+      changes,
+      nextCursor: page.nextCursor,
+      latestRevision: page.latestRevision,
+      hasMore: page.hasMore,
+      supportedAggregates: ['order', 'product', 'stock_movement', 'customer', 'shift', 'table', 'approval_request', 'customer_credit', 'expense', 'held_ticket'],
+    });
+  });
+
   app.get('/api/bootstrap', (req: AuthenticatedRequest, res) => {
     const db = ensureDb();
     const auth = requireAuth(req, res, db);
@@ -2972,7 +3081,7 @@ export async function startServer() {
       res.status(403).json({ error: 'Maker permission required to submit catalog or inventory changes.' });
       return;
     }
-    const body = req.body as { action?: InventoryApprovalRequest['action']; tenantId?: string; productId?: string; summary?: string; payload?: Record<string, unknown> };
+    const body = req.body as { action?: InventoryApprovalRequest['action']; tenantId?: string; productId?: string; summary?: string; payload?: Record<string, unknown>; syncEventId?: string };
     const actions: InventoryApprovalRequest['action'][] = ['product_create', 'product_update', 'product_delete', 'bulk_import', 'stock_adjustment', 'ledger_entry', 'pricing_rule_upsert', 'bulk_price_update'];
     if (!body.action || !actions.includes(body.action) || !body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) {
       res.status(400).json({ error: 'A supported action and object payload are required.' });
@@ -2985,6 +3094,32 @@ export async function startServer() {
     const tenant = db.tenants.find((item) => item.id === tenantId);
     if (!tenant) { res.status(404).json({ error: 'Store tenant not found.' }); return; }
     if (!assertTenantAccess(auth, tenant.id, res)) return;
+    const syncEventId = typeof body.syncEventId === 'string' && body.syncEventId.trim()
+      ? body.syncEventId.trim()
+      : crypto.randomUUID();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+      res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+    }
+    const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+      action: body.action, tenantId: tenant.id, productId: body.productId || payload.productId,
+      summary: String(body.summary || `${body.action.replaceAll('_', ' ')} request`).trim().slice(0, 240),
+      payload,
+    })).digest('hex');
+    const previousChange = (db.tenantSyncChanges || []).find(
+      (change) => change.tenantId === tenant.id && change.eventId === syncEventId,
+    );
+    if (previousChange) {
+      if (previousChange.payloadFingerprint !== requestFingerprint) {
+        res.status(409).json({ error: 'Sync event ID was already used with different inventory approval details.' }); return;
+      }
+      const previousRequest = (db.inventoryApprovalRequests || []).find((item) => item.id === previousChange.aggregateId);
+      if (!previousRequest) { res.status(409).json({ error: 'Previously accepted inventory approval request is no longer available.' }); return; }
+      res.status(200).json({
+        request: previousRequest, idempotentReplay: true,
+        syncReceipt: { eventId: syncEventId, tenantId: tenant.id, acceptedRevision: previousChange.revision },
+      });
+      return;
+    }
     if (db.platformConfig?.maintenanceReadOnly) { res.status(403).json({ error: 'Platform is currently in global read-only maintenance mode.' }); return; }
     if (tenant.status === 'suspended') { res.status(403).json({ error: 'Store subscription is suspended.' }); return; }
     if (productId && (!product || product.tenantId !== tenant.id)) { res.status(404).json({ error: 'Product not found in this tenant.' }); return; }
@@ -3185,8 +3320,13 @@ export async function startServer() {
     }
     db.inventoryApprovalRequests.unshift(request);
     recordAudit(db, req, { tenantId: tenant.id, tenantName: tenant.name, action: 'Inventory Approval Requested', detail: `${request.summary} (${request.id}) submitted by ${auth.name}.` });
+    const acceptedChange = appendTenantSyncChange(db, {
+      tenantId: tenant.id, eventId: syncEventId, aggregateType: 'approval_request',
+      aggregateId: request.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+      occurredAt: request.createdAt, payload: request, payloadFingerprint: requestFingerprint,
+    });
     saveDb(db);
-    res.status(201).json({ request });
+    res.status(201).json({ request, syncReceipt: { eventId: acceptedChange.eventId, tenantId: tenant.id, acceptedRevision: acceptedChange.revision } });
   });
 
   app.get('/api/inventory-approvals', (req: AuthenticatedRequest, res) => {
@@ -3344,6 +3484,47 @@ export async function startServer() {
         tenantName: tenant?.name || approval.tenantId,
         action: body.decision === 'approve' ? 'Inventory Approval Approved' : 'Inventory Approval Rejected',
         detail: `${approval.id} ${body.decision} by ${auth.name}. ${reviewNote.slice(0, 300)}`,
+      });
+    }
+    const approvalChangeEventId = `${approval.id}:review:${reviewedAt}`;
+    appendTenantSyncChange(nextDb, {
+      tenantId: approval.tenantId, eventId: approvalChangeEventId, aggregateType: 'approval_request',
+      aggregateId: approval.id, operation: 'update', actorId: auth.id, actorRole: auth.role,
+      occurredAt: reviewedAt, payload: nextApproval,
+    });
+    const changedProducts = nextDb.products.filter((candidate) => {
+      const previous = db.products.find((item) => item.id === candidate.id && item.tenantId === candidate.tenantId);
+      return candidate.tenantId === approval.tenantId && (!previous || JSON.stringify(previous) !== JSON.stringify(candidate));
+    });
+    for (const product of changedProducts) {
+      appendTenantSyncChange(nextDb, {
+        tenantId: approval.tenantId, eventId: `${approvalChangeEventId}:product:${product.id}`,
+        aggregateType: 'product', aggregateId: product.id, operation: db.products.some((item) => item.id === product.id) ? 'update' : 'create',
+        actorId: auth.id, actorRole: auth.role, occurredAt: reviewedAt, payload: product,
+      });
+    }
+    const removedProducts = db.products.filter((previous) =>
+      previous.tenantId === approval.tenantId && !nextDb.products.some((candidate) => candidate.id === previous.id)
+    );
+    for (const product of removedProducts) {
+      appendTenantSyncChange(nextDb, {
+        tenantId: approval.tenantId, eventId: `${approvalChangeEventId}:product-delete:${product.id}`,
+        aggregateType: 'product', aggregateId: product.id, operation: 'delete',
+        actorId: auth.id, actorRole: auth.role, occurredAt: reviewedAt,
+        payload: { id: product.id, tenantId: product.tenantId },
+      });
+    }
+    const previousLedgerIds = new Set(db.itemLedger.map((entry) => entry.id));
+    for (const entry of nextDb.itemLedger.filter((item) => item.tenantId === approval.tenantId && !previousLedgerIds.has(item.id))) {
+      appendTenantSyncChange(nextDb, {
+        tenantId: approval.tenantId, eventId: `${approvalChangeEventId}:stock:${entry.id}`,
+        aggregateType: 'stock_movement', aggregateId: entry.id, operation: 'create',
+        actorId: auth.id, actorRole: auth.role, occurredAt: entry.createdAt || reviewedAt,
+        payload: {
+          productId: entry.productId, variantId: entry.variantId, quantityDelta: entry.qtyDelta,
+          balanceAfter: entry.balanceAfter, referenceId: entry.referenceId, ledgerEntryId: entry.id,
+          makerId: approval.makerId, checkerId: auth.id,
+        },
       });
     }
     saveDb(nextDb);
@@ -4024,6 +4205,7 @@ export async function startServer() {
     const body = req.body as {
       tenantId?: string;
       checkoutRequestId?: string;
+      shiftId?: string | null;
       customerId?: string;
       customerName?: string;
       customerPhone?: string;
@@ -4037,10 +4219,12 @@ export async function startServer() {
       splitDigitalMmk?: number;
       upfrontPaidMmk?: number;
       discountMmk?: number;
+      expectedTotalMmk?: number;
       items?: Array<{
         productId: string;
         variantId: string;
         quantity: number;
+        expectedUnitPriceMmk?: number;
         modifiers?: Array<{ groupName: string; optionLabel: string; extraMmk: number }>;
         note?: string;
       }>;
@@ -4064,11 +4248,12 @@ export async function startServer() {
     const requestFingerprint = JSON.stringify({
       tenantId: body.tenantId, customerId: body.customerId, customerName: body.customerName,
       customerPhone: body.customerPhone, customerAddress: body.customerAddress,
-      tableId: body.tableId, serviceType: body.serviceType,
+      tableId: body.tableId, serviceType: body.serviceType, shiftId: body.shiftId,
       paymentMethod: body.paymentMethod, paymentReferenceNo: body.paymentReferenceNo,
       cashTenderedMmk: body.cashTenderedMmk,
       splitCashMmk: body.splitCashMmk, splitDigitalMmk: body.splitDigitalMmk,
-      upfrontPaidMmk: body.upfrontPaidMmk, discountMmk: body.discountMmk, items: body.items,
+      upfrontPaidMmk: body.upfrontPaidMmk, discountMmk: body.discountMmk,
+      expectedTotalMmk: body.expectedTotalMmk, items: body.items,
     });
     const replay = resolveCheckoutReplay(db.orders, tenant.id, requestId, requestFingerprint);
     if (replay.kind === 'conflict') {
@@ -4076,9 +4261,55 @@ export async function startServer() {
       return;
     }
     if (replay.kind === 'replay') {
-      res.status(200).json({ order: replay.order, idempotentReplay: true });
+      const acceptedChange = (db.tenantSyncChanges || []).find(
+        (change) => change.tenantId === tenant.id && change.eventId === requestId,
+      ) || (() => {
+        const originalActor = db.staff.find((member) => member.id === replay.order.cashierId && member.tenantId === tenant.id);
+        return appendTenantSyncChange(db, {
+          tenantId: tenant.id, eventId: requestId, aggregateType: 'order', aggregateId: replay.order.id,
+          operation: 'create', actorId: replay.order.cashierId || auth.id, actorRole: originalActor?.role || auth.role,
+          occurredAt: replay.order.createdAt, payload: replay.order,
+        });
+      })();
+      saveDb(db);
+      res.status(200).json({ order: replay.order, idempotentReplay: true, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: acceptedChange.revision } });
       return;
     }
+    // A supplied shiftId is the cashier's checkout-time snapshot. Never silently
+    // attach a delayed offline sale to a different shift that happens to be open now.
+    let checkoutShift: ShiftSession | undefined;
+    if (body.shiftId === null) {
+      checkoutShift = undefined;
+    } else if (typeof body.shiftId === 'string') {
+      if (!body.shiftId.trim()) {
+        res.status(400).json({ error: 'Checkout shift ID cannot be empty.' });
+        return;
+      }
+      checkoutShift = db.shifts.find((shift) =>
+        shift.id === body.shiftId && shift.tenantId === tenant.id &&
+        shift.status === 'open' &&
+        (shift.cashierId ? shift.cashierId === auth.id : shift.cashierName === auth.name)
+      );
+      if (!checkoutShift) {
+        res.status(409).json({
+          error: 'The cash shift recorded when this checkout was created is no longer open or does not belong to this staff account. The checkout remains pending for manual shift reconciliation; it will not be moved to another shift.',
+          code: 'CHECKOUT_SHIFT_CONFLICT',
+        });
+        return;
+      }
+    } else if (body.shiftId === undefined) {
+      // Compatibility for older online clients. New POS clients always send
+      // an explicit shift ID or null; legacy pending offline intents are
+      // blocked by the client until their original shift is reviewed.
+      checkoutShift = db.shifts.find((shift) =>
+        shift.tenantId === tenant.id && shift.status === 'open' &&
+        (shift.cashierId === auth.id || (!shift.cashierId && shift.cashierName === auth.name))
+      );
+    } else {
+      res.status(400).json({ error: 'Checkout shift ID must be a string or null.' });
+      return;
+    }
+
     if ((body.discountMmk || 0) > 0 && !hasPermission(auth, 'applyDiscount')) {
       res.status(403).json({ error: 'Your role does not have permission to apply discounts.' });
       return;
@@ -4196,6 +4427,18 @@ export async function startServer() {
         return;
       }
       const unitPriceMmk = roundMmk(pricing.unitPriceMmk + modExtra);
+      if (reqItem.expectedUnitPriceMmk !== undefined) {
+        if (typeof reqItem.expectedUnitPriceMmk !== 'number' || !Number.isFinite(reqItem.expectedUnitPriceMmk) || reqItem.expectedUnitPriceMmk < 0) {
+          res.status(400).json({ error: 'Expected checkout unit price is invalid.' });
+          return;
+        }
+        if (roundMmk(reqItem.expectedUnitPriceMmk) !== unitPriceMmk) {
+          res.status(409).json({
+            error: `Selling price changed for ${product.title} (${variant.title}). Review the current price before syncing this checkout.`,
+          });
+          return;
+        }
+      }
       const minimumUnitPriceMmk = pricing.minimumSellingPriceMmk ?? 0;
       if (unitPriceMmk < minimumUnitPriceMmk) {
         res.status(400).json({ error: 'Selected price including modifiers is below the minimum selling price.' });
@@ -4236,6 +4479,18 @@ export async function startServer() {
     const taxablePortion = Math.max(0, netTotalAfterDiscount - exemptSubtotalMmk);
     const taxMmk = Math.round((taxablePortion * tenant.taxRatePercent) / 100);
     const totalMmk = netTotalAfterDiscount + taxMmk;
+    if (body.expectedTotalMmk !== undefined) {
+      if (typeof body.expectedTotalMmk !== 'number' || !Number.isFinite(body.expectedTotalMmk) || body.expectedTotalMmk < 0) {
+        res.status(400).json({ error: 'Expected checkout total is invalid.' });
+        return;
+      }
+      if (roundMmk(body.expectedTotalMmk) !== roundMmk(totalMmk)) {
+        res.status(409).json({
+          error: 'Checkout total changed after this offline checkout was saved. Review the current total and obtain customer approval before syncing.',
+        });
+        return;
+      }
+    }
     const paymentMethod: PaymentMethod = body.paymentMethod || 'cash';
 
     const cleanPhone = body.customerPhone?.trim();
@@ -4394,7 +4649,6 @@ export async function startServer() {
       }
     }
 
-    const openShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
     const newOrder: Order = {
       id: orderId,
       checkoutRequestId: requestId,
@@ -4404,7 +4658,7 @@ export async function startServer() {
       salesChannelId: tenant.salesChannelId,
       cashierId: auth.id,
       cashierName: auth.name,
-      shiftId: openShift?.id,
+      shiftId: checkoutShift?.id,
       customerId: linkedCustomerId,
       customerName: cleanName || (table ? `${table.label} Guest` : 'Walk-in Customer'),
       customerPhone: cleanPhone || undefined,
@@ -4438,30 +4692,83 @@ export async function startServer() {
       table.activeOrderId = newOrder.id;
     }
 
-    if (openShift) {
-      openShift.orderCount += 1;
+    if (checkoutShift) {
+      checkoutShift.orderCount += 1;
       if (paymentMethod === 'cash') {
-        openShift.cashSalesMmk += totalMmk;
-        openShift.expectedCashMmk += totalMmk;
+        checkoutShift.cashSalesMmk += totalMmk;
+        checkoutShift.expectedCashMmk += totalMmk;
       } else if (paymentMethod === 'split') {
         const cashPart = Math.round(body.splitCashMmk || 0);
         const digitalPart = Math.max(0, totalMmk - cashPart);
-        openShift.cashSalesMmk += cashPart;
-        openShift.digitalSalesMmk += digitalPart;
-        openShift.expectedCashMmk += cashPart;
+        checkoutShift.cashSalesMmk += cashPart;
+        checkoutShift.digitalSalesMmk += digitalPart;
+        checkoutShift.expectedCashMmk += cashPart;
       } else if (paymentMethod === 'credit') {
         const cashUpfront = upfrontPaidMmk || 0;
         const creditPortion = creditDueMmk || 0;
-        openShift.cashSalesMmk += cashUpfront;
-        openShift.expectedCashMmk += cashUpfront;
-        openShift.creditSalesMmk = (openShift.creditSalesMmk || 0) + creditPortion;
+        checkoutShift.cashSalesMmk += cashUpfront;
+        checkoutShift.expectedCashMmk += cashUpfront;
+        checkoutShift.creditSalesMmk = (checkoutShift.creditSalesMmk || 0) + creditPortion;
       } else {
-        openShift.digitalSalesMmk += totalMmk;
+        checkoutShift.digitalSalesMmk += totalMmk;
       }
     }
 
+    const acceptedChange = appendTenantSyncChange(db, {
+      tenantId: tenant.id, eventId: requestId, aggregateType: 'order', aggregateId: newOrder.id,
+      operation: 'create', actorId: auth.id, actorRole: auth.role,
+      occurredAt: newOrder.createdAt, payload: newOrder,
+    });
+    // Publish the accepted order and every related shared-state mutation in the
+    // same persisted database snapshot. Replays are deduplicated by stable event IDs.
+    for (const productId of [...new Set(lineItems.map((item) => item.productId))]) {
+      const product = db.products.find((item) => item.id === productId && item.tenantId === tenant.id);
+      if (product) {
+        appendTenantSyncChange(db, {
+          tenantId: tenant.id, eventId: `${requestId}:product:${product.id}`,
+          aggregateType: 'product', aggregateId: product.id, operation: 'update',
+          actorId: auth.id, actorRole: auth.role, occurredAt: newOrder.createdAt, payload: product,
+        });
+      }
+    }
+    for (const line of lineItems) {
+      const product = db.products.find((item) => item.id === line.productId && item.tenantId === tenant.id);
+      const variant = product?.variants.find((item) => item.id === line.variantId);
+      if (product && variant) {
+        appendTenantSyncChange(db, {
+          tenantId: tenant.id, eventId: `${requestId}:stock:${line.id}`,
+          aggregateType: 'stock_movement', aggregateId: `${newOrder.id}:${line.id}`,
+          operation: 'create', actorId: auth.id, actorRole: auth.role,
+          occurredAt: newOrder.createdAt,
+          payload: {
+            productId: product.id, variantId: variant.id, quantityDelta: -line.quantity,
+            balanceAfter: variant.inventoryQty, referenceId: displayId, orderId: newOrder.id,
+            orderLineId: line.id, actorId: auth.id,
+          },
+        });
+      }
+    }
+    if (linkedCustomerId) {
+      const changedCustomer = db.customers.find((item) => item.id === linkedCustomerId && item.tenantId === tenant.id);
+      if (changedCustomer) appendTenantSyncChange(db, {
+        tenantId: tenant.id, eventId: `${requestId}:customer:${changedCustomer.id}`,
+        aggregateType: 'customer', aggregateId: changedCustomer.id, operation: 'update',
+        actorId: auth.id, actorRole: auth.role, occurredAt: newOrder.createdAt, payload: changedCustomer,
+      });
+    }
+    if (checkoutShift) appendTenantSyncChange(db, {
+      tenantId: tenant.id, eventId: `${requestId}:shift:${checkoutShift.id}`,
+      aggregateType: 'shift', aggregateId: checkoutShift.id, operation: 'update',
+      actorId: auth.id, actorRole: auth.role, occurredAt: newOrder.createdAt, payload: checkoutShift,
+    });
+    if (table) appendTenantSyncChange(db, {
+      tenantId: tenant.id, eventId: `${requestId}:table:${table.id}`,
+      aggregateType: 'table', aggregateId: table.id, operation: 'update',
+      actorId: auth.id, actorRole: auth.role, occurredAt: newOrder.createdAt, payload: table,
+    });
+
     saveDb(db);
-    res.status(201).json({ order: newOrder });
+    res.status(201).json({ order: newOrder, syncReceipt: { eventId: requestId, tenantId: tenant.id, acceptedRevision: acceptedChange.revision } });
   });
 
   // Detailed Full / Partial Refund & Exchange Processing
@@ -4734,11 +5041,12 @@ export async function startServer() {
       }
     }
 
+    let affectedShift: ShiftSession | undefined;
     if (settlement === 'cash') {
-      const openShift = db.shifts.find((s) => s.tenantId === order.tenantId && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
-      if (openShift) {
-        openShift.expectedCashMmk = Math.max(0, openShift.expectedCashMmk - refundAmountMmk);
-        openShift.refundCashMmk = (openShift.refundCashMmk || 0) + refundAmountMmk;
+      affectedShift = db.shifts.find((s) => s.tenantId === order.tenantId && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
+      if (affectedShift) {
+        affectedShift.expectedCashMmk = Math.max(0, affectedShift.expectedCashMmk - refundAmountMmk);
+        affectedShift.refundCashMmk = (affectedShift.refundCashMmk || 0) + refundAmountMmk;
       }
     } else if (settlement === 'credit_offset' && order.customerId) {
       const cust = db.customers.find((c) => c.id === order.customerId && c.tenantId === order.tenantId);
@@ -4794,6 +5102,31 @@ export async function startServer() {
     };
     db.refundIdempotencyRecords.push(receipt);
 
+    const refundEventBase = `refund:${order.id}:${idempotencyKey}`;
+    appendTenantSyncChange(db, {
+      tenantId: order.tenantId,
+      eventId: `${refundEventBase}:order`,
+      aggregateType: 'order',
+      aggregateId: order.id,
+      operation: 'update',
+      actorId: auth.id,
+      actorRole: auth.role,
+      occurredAt: order.refundedAt,
+      payload: order,
+      payloadFingerprint: requestFingerprint,
+    });
+    if (affectedShift) appendTenantSyncChange(db, {
+      tenantId: order.tenantId,
+      eventId: `${refundEventBase}:shift:${affectedShift.id}`,
+      aggregateType: 'shift',
+      aggregateId: affectedShift.id,
+      operation: 'update',
+      actorId: auth.id,
+      actorRole: auth.role,
+      occurredAt: order.refundedAt,
+      payload: affectedShift,
+    });
+
     saveDb(db);
     res.json({ order, refundAmountMmk, replayed: false });
   });
@@ -4809,7 +5142,44 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, order.tenantId, res)) return;
-    const body = req.body as { kitchenStatus?: KitchenStatus; status?: OrderStatus };
+    const body = req.body as {
+      kitchenStatus?: KitchenStatus;
+      status?: OrderStatus;
+      baseKitchenStatus?: KitchenStatus;
+      syncEventId?: string;
+    };
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId) ||
+          !body.kitchenStatus || !body.baseKitchenStatus ||
+          !['pending', 'preparing', 'ready', 'served'].includes(body.kitchenStatus) ||
+          !['pending', 'preparing', 'ready', 'served'].includes(body.baseKitchenStatus)) {
+        res.status(400).json({ error: 'Kitchen status sync requires a UUID, base status, and target status.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        orderId: order.id, tenantId: order.tenantId,
+        baseKitchenStatus: body.baseKitchenStatus, kitchenStatus: body.kitchenStatus,
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === order.tenantId && change.eventId === syncEventId
+      );
+      if (previous) {
+        if (previous.aggregateType !== 'order' || previous.actorId !== auth.id ||
+            previous.aggregateId !== order.id || previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Kitchen status event ID was reused with different details, domain, or actor.' }); return;
+        }
+        res.status(200).json({
+          order, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: order.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+      if ((order.kitchenStatus || 'pending') !== body.baseKitchenStatus) {
+        res.status(409).json({ error: `Kitchen status changed on another device (expected ${body.baseKitchenStatus}, current ${order.kitchenStatus || 'pending'}). Review before retrying.` });
+        return;
+      }
+    }
 
     // Refunds and exchanges must use the dedicated endpoint so refundedItems,
     // settlement, permissions, and stock restocking are processed exactly once.
@@ -4840,8 +5210,25 @@ export async function startServer() {
       });
     }
 
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: order.tenantId, eventId: syncEventId, aggregateType: 'order',
+        aggregateId: order.id, operation: 'update', actorId: auth.id, actorRole: auth.role,
+        occurredAt: new Date().toISOString(), payload: order, payloadFingerprint: requestFingerprint,
+      });
+      if (body.kitchenStatus === 'served' && order.tableId) {
+        const servedTable = db.tables.find((item) => item.id === order.tableId && item.tenantId === order.tenantId);
+        if (servedTable) appendTenantSyncChange(db, {
+          tenantId: order.tenantId, eventId: `${syncEventId}:table:${servedTable.id}`,
+          aggregateType: 'table', aggregateId: servedTable.id, operation: 'update',
+          actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: servedTable,
+        });
+      }
+      syncReceipt = { eventId: syncEventId, tenantId: order.tenantId, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.json({ order });
+    res.json({ order, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.patch('/api/tables/:id', (req: AuthenticatedRequest, res) => {
@@ -4855,7 +5242,42 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, table.tenantId, res)) return;
-    const body = req.body as { status?: 'available' | 'occupied' | 'billing'; label?: string; seats?: number };
+    const body = req.body as {
+      status?: 'available' | 'occupied' | 'billing';
+      label?: string;
+      seats?: number;
+      baseStatus?: 'available' | 'occupied' | 'billing';
+      syncEventId?: string;
+    };
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId) ||
+          !body.status || !body.baseStatus) {
+        res.status(400).json({ error: 'Table status sync requires a UUID, base status, and target status.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        tableId: table.id, tenantId: table.tenantId, baseStatus: body.baseStatus, status: body.status,
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === table.tenantId && change.eventId === syncEventId
+      );
+      if (previous) {
+        if (previous.aggregateType !== 'table' || previous.actorId !== auth.id ||
+            previous.aggregateId !== table.id || previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Table status event ID was reused with different details, domain, or actor.' }); return;
+        }
+        res.status(200).json({
+          table, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: table.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+      if (table.status !== body.baseStatus) {
+        res.status(409).json({ error: `Table status changed on another device (expected ${body.baseStatus}, current ${table.status}). Review before retrying.` });
+        return;
+      }
+    }
     if (body.status && ['available', 'occupied', 'billing'].includes(body.status)) {
       table.status = body.status;
       if (body.status === 'available') {
@@ -4864,8 +5286,17 @@ export async function startServer() {
     }
     if (body.label?.trim()) table.label = body.label.trim();
     if (typeof body.seats === 'number' && body.seats > 0) table.seats = Math.round(body.seats);
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: table.tenantId, eventId: syncEventId, aggregateType: 'table',
+        aggregateId: table.id, operation: 'update', actorId: auth.id, actorRole: auth.role,
+        occurredAt: new Date().toISOString(), payload: table, payloadFingerprint: requestFingerprint,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: table.tenantId, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.json({ table });
+    res.json({ table, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.post('/api/tables', (req: AuthenticatedRequest, res) => {
@@ -4889,15 +5320,27 @@ export async function startServer() {
       return;
     }
     const newTable: RestaurantTable = {
-      id: `tbl_${Date.now()}`,
+      id: `tbl_${crypto.randomUUID()}`,
       tenantId: tenant.id,
       label: body.label.trim(),
       seats: Math.max(1, Math.round(body.seats || 4)),
       status: 'available',
     };
     db.tables.push(newTable);
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: tenant.id, eventId: `table-create:${newTable.id}`,
+      aggregateType: 'table', aggregateId: newTable.id, operation: 'create',
+      actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: newTable,
+    });
+    recordAudit(db, req, {
+      tenantId: tenant.id, tenantName: tenant.name,
+      action: 'Restaurant Table Created', detail: `Created table ${newTable.label} (${newTable.id}).`,
+    });
     saveDb(db);
-    res.status(201).json({ table: newTable });
+    res.status(201).json({
+      table: newTable,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: tenant.id, acceptedRevision: syncChange.revision },
+    });
   });
 
   app.delete('/api/tables/:id', (req: AuthenticatedRequest, res) => {
@@ -4915,9 +5358,28 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, db.tables[idx].tenantId, res)) return;
+    const removedTable = db.tables[idx];
+    if (removedTable.status !== 'available' || removedTable.activeOrderId) {
+      res.status(409).json({ error: 'Only an available table with no active order can be removed.' });
+      return;
+    }
     db.tables.splice(idx, 1);
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: removedTable.tenantId,
+      eventId: `table-delete:${removedTable.id}:${crypto.randomUUID()}`,
+      aggregateType: 'table', aggregateId: removedTable.id, operation: 'delete',
+      actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: removedTable,
+    });
+    recordAudit(db, req, {
+      tenantId: removedTable.tenantId,
+      tenantName: db.tenants.find((tenant) => tenant.id === removedTable.tenantId)?.name || removedTable.tenantId,
+      action: 'Restaurant Table Removed', detail: `Removed table ${removedTable.label} (${removedTable.id}).`,
+    });
     saveDb(db);
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: removedTable.tenantId, acceptedRevision: syncChange.revision },
+    });
   });
 
   // Held Tickets (Park / Recall Bills)
@@ -4935,14 +5397,44 @@ export async function startServer() {
       serviceType?: 'dine_in' | 'takeaway';
       discountMmk?: number;
       items?: CartItem[];
+      syncEventId?: string;
     };
     if (!body.tenantId || !body.items || body.items.length === 0) {
       res.status(400).json({ error: 'Held ticket requires tenant and at least one item.' });
       return;
     }
     if (!assertTenantAccess(auth, body.tenantId, res)) return;
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+        res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        tenantId: body.tenantId, label: body.label?.trim() || body.customerName?.trim() || 'Held Ticket',
+        customerName: body.customerName?.trim() || 'Walk-in Customer', customerPhone: body.customerPhone?.trim() || undefined,
+        tableId: body.tableId || undefined, serviceType: body.serviceType,
+        discountMmk: Math.max(0, Math.round(body.discountMmk || 0)), items: body.items,
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === body.tenantId && change.eventId === syncEventId
+      );
+      if (previous) {
+        if (previous.aggregateType !== 'held_ticket' || previous.actorId !== auth.id ||
+            previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Held ticket sync event ID was reused with different details, domain, or actor.' }); return;
+        }
+        const existingTicket = db.heldTickets.find((item) => item.id === previous.aggregateId);
+        if (!existingTicket) { res.status(409).json({ error: 'Previously accepted held ticket is unavailable.' }); return; }
+        res.status(200).json({
+          ticket: existingTicket, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: body.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+    }
     const ticket: HeldTicket = {
-      id: `hold_${Date.now()}`,
+      id: syncEventId ? `hold_${syncEventId}` : `hold_${Date.now()}`,
       tenantId: body.tenantId,
       label: body.label?.trim() || body.customerName?.trim() || 'Held Ticket',
       customerName: body.customerName?.trim() || 'Walk-in Customer',
@@ -4954,8 +5446,17 @@ export async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.heldTickets.unshift(ticket);
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: body.tenantId, eventId: syncEventId, aggregateType: 'held_ticket',
+        aggregateId: ticket.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+        occurredAt: ticket.createdAt, payload: ticket, payloadFingerprint: requestFingerprint,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: body.tenantId, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.status(201).json({ ticket });
+    res.status(201).json({ ticket, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.delete('/api/held-tickets/:id', (req: AuthenticatedRequest, res) => {
@@ -4969,9 +5470,24 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, db.heldTickets[idx].tenantId, res)) return;
+    const removedTicket = db.heldTickets[idx];
     db.heldTickets.splice(idx, 1);
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: removedTicket.tenantId,
+      eventId: `held-ticket-delete:${removedTicket.id}:${crypto.randomUUID()}`,
+      aggregateType: 'held_ticket', aggregateId: removedTicket.id, operation: 'delete',
+      actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: removedTicket,
+    });
+    recordAudit(db, req, {
+      tenantId: removedTicket.tenantId,
+      tenantName: db.tenants.find((tenant) => tenant.id === removedTicket.tenantId)?.name || removedTicket.tenantId,
+      action: 'Held Ticket Deleted', detail: `Deleted held ticket ${removedTicket.label} (${removedTicket.id}).`,
+    });
     saveDb(db);
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: removedTicket.tenantId, acceptedRevision: syncChange.revision },
+    });
   });
 
   // Customers & Loyalty CRM + Credit Ledger
@@ -4989,15 +5505,44 @@ export async function startServer() {
       notes?: string;
       creditBalanceMmk?: number;
       creditLimitMmk?: number;
+      syncEventId?: string;
     };
     if (!body.tenantId || !body.name?.trim() || !body.phone?.trim()) {
       res.status(400).json({ error: 'Customer name and phone are required.' });
       return;
     }
     if (!assertTenantAccess(auth, body.tenantId, res)) return;
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+        res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        tenantId: body.tenantId, name: body.name.trim(), phone: body.phone.trim(),
+        address: body.address?.trim() || undefined, email: body.email?.trim() || undefined,
+        notes: body.notes?.trim() || undefined, creditBalanceMmk: body.creditBalanceMmk || 0,
+        creditLimitMmk: body.creditLimitMmk,
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === body.tenantId && change.eventId === syncEventId
+      );
+      if (previous) {
+        if (previous.aggregateType !== 'customer' || previous.actorId !== auth.id || previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Customer sync event ID was already used with a different domain, details, or actor.' }); return;
+        }
+        const existingCustomer = db.customers.find((item) => item.id === previous.aggregateId);
+        if (!existingCustomer) { res.status(409).json({ error: 'Previously accepted customer is unavailable.' }); return; }
+        res.status(200).json({
+          customer: existingCustomer, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: body.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+    }
     const initCredit = Math.max(0, Math.round(body.creditBalanceMmk || 0));
     const customer: Customer = {
-      id: `cust_${Date.now()}`,
+      id: syncEventId ? `cust_${syncEventId}` : `cust_${Date.now()}`,
       tenantId: body.tenantId,
       name: body.name.trim(),
       phone: body.phone.trim(),
@@ -5015,8 +5560,9 @@ export async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.customers.unshift(customer);
+    let openingCredit: CreditTransaction | undefined;
     if (initCredit > 0) {
-      db.creditTransactions.unshift({
+      openingCredit = {
         id: `ct_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         tenantId: body.tenantId,
         customerId: customer.id,
@@ -5027,10 +5573,26 @@ export async function startServer() {
         note: 'Opening customer credit balance',
         recordedBy: auth.name,
         createdAt: new Date().toISOString(),
+      };
+      db.creditTransactions.unshift(openingCredit);
+    }
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: body.tenantId, eventId: syncEventId, aggregateType: 'customer',
+        aggregateId: customer.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+        occurredAt: customer.createdAt, payload: customer, payloadFingerprint: requestFingerprint,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: body.tenantId, acceptedRevision: accepted.revision };
+      if (openingCredit) appendTenantSyncChange(db, {
+        tenantId: body.tenantId, eventId: `${syncEventId}:opening-credit`,
+        aggregateType: 'customer_credit', aggregateId: openingCredit.id, operation: 'create',
+        actorId: auth.id, actorRole: auth.role, occurredAt: openingCredit.createdAt,
+        payload: openingCredit, payloadFingerprint: `${requestFingerprint}:opening-credit`,
       });
     }
     saveDb(db);
-    res.status(201).json({ customer });
+    res.status(201).json({ customer, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.patch('/api/customers/:id', (req: AuthenticatedRequest, res) => {
@@ -5044,7 +5606,37 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, customer.tenantId, res)) return;
-    const body = req.body as Partial<Customer>;
+    const body = req.body as Partial<Customer> & { syncEventId?: string };
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+        res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+      }
+      const patch = {
+        name: body.name, phone: body.phone, address: body.address,
+        email: body.email, notes: body.notes, creditLimitMmk: body.creditLimitMmk,
+      };
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        customerId: customer.id, tenantId: customer.tenantId, patch,
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === customer.tenantId && change.eventId === syncEventId
+      );
+      if (previous) {
+        if (previous.aggregateType !== 'customer' || previous.actorId !== auth.id || previous.aggregateId !== customer.id ||
+            previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Customer update sync event ID was already used with a different domain, details, or actor.' }); return;
+        }
+        const currentCustomer = db.customers.find((item) => item.id === customer.id);
+        if (!currentCustomer) { res.status(409).json({ error: 'Previously updated customer is unavailable.' }); return; }
+        res.status(200).json({
+          customer: currentCustomer, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: customer.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+    }
     if (body.name?.trim()) customer.name = body.name.trim();
     if (body.phone?.trim()) customer.phone = body.phone.trim();
     if (body.address !== undefined) customer.address = body.address?.trim() || undefined;
@@ -5059,8 +5651,17 @@ export async function startServer() {
     if (typeof body.creditBalanceMmk === 'number' && body.creditBalanceMmk >= 0) {
       customer.creditBalanceMmk = Math.round(body.creditBalanceMmk);
     }
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: customer.tenantId, eventId: syncEventId, aggregateType: 'customer',
+        aggregateId: customer.id, operation: 'update', actorId: auth.id, actorRole: auth.role,
+        occurredAt: new Date().toISOString(), payload: customer, payloadFingerprint: requestFingerprint,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: customer.tenantId, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.json({ customer });
+    res.json({ customer, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   // Record Customer Credit Repayment or Manual Adjustment
@@ -5075,10 +5676,6 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, customer.tenantId, res)) return;
-    if (db.platformConfig?.maintenanceReadOnly) {
-      res.status(403).json({ error: 'Platform is in global maintenance read-only mode.' });
-      return;
-    }
 
     const body = req.body as {
       type?: 'repayment' | 'credit_sale' | 'manual_adjustment';
@@ -5086,11 +5683,43 @@ export async function startServer() {
       deltaSign?: 1 | -1;
       paymentChannel?: 'cash' | 'kbzpay' | 'wavepay' | 'bank_transfer';
       note?: string;
+      syncEventId?: string;
     };
 
     const actionType =
       body.type === 'credit_sale' || body.type === 'manual_adjustment' ? body.type : 'repayment';
     const amt = Math.round(Number(body.amountMmk) || 0);
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+        res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        customerId: customer.id, tenantId: customer.tenantId, type: actionType,
+        amountMmk: amt, deltaSign: body.deltaSign === -1 ? -1 : 1,
+        paymentChannel: body.paymentChannel || 'cash', note: body.note?.trim() || '',
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === customer.tenantId && change.eventId === syncEventId
+      );
+      if (previous) {
+        if (previous.aggregateType !== 'customer_credit' || previous.actorId !== auth.id || previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Credit sync event ID was already used with a different domain, details, or actor.' }); return;
+        }
+        const transaction = db.creditTransactions.find((item) => item.id === previous.aggregateId);
+        if (!transaction) { res.status(409).json({ error: 'Previously accepted credit transaction is unavailable.' }); return; }
+        res.status(200).json({
+          customer, transaction, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: customer.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+    }
+    if (db.platformConfig?.maintenanceReadOnly) {
+      res.status(403).json({ error: 'Platform is in global maintenance read-only mode.' });
+      return;
+    }
     if (amt <= 0) {
       res.status(400).json({ error: 'Amount must be greater than 0 MMK.' });
       return;
@@ -5117,6 +5746,11 @@ export async function startServer() {
         if (openShift) {
           openShift.expectedCashMmk += amt;
           openShift.creditCollectedCashMmk = (openShift.creditCollectedCashMmk || 0) + amt;
+          if (syncEventId) appendTenantSyncChange(db, {
+            tenantId: customer.tenantId, eventId: `${syncEventId}:shift:${openShift.id}`,
+            aggregateType: 'shift', aggregateId: openShift.id, operation: 'update',
+            actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: openShift,
+          });
         }
       }
       const tx: CreditTransaction = {
@@ -5139,8 +5773,22 @@ export async function startServer() {
         action: 'Credit Repayment Collected',
         detail: `${customer.name} paid ${amt.toLocaleString()} Ks via ${channel}; bal ${customer.creditBalanceMmk.toLocaleString()} Ks.`,
       });
+      let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+      if (syncEventId && requestFingerprint) {
+        const accepted = appendTenantSyncChange(db, {
+          tenantId: customer.tenantId, eventId: syncEventId, aggregateType: 'customer_credit',
+          aggregateId: tx.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+          occurredAt: tx.createdAt, payload: tx, payloadFingerprint: requestFingerprint,
+        });
+        appendTenantSyncChange(db, {
+          tenantId: customer.tenantId, eventId: `${syncEventId}:customer`,
+          aggregateType: 'customer', aggregateId: customer.id, operation: 'update',
+          actorId: auth.id, actorRole: auth.role, occurredAt: tx.createdAt, payload: customer,
+        });
+        syncReceipt = { eventId: syncEventId, tenantId: customer.tenantId, acceptedRevision: accepted.revision };
+      }
       saveDb(db);
-      res.status(201).json({ customer, transaction: tx });
+      res.status(201).json({ customer, transaction: tx, ...(syncReceipt ? { syncReceipt } : {}) });
       return;
     }
 
@@ -5176,8 +5824,22 @@ export async function startServer() {
       action: 'Credit Balance Adjusted',
       detail: `${customer.name} ${sign > 0 ? '+' : '-'}${amt.toLocaleString()} Ks -> bal ${customer.creditBalanceMmk.toLocaleString()} Ks.`,
     });
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: customer.tenantId, eventId: syncEventId, aggregateType: 'customer_credit',
+        aggregateId: tx.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+        occurredAt: tx.createdAt, payload: tx, payloadFingerprint: requestFingerprint,
+      });
+      appendTenantSyncChange(db, {
+        tenantId: customer.tenantId, eventId: `${syncEventId}:customer`,
+        aggregateType: 'customer', aggregateId: customer.id, operation: 'update',
+        actorId: auth.id, actorRole: auth.role, occurredAt: tx.createdAt, payload: customer,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: customer.tenantId, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.status(201).json({ customer, transaction: tx });
+    res.status(201).json({ customer, transaction: tx, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.delete('/api/customers/:id', (req: AuthenticatedRequest, res) => {
@@ -5196,10 +5858,37 @@ export async function startServer() {
     }
     if (!assertTenantAccess(auth, db.customers[idx].tenantId, res)) return;
     const removedCust = db.customers[idx];
+    const hasCreditHistory = (db.creditTransactions || []).some((transaction) =>
+      transaction.tenantId === removedCust.tenantId && transaction.customerId === removedCust.id
+    );
+    const hasOrderHistory = db.orders.some((order) =>
+      order.tenantId === removedCust.tenantId && order.customerId === removedCust.id
+    );
+    const hasLoyaltyHistory = (removedCust.loyaltyPoints || 0) > 0 ||
+      (removedCust.totalSpentMmk || 0) > 0 || (removedCust.visitCount || 0) > 0;
+    if ((removedCust.creditBalanceMmk || 0) > 0 || hasCreditHistory || hasOrderHistory || hasLoyaltyHistory) {
+      res.status(409).json({
+        error: 'Customer has credit, loyalty, or transaction history and cannot be deleted. Preserve the customer record; use an approved archive workflow instead.',
+      });
+      return;
+    }
     db.customers.splice(idx, 1);
-    db.creditTransactions = db.creditTransactions.filter((ct) => ct.customerId !== removedCust.id);
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: removedCust.tenantId,
+      eventId: `customer-delete:${removedCust.id}:${crypto.randomUUID()}`,
+      aggregateType: 'customer', aggregateId: removedCust.id, operation: 'delete',
+      actorId: auth.id, actorRole: auth.role, occurredAt: new Date().toISOString(), payload: removedCust,
+    });
+    recordAudit(db, req, {
+      tenantId: removedCust.tenantId,
+      tenantName: db.tenants.find((tenant) => tenant.id === removedCust.tenantId)?.name || removedCust.tenantId,
+      action: 'Customer Deleted', detail: `Deleted customer ${removedCust.name} (${removedCust.id}) with no transaction history.`,
+    });
     saveDb(db);
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: removedCust.tenantId, acceptedRevision: syncChange.revision },
+    });
   });
 
   // Operating Expenses / Cash-Out Ledger
@@ -5218,6 +5907,7 @@ export async function startServer() {
       title?: string;
       amountMmk?: number;
       paidFromCashDrawer?: boolean;
+      syncEventId?: string;
     };
     const tenant = db.tenants.find((t) => t.id === body.tenantId);
     if (!tenant) {
@@ -5225,6 +5915,33 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, tenant.id, res)) return;
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+        res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        tenantId: tenant.id, category: body.category || 'other', title: body.title?.trim(),
+        amountMmk: Math.round(Number(body.amountMmk) || 0), paidFromCashDrawer: Boolean(body.paidFromCashDrawer),
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === tenant.id && change.eventId === syncEventId
+      );
+      if (previous) {
+        if (previous.aggregateType !== 'expense' || previous.actorId !== auth.id ||
+            previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Expense sync event ID was already used with a different domain, details, or actor.' }); return;
+        }
+        const existingExpense = db.expenses.find((item) => item.id === previous.aggregateId);
+        if (!existingExpense) { res.status(409).json({ error: 'Previously accepted expense is unavailable.' }); return; }
+        res.status(200).json({
+          expense: existingExpense, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: tenant.id, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+    }
     if (!body.title?.trim() || typeof body.amountMmk !== 'number' || body.amountMmk <= 0) {
       res.status(400).json({ error: 'Expense description and valid amount are required.' });
       return;
@@ -5233,7 +5950,7 @@ export async function startServer() {
     const paidFromDrawer = Boolean(body.paidFromCashDrawer);
 
     const expense: ExpenseRecord = {
-      id: `exp_${Date.now()}`,
+      id: syncEventId ? `exp_${syncEventId}` : `exp_${Date.now()}`,
       tenantId: tenant.id,
       category: body.category || 'other',
       title: body.title.trim(),
@@ -5244,15 +5961,30 @@ export async function startServer() {
     };
     db.expenses.unshift(expense);
 
+    let affectedShift: ShiftSession | undefined;
     if (paidFromDrawer) {
-      const openShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
-      if (openShift) {
-        openShift.expectedCashMmk = Math.max(0, openShift.expectedCashMmk - amt);
+      affectedShift = db.shifts.find((s) => s.tenantId === tenant.id && s.status === 'open' && (s.cashierId === auth.id || (!s.cashierId && s.cashierName === auth.name)));
+      if (affectedShift) {
+        affectedShift.expectedCashMmk = Math.max(0, affectedShift.expectedCashMmk - amt);
       }
     }
 
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: tenant.id, eventId: syncEventId, aggregateType: 'expense',
+        aggregateId: expense.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+        occurredAt: expense.createdAt, payload: expense, payloadFingerprint: requestFingerprint,
+      });
+      if (affectedShift) appendTenantSyncChange(db, {
+        tenantId: tenant.id, eventId: `${syncEventId}:shift:${affectedShift.id}`,
+        aggregateType: 'shift', aggregateId: affectedShift.id, operation: 'update',
+        actorId: auth.id, actorRole: auth.role, occurredAt: expense.createdAt, payload: affectedShift,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: tenant.id, acceptedRevision: accepted.revision };
+    }
     saveDb(db);
-    res.status(201).json({ expense });
+    res.status(201).json({ expense, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.delete('/api/expenses/:id', (req: AuthenticatedRequest, res) => {
@@ -5296,14 +6028,21 @@ export async function startServer() {
       res.status(400).json({ error: 'You already have an open shift for this store. Another cashier may have their own active shift.' });
       return;
     }
-    const opening = Math.max(0, Math.round(body.openingCashMmk || 0));
+    const hasOpeningCash = Object.prototype.hasOwnProperty.call(body, 'openingCashMmk');
+    const openingInput = hasOpeningCash ? body.openingCashMmk : 0;
+    if (typeof openingInput !== 'number' || !Number.isFinite(openingInput) || openingInput < 0) {
+      res.status(400).json({ error: 'Opening cash must be a finite non-negative MMK amount.' });
+      return;
+    }
+    const opening = Math.round(openingInput);
+    const openedAt = new Date().toISOString();
     const newShift = {
-      id: `shf_${Date.now()}`,
+      id: `shf_${crypto.randomUUID()}`,
       tenantId: tenant.id,
       cashierId: auth.id,
       cashierName: auth.name,
       status: 'open' as const,
-      openedAt: new Date().toISOString(),
+      openedAt,
       openingCashMmk: opening,
       cashSalesMmk: 0,
       digitalSalesMmk: 0,
@@ -5311,8 +6050,28 @@ export async function startServer() {
       orderCount: 0,
     };
     db.shifts.unshift(newShift);
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: tenant.id,
+      eventId: `shift-open:${newShift.id}`,
+      aggregateType: 'shift',
+      aggregateId: newShift.id,
+      operation: 'create',
+      actorId: auth.id,
+      actorRole: auth.role,
+      occurredAt: openedAt,
+      payload: newShift,
+    });
+    recordAudit(db, req, {
+      tenantId: tenant.id,
+      tenantName: tenant.name,
+      action: 'Cash Shift Opened',
+      detail: `Opened cash shift ${newShift.id} with opening float ${opening} MMK.`,
+    });
     saveDb(db);
-    res.status(201).json({ shift: newShift });
+    res.status(201).json({
+      shift: newShift,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: tenant.id, acceptedRevision: syncChange.revision },
+    });
   });
 
   app.post('/api/shifts/:id/close', (req: AuthenticatedRequest, res) => {
@@ -5330,19 +6089,69 @@ export async function startServer() {
       return;
     }
     if (!assertTenantAccess(auth, shift.tenantId, res)) return;
-    if (shift.status === 'closed') {
-      res.status(400).json({ error: 'Shift is already closed.' });
+    const body = req.body as { actualCashMmk?: number };
+    const hasActualCash = Object.prototype.hasOwnProperty.call(body, 'actualCashMmk');
+    const actualInput = hasActualCash ? body.actualCashMmk : shift.expectedCashMmk;
+    if (typeof actualInput !== 'number' || !Number.isFinite(actualInput) || actualInput < 0) {
+      res.status(400).json({ error: 'Closing cash count must be a finite non-negative MMK amount.' });
       return;
     }
-    const body = req.body as { actualCashMmk?: number };
-    const actual = Math.max(0, Math.round(body.actualCashMmk ?? shift.expectedCashMmk));
+    if (typeof shift.expectedCashMmk !== 'number' || !Number.isFinite(shift.expectedCashMmk) || shift.expectedCashMmk < 0) {
+      res.status(409).json({ error: 'Stored expected cash is invalid. Manual reconciliation is required; the shift was not closed.' });
+      return;
+    }
+    const actual = Math.round(actualInput);
+    if (shift.status === 'closed') {
+      const previousClose = (db.tenantSyncChanges || [])
+        .filter((change) => change.tenantId === shift.tenantId &&
+          change.aggregateType === 'shift' && change.aggregateId === shift.id &&
+          change.operation === 'update' && change.actorId === auth.id &&
+          change.eventId.startsWith(`shift-close:${shift.id}:`))
+        .sort((a, b) => b.revision - a.revision)[0];
+      const acceptedClose = previousClose?.payload as { status?: string; actualCashMmk?: number } | undefined;
+      if (previousClose && acceptedClose?.status === 'closed' && acceptedClose.actualCashMmk === actual) {
+        res.json({
+          shift,
+          idempotentReplay: true,
+          syncReceipt: {
+            eventId: previousClose.eventId,
+            tenantId: shift.tenantId,
+            acceptedRevision: previousClose.revision,
+          },
+        });
+        return;
+      }
+      res.status(409).json({ error: 'Shift is already closed. A different closing count or actor cannot replace the accepted reconciliation.' });
+      return;
+    }
+    const closedAt = new Date().toISOString();
     shift.status = 'closed';
-    shift.closedAt = new Date().toISOString();
+    shift.closedAt = closedAt;
     shift.actualCashMmk = actual;
     shift.varianceMmk = actual - shift.expectedCashMmk;
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: shift.tenantId,
+      eventId: `shift-close:${shift.id}:${crypto.randomUUID()}`,
+      aggregateType: 'shift',
+      aggregateId: shift.id,
+      operation: 'update',
+      actorId: auth.id,
+      actorRole: auth.role,
+      occurredAt: closedAt,
+      payload: shift,
+    });
+    recordAudit(db, req, {
+      tenantId: shift.tenantId,
+      tenantName: db.tenants.find((tenant) => tenant.id === shift.tenantId)?.name || 'Unknown Tenant',
+      action: 'Cash Shift Closed',
+      detail: `Closed cash shift ${shift.id}; expected ${shift.expectedCashMmk} MMK, counted ${actual} MMK, variance ${shift.varianceMmk} MMK.`,
+    });
 
     saveDb(db);
-    res.json({ shift });
+    res.json({
+      shift,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: shift.tenantId, acceptedRevision: syncChange.revision },
+    });
   });
 
   // RBAC Staff & Password Management

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Boxes,
@@ -57,6 +57,16 @@ import { RentalAdminApp } from './components/RentalAdminApp';
 import { RoleSwitcherModal } from './components/RoleSwitcherModal';
 import { LoginScreen } from './components/LoginScreen';
 import { ReceiptModal } from './components/ReceiptModal';
+import { IndexedDbDeviceIdentityStore } from './lib/indexeddb-device-identity-store';
+import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-device-identity';
+import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
+import { getTenantSyncCursor, initializeLocalPosSchema } from './lib/local-pos-database';
+import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot, saveLocalBootstrapSnapshotWithSyncCursor } from './lib/local-bootstrap-snapshot';
+import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout, recordPendingOfflineCheckoutSyncError, type PendingOfflineCheckout } from './lib/offline-checkout';
+import { acknowledgePendingOfflineInventoryApproval, listPendingOfflineInventoryApprovals, queuePendingOfflineInventoryApproval, type PendingOfflineInventoryApproval } from './lib/offline-inventory-approvals';
+import { acknowledgePendingOfflineCustomerCommand, listPendingOfflineCustomerCommands, queuePendingOfflineCustomerCommand, type OfflineCustomerCommand, type PendingOfflineCustomerCommand } from './lib/offline-customer-commands';
+import { acknowledgePendingOfflineExpense, listPendingOfflineExpenses, queuePendingOfflineExpense, type PendingOfflineExpense } from './lib/offline-expenses';
+import { acknowledgePendingOfflineFloorCommand, listPendingOfflineFloorCommands, queuePendingOfflineFloorCommand, type PendingOfflineFloorCommand } from './lib/offline-floor-commands';
 
 type NavSection =
   | 'pos'
@@ -90,6 +100,23 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [localDatabaseStatus, setLocalDatabaseStatus] = useState<'idle' | 'opening' | 'ready' | 'unavailable'>('idle');
+  const [localDatabaseError, setLocalDatabaseError] = useState<string | null>(null);
+  const [localSnapshotStatus, setLocalSnapshotStatus] = useState<'idle' | 'saving' | 'saved' | 'unavailable'>('idle');
+  const [pendingOfflineCheckouts, setPendingOfflineCheckouts] = useState<PendingOfflineCheckout[]>([]);
+  const [pendingOfflineInventoryApprovals, setPendingOfflineInventoryApprovals] = useState<PendingOfflineInventoryApproval[]>([]);
+  const [pendingOfflineCustomerCommands, setPendingOfflineCustomerCommands] = useState<PendingOfflineCustomerCommand[]>([]);
+  const [pendingOfflineExpenses, setPendingOfflineExpenses] = useState<PendingOfflineExpense[]>([]);
+  const [pendingOfflineFloorCommands, setPendingOfflineFloorCommands] = useState<PendingOfflineFloorCommand[]>([]);
+  const floorSyncInFlightRef = useRef(false);
+  const expenseSyncInFlightRef = useRef(false);
+  const customerCommandSyncInFlightRef = useRef(false);
+  const inventoryApprovalSyncInFlightRef = useRef(false);
+  const offlineWorkSyncInFlightRef = useRef(false);
+  const localDatabaseRef = useRef<{ client: OpfsSqliteWorkerClient; identity: Awaited<ReturnType<typeof createTenantDatabaseIdentity>> } | null>(null);
+  const localSnapshotWriteQueue = useRef<Promise<void>>(Promise.resolve());
+  const pendingSyncInFlightRef = useRef(false);
+  const automaticSyncStateRef = useRef<{ attempts: number; timer: number | null }>({ attempts: 0, timer: null });
 
   const [urlStoreId] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
@@ -102,6 +129,9 @@ export default function App() {
   const [approvalsError, setApprovalsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [bootstrapOfflineEligible, setBootstrapOfflineEligible] = useState(false);
+  const [bootstrapSource, setBootstrapSource] = useState<'none' | 'server' | 'cache'>('none');
+  const bootstrapSourceRef = useRef<'none' | 'server' | 'cache'>('none');
 
   const [activeTenantId, setActiveTenantId] = useState<string>(urlStoreId || 'ten_mingalar_mart');
   const [activeSection, setActiveSection] = useState<NavSection>('pos');
@@ -172,6 +202,9 @@ export default function App() {
 
   const handleSignOut = useCallback(async () => {
     const tok = authToken;
+    bootstrapSourceRef.current = 'none';
+    setBootstrapSource('none');
+    setBootstrapOfflineEligible(false);
     setAuthToken(null);
     setAuthUser(null);
     setData(null);
@@ -186,23 +219,62 @@ export default function App() {
     await fetchAuthStatus();
   }, [authToken, fetchAuthStatus]);
 
-  const fetchBootstrap = useCallback(async () => {
-    if (!authToken) return;
+  const fetchBootstrap = useCallback(async (syncCursorToCommit?: number, quiet = false): Promise<boolean> => {
+    if (!authToken) return false;
+    let allowCachedFallback = true;
     try {
       setLoadError(null);
-      setLoading(true);
+      setBootstrapOfflineEligible(false);
+      if (!quiet) setLoading(true);
       const res = await fetch('/api/bootstrap', {
         headers: { Authorization: `Bearer ${authToken}` },
       });
       if (res.status === 401) {
+        allowCachedFallback = false;
+        bootstrapSourceRef.current = 'none';
+        setBootstrapSource('none');
+        setBootstrapOfflineEligible(false);
         setAuthToken(null);
         setAuthUser(null);
         setData(null);
         await fetchAuthStatus();
-        return;
+        return false;
       }
-      if (!res.ok) throw new Error('Failed to load workspace data.');
+      if (!res.ok) {
+        if (res.status < 500) allowCachedFallback = false;
+        throw new Error(res.status >= 500 ? 'Server is temporarily unavailable.' : 'Failed to load workspace data.');
+      }
       const json = (await res.json()) as BootstrapPayload;
+      const activeLocal = localDatabaseRef.current;
+      const currentUser = json.currentUser;
+      if (syncCursorToCommit !== undefined && !activeLocal) {
+        throw new Error('Cannot commit a tenant sync cursor without the active local SQLite database.');
+      }
+      if (activeLocal && currentUser &&
+          currentUser.tenantId === activeLocal.identity.tenantId &&
+          currentUser.id === activeLocal.identity.actorId &&
+          ['store_owner', 'manager', 'cashier'].includes(currentUser.role)) {
+        const snapshot = {
+          tenantId: activeLocal.identity.tenantId,
+          actorId: activeLocal.identity.actorId,
+          role: currentUser.role as 'store_owner' | 'manager' | 'cashier',
+          fetchedAt: new Date().toISOString(),
+          payload: json as unknown as Record<string, unknown>,
+        };
+        const snapshotWrite = localSnapshotWriteQueue.current
+          .catch(() => undefined)
+          .then(() => syncCursorToCommit === undefined
+            ? saveLocalBootstrapSnapshot(activeLocal.client, activeLocal.identity, snapshot)
+            : saveLocalBootstrapSnapshotWithSyncCursor(activeLocal.client, activeLocal.identity, snapshot, syncCursorToCommit));
+        localSnapshotWriteQueue.current = snapshotWrite;
+        await snapshotWrite;
+        if (localDatabaseRef.current?.client === activeLocal.client) setLocalSnapshotStatus('saved');
+      } else if (syncCursorToCommit !== undefined) {
+        throw new Error('Server bootstrap identity does not match the active local tenant/staff account.');
+      }
+      bootstrapSourceRef.current = 'server';
+      setBootstrapSource('server');
+      setBootstrapOfflineEligible(false);
       setData(json);
       if (json.currentUser) {
         setAuthUser(json.currentUser);
@@ -210,18 +282,416 @@ export default function App() {
       setActiveTenantId((prev) =>
         json.tenants.some((t) => t.id === prev) ? prev : json.tenants[0]?.id || ''
       );
+      return true;
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to connect to server.');
+      setBootstrapOfflineEligible(allowCachedFallback);
+      if (bootstrapSourceRef.current !== 'cache') {
+        setLoadError(err instanceof Error ? err.message : 'Unable to connect to server.');
+      }
+      return false;
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   }, [authToken, fetchAuthStatus]);
+
+  const pullTenantSyncChanges = useCallback(async (): Promise<boolean> => {
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || authUser.role === 'super_admin' ||
+        localDatabaseStatus !== 'ready' || !active ||
+        active.identity.tenantId !== authUser.tenantId ||
+        active.identity.actorId !== authUser.id) return false;
+
+    let cursor = await getTenantSyncCursor(active.client, active.identity);
+    let nextCursor = cursor;
+    let latestRevision = cursor;
+    let hasMore = true;
+    let pages = 0;
+    let hasVisibleChanges = false;
+
+    while (hasMore && pages < 20) {
+      const response = await fetch(`/api/sync/changes?cursor=${nextCursor}&limit=200`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (response.status === 401) {
+        await fetchBootstrap(undefined, true);
+        return false;
+      }
+      if (!response.ok) throw new Error(`Tenant sync downlink failed (HTTP ${response.status}).`);
+      const page = await response.json() as {
+        tenantId?: string;
+        changes?: unknown[];
+        nextCursor?: number;
+        latestRevision?: number;
+        hasMore?: boolean;
+      };
+      if (page.tenantId !== active.identity.tenantId ||
+          !Number.isSafeInteger(page.nextCursor) || (page.nextCursor as number) < nextCursor ||
+          !Number.isSafeInteger(page.latestRevision) || (page.latestRevision as number) < 0 ||
+          !Array.isArray(page.changes)) {
+        throw new Error('Tenant sync downlink returned an invalid tenant scope, cursor, or change page.');
+      }
+      if (page.hasMore && page.nextCursor === nextCursor) {
+        throw new Error('Tenant sync downlink cursor did not advance while more changes remain.');
+      }
+      nextCursor = page.nextCursor as number;
+      latestRevision = page.latestRevision as number;
+      hasVisibleChanges ||= page.changes.length > 0;
+      hasMore = page.hasMore === true;
+      pages += 1;
+    }
+
+    // A restored server database can legitimately have an older revision than
+    // this device. Refresh the authenticated snapshot before resetting cursor.
+    if (latestRevision < cursor) {
+      if (!await fetchBootstrap(latestRevision, true)) return false;
+      nextCursor = latestRevision;
+    } else if (hasVisibleChanges || latestRevision > cursor) {
+      // The current application reads shared state from its authenticated
+      // bootstrap snapshot. Refresh that snapshot before committing the cursor.
+      if (!await fetchBootstrap(nextCursor, true)) return false;
+    }
+
+    return true;
+  }, [authToken, authUser, localDatabaseStatus, fetchBootstrap]);
+
+  useEffect(() => {
+    if (!authToken || !authUser || authUser.role === 'super_admin' || localDatabaseStatus !== 'ready') return;
+    let cancelled = false;
+    let running = false;
+    const pull = async () => {
+      if (cancelled || running || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      running = true;
+      try {
+        await pullTenantSyncChanges();
+      } catch (error) {
+        if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Tenant sync downlink failed.');
+      } finally {
+        running = false;
+      }
+    };
+    void pull();
+    const interval = window.setInterval(() => { void pull(); }, 20000);
+    window.addEventListener('online', pull);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      window.removeEventListener('online', pull);
+    };
+  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pullTenantSyncChanges]);
 
   useEffect(() => {
     if (authToken) {
       fetchBootstrap();
     }
   }, [authToken, fetchBootstrap]);
+
+  useEffect(() => {
+    if (!authToken || !authUser || authUser.role === 'super_admin') {
+      localDatabaseRef.current = null;
+      setLocalDatabaseStatus('idle');
+      setLocalDatabaseError(null);
+      setLocalSnapshotStatus('idle');
+      return;
+    }
+
+    let cancelled = false;
+    let opening = false;
+    let closeRequested = false;
+    let closePromise: Promise<void> | null = null;
+    const client = new OpfsSqliteWorkerClient();
+    const closeClient = () => {
+      closeRequested = true;
+      if (opening) return Promise.resolve();
+      if (!closePromise) {
+        closePromise = client.close().catch(() => undefined);
+      }
+      return closePromise;
+    };
+
+    setLocalDatabaseStatus('opening');
+    setLocalDatabaseError(null);
+
+    void (async () => {
+      try {
+        const identityStore = new IndexedDbDeviceIdentityStore();
+        const deviceId = await getOrCreateDeviceId(identityStore);
+        const identity = await createTenantDatabaseIdentity(authUser, deviceId);
+        opening = true;
+        try {
+          await client.open(identity);
+        } finally {
+          opening = false;
+        }
+        if (cancelled || closeRequested) {
+          await closeClient();
+          return;
+        }
+        await initializeLocalPosSchema(client);
+        await initializeLocalBootstrapSnapshotSchema(client);
+        localDatabaseRef.current = { client, identity };
+        await client.exec(
+          'CREATE TABLE IF NOT EXISTS _akt_mm_local_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+        );
+        await client.exec(
+          'INSERT OR REPLACE INTO _akt_mm_local_metadata (key, value) VALUES (?, ?)',
+          ['tenant_id', identity.tenantId],
+        );
+        await client.exec(
+          'INSERT OR REPLACE INTO _akt_mm_local_metadata (key, value) VALUES (?, ?)',
+          ['device_id', identity.deviceId],
+        );
+
+        if (cancelled) {
+          if (localDatabaseRef.current?.client === client) localDatabaseRef.current = null;
+          await closeClient();
+          return;
+        }
+        setLocalDatabaseStatus('ready');
+      } catch (error) {
+        if (localDatabaseRef.current?.client === client) localDatabaseRef.current = null;
+        if (!cancelled) {
+          setLocalDatabaseStatus('unavailable');
+          setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to open local SQLite storage.');
+        }
+        await closeClient();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (localDatabaseRef.current?.client === client) localDatabaseRef.current = null;
+      void closeClient();
+    };
+  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
+    if (localDatabaseStatus !== 'ready' || !authUser || authUser.role === 'super_admin') { setPendingOfflineCheckouts([]); return; }
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) { setPendingOfflineCheckouts([]); return; }
+    let cancelled = false;
+    void listPendingOfflineCheckouts(active.client, active.identity).then((pending) => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) setPendingOfflineCheckouts(pending);
+    }).catch((error: unknown) => {
+      if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to read pending offline checkouts.');
+    });
+    return () => { cancelled = true; };
+  }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
+    if (localDatabaseStatus !== 'ready' || !authUser || authUser.role === 'super_admin') {
+      setPendingOfflineInventoryApprovals([]);
+      return;
+    }
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      setPendingOfflineInventoryApprovals([]);
+      return;
+    }
+    let cancelled = false;
+    void listPendingOfflineInventoryApprovals(active.client, active.identity).then((pending) => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) setPendingOfflineInventoryApprovals(pending);
+    }).catch((error: unknown) => {
+      if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to read pending offline inventory approvals.');
+    });
+    return () => { cancelled = true; };
+  }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
+    if (localDatabaseStatus !== 'ready' || !authUser || authUser.role === 'super_admin') {
+      setPendingOfflineCustomerCommands([]);
+      return;
+    }
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      setPendingOfflineCustomerCommands([]);
+      return;
+    }
+    let cancelled = false;
+    void listPendingOfflineCustomerCommands(active.client, active.identity).then((pending) => {
+      if (cancelled || localDatabaseRef.current?.client !== active.client) return;
+      setPendingOfflineCustomerCommands(pending);
+      setData((previous) => {
+        if (!previous) return previous;
+        let next = previous;
+        for (const item of pending) {
+          const command = item.command;
+          if (command.commandType === 'customer_create') {
+            const customer: Customer = {
+              id: item.aggregateId, ...command.customer,
+              loyaltyPoints: 0, totalSpentMmk: 0, visitCount: 0,
+              creditBalanceMmk: command.customer.creditBalanceMmk || 0,
+              createdAt: item.occurredAt,
+            };
+            next = { ...next, customers: [customer, ...next.customers.filter((entry) => entry.id !== customer.id)] };
+          } else if (command.commandType === 'customer_update') {
+            next = {
+              ...next,
+              customers: next.customers.map((entry) =>
+                entry.id === command.customerId ? { ...entry, ...command.patch } : entry
+              ),
+            };
+          }
+          // Credit intents are deliberately not replayed onto a possibly newer
+          // cached balance: the server revalidates them before accepting.
+        }
+        return next;
+      });
+    }).catch((error: unknown) => {
+      if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to read pending offline customer commands.');
+    });
+    return () => { cancelled = true; };
+  }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
+    if (localDatabaseStatus !== 'ready' || !authUser || authUser.role === 'super_admin') {
+      setPendingOfflineExpenses([]);
+      return;
+    }
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      setPendingOfflineExpenses([]);
+      return;
+    }
+    let cancelled = false;
+    void listPendingOfflineExpenses(active.client, active.identity).then((pending) => {
+      if (cancelled || localDatabaseRef.current?.client !== active.client) return;
+      setPendingOfflineExpenses(pending);
+      setData((previous) => {
+        if (!previous) return previous;
+        const expenses = pending.map((item) => ({
+          id: item.aggregateId, tenantId: item.tenantId, ...item.expense,
+          recordedBy: authUser.name, createdAt: item.occurredAt,
+        }));
+        const pendingIds = new Set(expenses.map((item) => item.id));
+        return { ...previous, expenses: [...expenses, ...previous.expenses.filter((item) => !pendingIds.has(item.id))] };
+      });
+    }).catch((error: unknown) => {
+      if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to read pending offline expenses.');
+    });
+    return () => { cancelled = true; };
+  }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
+    if (localDatabaseStatus !== 'ready' || !authUser || authUser.role === 'super_admin') {
+      setPendingOfflineFloorCommands([]);
+      return;
+    }
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      setPendingOfflineFloorCommands([]);
+      return;
+    }
+    let cancelled = false;
+    void listPendingOfflineFloorCommands(active.client, active.identity).then((pending) => {
+      if (cancelled || localDatabaseRef.current?.client !== active.client) return;
+      setPendingOfflineFloorCommands(pending);
+      setData((previous) => {
+        if (!previous) return previous;
+        let next = previous;
+        for (const item of pending) {
+          const command = item.command;
+          if (command.commandType === 'held_ticket_create') {
+            const ticket: PosDatabase['heldTickets'][number] = {
+              id: item.aggregateId, ...command.ticket, createdAt: item.occurredAt,
+            };
+            next = { ...next, heldTickets: [ticket, ...next.heldTickets.filter((entry) => entry.id !== ticket.id)] };
+          } else if (command.commandType === 'table_status') {
+            next = {
+              ...next,
+              tables: next.tables.map((table) => table.id === command.tableId ? {
+                ...table, status: command.status,
+                ...(command.status === 'available' ? { activeOrderId: undefined } : {}),
+              } : table),
+            };
+          } else if (command.commandType === 'order_kitchen_status') {
+            const order = next.orders.find((entry) => entry.id === command.orderId);
+            next = {
+              ...next,
+              orders: next.orders.map((entry) => entry.id === command.orderId
+                ? { ...entry, kitchenStatus: command.status } : entry),
+              tables: command.status === 'served' && order?.tableId
+                ? next.tables.map((table) => table.id === order.tableId
+                  ? { ...table, status: 'available', activeOrderId: undefined } : table)
+                : next.tables,
+            };
+          }
+        }
+        return next;
+      });
+    }).catch((error: unknown) => {
+      if (!cancelled) setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to read pending offline floor commands.');
+    });
+    return () => { cancelled = true; };
+  }, [localDatabaseStatus, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
+    if (!bootstrapOfflineEligible || !authToken || !authUser || authUser.role === 'super_admin' || localDatabaseStatus !== 'ready') return;
+    const active = localDatabaseRef.current;
+    if (!active || active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) return;
+
+    let cancelled = false;
+    void getLocalBootstrapSnapshot(active.client, active.identity).then((snapshot) => {
+      if (cancelled) return;
+      const cachedUser = snapshot?.payload.currentUser as { id?: unknown; tenantId?: unknown; role?: unknown } | undefined;
+      if (!snapshot || snapshot.role !== authUser.role || cachedUser?.id !== authUser.id ||
+          cachedUser.tenantId !== authUser.tenantId || cachedUser.role !== authUser.role) {
+        throw new Error('No valid cached workspace snapshot exists for this authenticated staff account.');
+      }
+      const cachedData = snapshot.payload as unknown as BootstrapPayload;
+      if (!Array.isArray(cachedData.tenants) || cachedData.tenants.length !== 1 || cachedData.tenants[0]?.id !== authUser.tenantId) {
+        throw new Error('Cached workspace tenant scope is invalid.');
+      }
+      bootstrapSourceRef.current = 'cache';
+      setBootstrapSource('cache');
+      setData(cachedData);
+      setActiveTenantId(authUser.tenantId || '');
+      setLoadError(null);
+      setBootstrapOfflineEligible(false);
+    }).catch((error: unknown) => {
+      if (!cancelled) {
+        setBootstrapOfflineEligible(false);
+        setLoadError(error instanceof Error ? 'Server unavailable; offline cache unavailable: ' + error.message : 'Server unavailable; offline cache unavailable.');
+      }
+    });
+    return () => { cancelled = true; };
+  }, [bootstrapOfflineEligible, data, authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus]);
+
+  useEffect(() => {
+    const active = localDatabaseRef.current;
+    const currentUser = data?.currentUser;
+    if (bootstrapSource !== 'server' || localDatabaseStatus !== 'ready' || !active || !data || !currentUser ||
+        currentUser.role === 'super_admin' ||
+        currentUser.tenantId !== active.identity.tenantId ||
+        currentUser.id !== active.identity.actorId ||
+        !['store_owner', 'manager', 'cashier'].includes(currentUser.role)) {
+      return;
+    }
+
+    let cancelled = false;
+    setLocalSnapshotStatus('saving');
+    const snapshot = {
+      tenantId: active.identity.tenantId,
+      actorId: active.identity.actorId,
+      role: currentUser.role as 'store_owner' | 'manager' | 'cashier',
+      fetchedAt: new Date().toISOString(),
+      payload: data as unknown as Record<string, unknown>,
+    };
+    const write = localSnapshotWriteQueue.current
+      .catch(() => undefined)
+      .then(() => saveLocalBootstrapSnapshot(active.client, active.identity, snapshot));
+    localSnapshotWriteQueue.current = write;
+    void write.then(() => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) {
+        setLocalSnapshotStatus('saved');
+      }
+    }).catch((error: unknown) => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) {
+        setLocalSnapshotStatus('unavailable');
+        setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to save the local bootstrap snapshot.');
+      }
+    });
+    return () => { cancelled = true; };
+  }, [data, localDatabaseStatus, bootstrapSource]);
 
   const activeTenant = useMemo(() => {
     if (!data) return undefined;
@@ -345,14 +815,46 @@ export default function App() {
     summary: string,
     productId?: string,
   ): Promise<InventoryApprovalRequest> => {
-    const res = await fetch('/api/inventory-approvals', {
-      method: 'POST', headers: authHeaders(),
-      body: JSON.stringify({ action, tenantId, productId, summary, payload }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.error || 'Unable to submit approval request.');
-    await fetchInventoryApprovals();
-    return json.request as InventoryApprovalRequest;
+    const syncEventId = crypto.randomUUID();
+    const requestBody = { action, tenantId, productId, summary, payload, syncEventId };
+    try {
+      const res = await fetch('/api/inventory-approvals', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify(requestBody),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status < 500) throw new Error(json.error || 'Unable to submit approval request.');
+        throw Object.assign(new Error(json.error || 'Server is temporarily unavailable.'), { retryable: true });
+      }
+      await fetchInventoryApprovals();
+      return json.request as InventoryApprovalRequest;
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      const active = localDatabaseRef.current;
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          !['store_owner', 'manager', 'cashier'].includes(authUser.role) ||
+          active.identity.tenantId !== tenantId || active.identity.tenantId !== authUser.tenantId ||
+          active.identity.actorId !== authUser.id) {
+        throw error;
+      }
+      const createdAt = new Date().toISOString();
+      const pendingRequest: PendingOfflineInventoryApproval = {
+        requestId: syncEventId, tenantId, action, productId, summary,
+        payload: structuredClone(payload), createdAt,
+      };
+      await queuePendingOfflineInventoryApproval(active.client, active.identity, pendingRequest);
+      setPendingOfflineInventoryApprovals(await listPendingOfflineInventoryApprovals(active.client, active.identity));
+      const localRequest = {
+        id: syncEventId, tenantId, action, status: 'pending',
+        makerId: authUser.id, makerName: authUser.name, makerRole: authUser.role,
+        summary: `[PENDING SYNC] ${summary}`, payload: structuredClone(payload), createdAt,
+      } as InventoryApprovalRequest;
+      setApprovalRequests((previous) => [localRequest, ...previous.filter((item) => item.id !== localRequest.id)]);
+      return localRequest;
+    }
   };
 
   const handleReviewInventoryApproval = async (
@@ -371,6 +873,7 @@ export default function App() {
   const handleCompleteOrder = async (payload: {
     checkoutRequestId: string;
     tenantId: string;
+    shiftId?: string | null;
     customerId?: string;
     customerName: string;
     customerPhone?: string;
@@ -384,43 +887,586 @@ export default function App() {
     splitDigitalMmk?: number;
     upfrontPaidMmk?: number;
     discountMmk: number;
+    expectedTotalMmk?: number;
     items: Array<{
       productId: string;
       variantId: string;
       quantity: number;
+      expectedUnitPriceMmk?: number;
       modifiers: SelectedModifier[];
       note?: string;
     }>;
-  }): Promise<Order> => {
-    const res = await fetch('/api/orders', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Checkout failed.');
-    await fetchBootstrap();
-    return json.order as Order;
+  }): Promise<Order | { kind: 'pending_offline_checkout'; checkoutRequestId: string; createdAt: string }> => {
+    const queueLocally = async (cause: Error) => {
+      const active = localDatabaseRef.current;
+      if (!active || localDatabaseStatus !== 'ready' || !authUser ||
+          !['store_owner', 'manager', 'cashier'].includes(authUser.role) ||
+          active.identity.tenantId !== payload.tenantId ||
+          active.identity.actorId !== authUser.id ||
+          active.identity.tenantId !== authUser.tenantId) {
+        throw new Error(`${cause.message} Local offline checkout storage is not ready for this authenticated tenant and staff account; the cart has not been saved.`);
+      }
+      const createdAt = new Date().toISOString();
+      await queuePendingOfflineCheckout(active.client, active.identity, payload, createdAt);
+      setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+      return { kind: 'pending_offline_checkout' as const, checkoutRequestId: payload.checkoutRequestId, createdAt };
+    };
+
+    try {
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const error = new Error(json.error || 'Checkout failed.');
+        if (res.status >= 500) return await queueLocally(error);
+        throw error;
+      }
+      await fetchBootstrap();
+      return json.order as Order;
+    } catch (error) {
+      if (error instanceof TypeError) {
+        return await queueLocally(new Error('Server connection was lost during checkout.'));
+      }
+      throw error;
+    }
   };
 
+  const handleSyncPendingCheckouts = async (): Promise<Order[]> => {
+    if (pendingSyncInFlightRef.current) {
+      throw new Error('A pending checkout synchronization is already running on this device.');
+    }
+    pendingSyncInFlightRef.current = true;
+    try {
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
+        active.identity.tenantId !== authUser.tenantId ||
+        active.identity.actorId !== authUser.id) {
+      throw new Error('Pending checkout sync requires the same authenticated tenant/staff account and ready local SQLite storage.');
+    }
+
+    const pending = await listPendingOfflineCheckouts(active.client, active.identity);
+    const syncedOrders: Order[] = [];
+    for (const checkout of pending) {
+      if (checkout.request.shiftId === undefined) {
+        const reason = 'This saved checkout predates checkout-time shift identity. It cannot be assigned safely to the current shift; review the original cash shift and reconcile manually before retrying.';
+        await recordPendingOfflineCheckoutSyncError(active.client, active.identity, checkout.checkoutRequestId, {
+          status: 428,
+          message: reason,
+        });
+        setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+        throw new Error(reason);
+      }
+      const hasApprovedPriceSnapshot =
+        typeof checkout.request.expectedTotalMmk === 'number' &&
+        Number.isFinite(checkout.request.expectedTotalMmk) &&
+        checkout.request.items.every((item) =>
+          typeof item.expectedUnitPriceMmk === 'number' && Number.isFinite(item.expectedUnitPriceMmk)
+        );
+      if (!hasApprovedPriceSnapshot) {
+        const reason = 'This saved checkout predates price snapshots. Review the cart and current total before creating a new checkout; it will not be replayed automatically.';
+        await recordPendingOfflineCheckoutSyncError(active.client, active.identity, checkout.checkoutRequestId, {
+          status: 428,
+          message: reason,
+        });
+        setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+        throw new Error(reason);
+      }
+      let response: Response;
+      try {
+        response = await fetch('/api/orders', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(checkout.request),
+        });
+      } catch {
+        await recordPendingOfflineCheckoutSyncError(active.client, active.identity, checkout.checkoutRequestId, {
+          status: null,
+          message: 'Connection failed. Reconnect and retry; the original checkout intent is unchanged.',
+        });
+        setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+        throw Object.assign(
+          new Error(`Connection failed while syncing checkout ${checkout.checkoutRequestId}. It remains safely stored as Pending Sync.`),
+          { retryable: true },
+        );
+      }
+      const json = await response.json().catch(() => ({})) as {
+        error?: string;
+        order?: { id?: string; displayId?: string; tenantId?: string; checkoutRequestId?: string; totalMmk?: number };
+        syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (response.status === 401) {
+        await fetchBootstrap();
+        throw new Error('Your session expired while syncing. Sign in again; the pending checkout remains safely stored on this device.');
+      }
+      if (!response.ok) {
+        const reason = json.error || `Server returned HTTP ${response.status}.`;
+        await recordPendingOfflineCheckoutSyncError(active.client, active.identity, checkout.checkoutRequestId, {
+          status: response.status,
+          message: reason,
+        });
+        setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+        throw Object.assign(
+          new Error(`Checkout ${checkout.checkoutRequestId} needs review (HTTP ${response.status}): ${reason}. Original intent remains unchanged; no local order or payment was finalized.`),
+          { retryable: response.status >= 500 },
+        );
+      }
+      if (!json.order || !json.syncReceipt ||
+          json.syncReceipt.eventId !== checkout.checkoutRequestId ||
+          json.syncReceipt.tenantId !== active.identity.tenantId ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' || !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0 ||
+          json.order.checkoutRequestId !== checkout.checkoutRequestId ||
+          json.order.tenantId !== active.identity.tenantId ||
+          typeof json.order.id !== 'string' ||
+          typeof json.order.displayId !== 'string' ||
+          typeof json.order.totalMmk !== 'number') {
+        throw new Error(`Server response for checkout ${checkout.checkoutRequestId} did not include a matching order and sync receipt. The local item remains pending for a safe retry.`);
+      }
+
+      await acknowledgePendingOfflineCheckout(
+        active.client,
+        active.identity,
+        checkout.checkoutRequestId,
+        {
+          eventId: json.syncReceipt.eventId,
+          tenantId: json.syncReceipt.tenantId,
+          acceptedRevision: json.syncReceipt.acceptedRevision,
+        },
+        {
+          id: json.order.id,
+          displayId: json.order.displayId,
+          tenantId: json.order.tenantId,
+          checkoutRequestId: json.order.checkoutRequestId,
+          totalMmk: json.order.totalMmk,
+        },
+      );
+      syncedOrders.push(json.order as Order);
+      setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
+    }
+
+    if (syncedOrders.length > 0) await fetchBootstrap();
+    return syncedOrders;
+    } finally {
+      pendingSyncInFlightRef.current = false;
+    }
+  };
+
+  const handleSyncPendingInventoryApprovals = async (): Promise<void> => {
+    if (inventoryApprovalSyncInFlightRef.current) {
+      throw new Error('Inventory approval synchronization is already running on this device.');
+    }
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
+        active.identity.tenantId !== authUser.tenantId ||
+        active.identity.actorId !== authUser.id) {
+      throw new Error('Inventory approval sync requires the same authenticated tenant/staff account and ready local SQLite storage.');
+    }
+    inventoryApprovalSyncInFlightRef.current = true;
+    try {
+      const pending = await listPendingOfflineInventoryApprovals(active.client, active.identity);
+      for (const request of pending) {
+        let response: Response;
+        try {
+          response = await fetch('/api/inventory-approvals', {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({
+              action: request.action, tenantId: request.tenantId, productId: request.productId,
+              summary: request.summary, payload: request.payload, syncEventId: request.requestId,
+            }),
+          });
+        } catch {
+          throw Object.assign(
+            new Error(`Connection failed while syncing inventory approval ${request.requestId}. It remains safely stored as Pending Sync.`),
+            { retryable: true },
+          );
+        }
+        const json = await response.json().catch(() => ({})) as {
+          error?: string;
+          request?: { id?: string; tenantId?: string };
+          syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+        };
+        if (response.status === 401) {
+          await fetchBootstrap(undefined, true);
+          throw new Error('Your session expired while syncing an inventory approval. Sign in again; the request remains safely stored.');
+        }
+        if (!response.ok) {
+          const reason = json.error || `Server returned HTTP ${response.status}.`;
+          throw Object.assign(
+            new Error(`Inventory approval ${request.requestId} needs review (HTTP ${response.status}): ${reason}. Original request remains unchanged.`),
+            { retryable: response.status >= 500 },
+          );
+        }
+        if (!json.request || json.request.tenantId !== active.identity.tenantId ||
+            !json.syncReceipt || json.syncReceipt.eventId !== request.requestId ||
+            json.syncReceipt.tenantId !== active.identity.tenantId ||
+            typeof json.syncReceipt.acceptedRevision !== 'number' ||
+            !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+          throw new Error(`Server response for inventory approval ${request.requestId} did not include a matching request and sync receipt. The local item remains pending for a safe retry.`);
+        }
+        await acknowledgePendingOfflineInventoryApproval(active.client, active.identity, request.requestId, {
+          eventId: json.syncReceipt.eventId,
+          tenantId: json.syncReceipt.tenantId,
+          acceptedRevision: json.syncReceipt.acceptedRevision,
+        });
+        setPendingOfflineInventoryApprovals(await listPendingOfflineInventoryApprovals(active.client, active.identity));
+      }
+      if (pending.length > 0) {
+        await fetchInventoryApprovals();
+        await fetchBootstrap(undefined, true);
+      }
+    } finally {
+      inventoryApprovalSyncInFlightRef.current = false;
+    }
+  };
+
+  const handleSyncPendingCustomerCommands = async (): Promise<void> => {
+    if (customerCommandSyncInFlightRef.current) {
+      throw new Error('Customer synchronization is already running on this device.');
+    }
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
+        active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      throw new Error('Customer sync requires the same authenticated tenant/staff account and ready local SQLite storage.');
+    }
+    customerCommandSyncInFlightRef.current = true;
+    try {
+      const pendingCommands = await listPendingOfflineCustomerCommands(active.client, active.identity);
+      for (const pending of pendingCommands) {
+        let endpoint = '';
+        let method: 'POST' | 'PATCH' = 'POST';
+        let body: Record<string, unknown> = {};
+        if (pending.command.commandType === 'customer_create') {
+          endpoint = '/api/customers';
+          body = pending.command.customer as unknown as Record<string, unknown>;
+        } else if (pending.command.commandType === 'customer_update') {
+          endpoint = `/api/customers/${encodeURIComponent(pending.command.customerId)}`;
+          method = 'PATCH';
+          body = pending.command.patch as Record<string, unknown>;
+        } else {
+          endpoint = `/api/customers/${encodeURIComponent(pending.command.customerId)}/credit`;
+          body = pending.command.transaction as unknown as Record<string, unknown>;
+        }
+        let response: Response;
+        try {
+          response = await fetch(endpoint, {
+            method, headers: authHeaders(),
+            body: JSON.stringify({ ...body, syncEventId: pending.eventId }),
+          });
+        } catch {
+          throw Object.assign(
+            new Error(`Connection failed while syncing customer command ${pending.eventId}; it remains safely pending.`),
+            { retryable: true },
+          );
+        }
+        const json = await response.json().catch(() => ({})) as {
+          error?: string;
+          syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+        };
+        if (response.status === 401) {
+          await fetchBootstrap(undefined, true);
+          throw new Error('Session expired while syncing a customer command. The original local command remains pending.');
+        }
+        if (!response.ok) {
+          const message = json.error || `Server returned HTTP ${response.status}.`;
+          if (response.status >= 500) {
+            throw Object.assign(new Error(`Customer command ${pending.eventId} remains safely pending: ${message}`), { retryable: true });
+          }
+          // A 4xx may represent a real business-rule conflict (e.g. credit balance
+          // changed while offline). Keep the private intent for explicit review.
+          throw new Error(`Customer command ${pending.eventId} needs review and was not discarded: ${message}`);
+        }
+        if (!json.syncReceipt || json.syncReceipt.eventId !== pending.eventId ||
+            json.syncReceipt.tenantId !== active.identity.tenantId ||
+            typeof json.syncReceipt.acceptedRevision !== 'number' ||
+            !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+          throw new Error(`Customer command ${pending.eventId} received no matching server receipt; it remains pending for a safe retry.`);
+        }
+        await acknowledgePendingOfflineCustomerCommand(active.client, active.identity, pending.eventId, {
+          eventId: json.syncReceipt.eventId,
+          tenantId: json.syncReceipt.tenantId,
+          acceptedRevision: json.syncReceipt.acceptedRevision,
+        });
+        setPendingOfflineCustomerCommands(await listPendingOfflineCustomerCommands(active.client, active.identity));
+      }
+      if (pendingCommands.length > 0) await fetchBootstrap(undefined, true);
+    } finally {
+      customerCommandSyncInFlightRef.current = false;
+    }
+  };
+
+  const handleSyncPendingExpenses = async (): Promise<void> => {
+    if (expenseSyncInFlightRef.current) throw new Error('Expense synchronization is already running on this device.');
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
+        active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      throw new Error('Expense sync requires the same authenticated tenant/staff account and ready local SQLite storage.');
+    }
+    const pendingExpenses = await listPendingOfflineExpenses(active.client, active.identity);
+    // Cashiers have no permission to create expenses. An empty actor-scoped queue
+    // is a no-op and must not block their independent checkout synchronization.
+    if (pendingExpenses.length === 0) return;
+    if (!['store_owner', 'manager'].includes(authUser.role)) {
+      throw new Error('Pending expense commands require an authorized Manager/Owner session.');
+    }
+    expenseSyncInFlightRef.current = true;
+    try {
+      for (const pending of pendingExpenses) {
+        let response: Response;
+        try {
+          response = await fetch('/api/expenses', {
+            method: 'POST', headers: authHeaders(),
+            body: JSON.stringify({
+              tenantId: pending.tenantId, category: pending.expense.category,
+              title: pending.expense.title, amountMmk: pending.expense.amountMmk,
+              paidFromCashDrawer: false, syncEventId: pending.eventId,
+            }),
+          });
+        } catch {
+          throw Object.assign(
+            new Error(`Connection failed while syncing expense ${pending.eventId}; it remains safely pending.`),
+            { retryable: true },
+          );
+        }
+        const json = await response.json().catch(() => ({})) as {
+          error?: string;
+          syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+        };
+        if (response.status === 401) {
+          await fetchBootstrap(undefined, true);
+          throw new Error('Session expired while syncing an expense. The original local expense remains pending.');
+        }
+        if (!response.ok) {
+          const message = json.error || `Server returned HTTP ${response.status}.`;
+          if (response.status >= 500) {
+            throw Object.assign(new Error(`Expense ${pending.eventId} remains safely pending: ${message}`), { retryable: true });
+          }
+          throw new Error(`Expense ${pending.eventId} needs review and was not discarded: ${message}`);
+        }
+        if (!json.syncReceipt || json.syncReceipt.eventId !== pending.eventId ||
+            json.syncReceipt.tenantId !== active.identity.tenantId ||
+            typeof json.syncReceipt.acceptedRevision !== 'number' ||
+            !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+          throw new Error(`Expense ${pending.eventId} received no matching server receipt; it remains pending.`);
+        }
+        await acknowledgePendingOfflineExpense(active.client, active.identity, pending.eventId, {
+          eventId: json.syncReceipt.eventId, tenantId: json.syncReceipt.tenantId,
+          acceptedRevision: json.syncReceipt.acceptedRevision,
+        });
+        setPendingOfflineExpenses(await listPendingOfflineExpenses(active.client, active.identity));
+      }
+      if (pendingExpenses.length > 0) await fetchBootstrap(undefined, true);
+    } finally {
+      expenseSyncInFlightRef.current = false;
+    }
+  };
+
+  const handleSyncPendingFloorCommands = async (): Promise<void> => {
+    if (floorSyncInFlightRef.current) throw new Error('Floor synchronization is already running on this device.');
+    const active = localDatabaseRef.current;
+    if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
+        active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) {
+      throw new Error('Floor sync requires the same authenticated tenant/staff account and ready local SQLite storage.');
+    }
+    const pendingCommands = await listPendingOfflineFloorCommands(active.client, active.identity);
+    if (pendingCommands.length === 0) return;
+    floorSyncInFlightRef.current = true;
+    try {
+      for (const pending of pendingCommands) {
+        let response: Response;
+        try {
+          if (pending.command.commandType === 'held_ticket_create') {
+            response = await fetch('/api/held-tickets', {
+              method: 'POST', headers: authHeaders(),
+              body: JSON.stringify({ ...pending.command.ticket, syncEventId: pending.eventId }),
+            });
+          } else if ('tableId' in pending.command) {
+            response = await fetch(`/api/tables/${encodeURIComponent(pending.command.tableId)}`, {
+              method: 'PATCH', headers: authHeaders(),
+              body: JSON.stringify({
+                status: pending.command.status, baseStatus: pending.command.baseStatus,
+                syncEventId: pending.eventId,
+              }),
+            });
+          } else {
+            response = await fetch(`/api/orders/${encodeURIComponent(pending.command.orderId)}/status`, {
+              method: 'PATCH', headers: authHeaders(),
+              body: JSON.stringify({
+                kitchenStatus: pending.command.status,
+                baseKitchenStatus: pending.command.baseStatus,
+                syncEventId: pending.eventId,
+              }),
+            });
+          }
+        } catch {
+          throw Object.assign(new Error(`Connection failed while syncing floor command ${pending.eventId}; it remains safely pending.`), { retryable: true });
+        }
+        const json = await response.json().catch(() => ({})) as {
+          error?: string; syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+        };
+        if (response.status === 401) {
+          await fetchBootstrap(undefined, true);
+          throw new Error('Session expired while syncing a floor command. The original local command remains pending.');
+        }
+        if (!response.ok) {
+          const message = json.error || `Server returned HTTP ${response.status}.`;
+          if (response.status >= 500) {
+            throw Object.assign(new Error(`Floor command ${pending.eventId} remains safely pending: ${message}`), { retryable: true });
+          }
+          throw new Error(`Floor command ${pending.eventId} needs review and was not discarded: ${message}`);
+        }
+        if (!json.syncReceipt || json.syncReceipt.eventId !== pending.eventId ||
+            json.syncReceipt.tenantId !== active.identity.tenantId ||
+            typeof json.syncReceipt.acceptedRevision !== 'number' ||
+            !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+          throw new Error(`Floor command ${pending.eventId} received no matching server receipt; it remains pending.`);
+        }
+        await acknowledgePendingOfflineFloorCommand(active.client, active.identity, pending.eventId, {
+          eventId: json.syncReceipt.eventId, tenantId: json.syncReceipt.tenantId,
+          acceptedRevision: json.syncReceipt.acceptedRevision,
+        });
+        setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+      }
+      await fetchBootstrap(undefined, true);
+    } finally {
+      floorSyncInFlightRef.current = false;
+    }
+  };
+
+  const handleSyncPendingOfflineWork = async (): Promise<Order[]> => {
+    if (offlineWorkSyncInFlightRef.current) {
+      throw new Error('Offline synchronization is already running on this device.');
+    }
+    offlineWorkSyncInFlightRef.current = true;
+    try {
+      // Customer creation must be accepted before an offline checkout that
+      // references that customer can pass the server's existing validation.
+      await handleSyncPendingCustomerCommands();
+      await handleSyncPendingExpenses();
+      await handleSyncPendingFloorCommands();
+      const orders = await handleSyncPendingCheckouts();
+      await handleSyncPendingInventoryApprovals();
+      return orders;
+    } finally {
+      offlineWorkSyncInFlightRef.current = false;
+    }
+  };
+
+  const automaticSyncHandlerRef = useRef(handleSyncPendingOfflineWork);
+  automaticSyncHandlerRef.current = handleSyncPendingOfflineWork;
+
+  useEffect(() => {
+    if (!authToken || !authUser || authUser.role === 'super_admin' ||
+        localDatabaseStatus !== 'ready' || (pendingOfflineCheckouts.length === 0 && pendingOfflineInventoryApprovals.length === 0 && pendingOfflineCustomerCommands.length === 0 && pendingOfflineExpenses.length === 0 && pendingOfflineFloorCommands.length === 0)) return;
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+
+    let cancelled = false;
+    const state = automaticSyncStateRef.current;
+    const clearRetry = () => {
+      if (state.timer !== null) {
+        window.clearTimeout(state.timer);
+        state.timer = null;
+      }
+    };
+    const attemptSync = async () => {
+      if (cancelled || !navigator.onLine || offlineWorkSyncInFlightRef.current) return;
+      try {
+        await automaticSyncHandlerRef.current();
+        state.attempts = 0;
+        clearRetry();
+      } catch (error) {
+        const retryable = Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+        if (!retryable || cancelled) {
+          if (!cancelled && error instanceof Error) setLocalDatabaseError(error.message);
+          return;
+        }
+        state.attempts = Math.min(state.attempts + 1, 8);
+        const delayMs = Math.min(1000 * (2 ** (state.attempts - 1)), 120000);
+        clearRetry();
+        state.timer = window.setTimeout(() => {
+          state.timer = null;
+          void attemptSync();
+        }, delayMs);
+      }
+    };
+    const handleOnline = () => {
+      state.attempts = 0;
+      clearRetry();
+      state.timer = window.setTimeout(() => {
+        state.timer = null;
+        void attemptSync();
+      }, 0);
+    };
+
+    window.addEventListener('online', handleOnline);
+    if (navigator.onLine) handleOnline();
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', handleOnline);
+      clearRetry();
+    };
+  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role, localDatabaseStatus, pendingOfflineCheckouts.length, pendingOfflineInventoryApprovals.length, pendingOfflineCustomerCommands.length, pendingOfflineExpenses.length, pendingOfflineFloorCommands.length]);
+
   const handleHoldTicket = async (payload: {
-    tenantId: string;
-    label: string;
-    customerName: string;
-    customerPhone?: string;
-    tableId?: string;
-    serviceType?: 'dine_in' | 'takeaway';
-    discountMmk: number;
-    items: CartItem[];
+    tenantId: string; label: string; customerName: string; customerPhone?: string;
+    tableId?: string; serviceType?: 'dine_in' | 'takeaway'; discountMmk: number; items: CartItem[];
   }) => {
-    const res = await fetch('/api/held-tickets', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Unable to hold bill.');
-    await fetchBootstrap();
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineFloorCommand = {
+      eventId, tenantId: payload.tenantId, aggregateId: `hold_${eventId}`,
+      operation: 'create', occurredAt: new Date().toISOString(),
+      command: { commandType: 'held_ticket_create', ticket: payload },
+    };
+    const active = localDatabaseRef.current;
+    try {
+      const response = await fetch('/api/held-tickets', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify({ ...payload, syncEventId: eventId }),
+      });
+      const json = await response.json().catch(() => ({})) as {
+        error?: string; syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (!response.ok) {
+        if (response.status < 500) throw new Error(json.error || 'Unable to hold bill.');
+        throw Object.assign(new Error(json.error || 'Held ticket service is unavailable.'), { retryable: true });
+      }
+      if (!json.syncReceipt || json.syncReceipt.eventId !== eventId ||
+          json.syncReceipt.tenantId !== payload.tenantId ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' ||
+          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+        throw new Error('Held ticket response did not include a matching sync receipt.');
+      }
+      if (active && active.identity.tenantId === payload.tenantId && active.identity.actorId === authUser?.id) {
+        const queued = await listPendingOfflineFloorCommands(active.client, active.identity);
+        if (queued.some((item) => item.eventId === eventId)) {
+          await acknowledgePendingOfflineFloorCommand(active.client, active.identity, eventId, {
+            eventId, tenantId: payload.tenantId, acceptedRevision: json.syncReceipt.acceptedRevision,
+          });
+          setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+        }
+      }
+      await fetchBootstrap(undefined, true);
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          active.identity.tenantId !== payload.tenantId || active.identity.tenantId !== authUser.tenantId ||
+          active.identity.actorId !== authUser.id) throw error;
+      await queuePendingOfflineFloorCommand(active.client, active.identity, pending);
+      setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+      const localTicket: PosDatabase['heldTickets'][number] = {
+        id: pending.aggregateId, ...payload, createdAt: pending.occurredAt,
+      };
+      setData((previous) => previous ? {
+        ...previous,
+        heldTickets: [localTicket, ...previous.heldTickets.filter((item) => item.id !== localTicket.id)],
+      } : previous);
+      setLocalDatabaseError('Held bill saved privately on this device and will sync when online.');
+    }
   };
 
   const handleDeleteHeldTicket = async (ticketId: string) => {
@@ -439,12 +1485,59 @@ export default function App() {
     tableId: string,
     status: 'available' | 'occupied' | 'billing'
   ) => {
-    await fetch(`/api/tables/${tableId}`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify({ status }),
-    });
-    await fetchBootstrap();
+    const table = data?.tables.find((item) => item.id === tableId && item.tenantId === authUser?.tenantId);
+    if (!table) throw new Error('Table is not available in the authenticated tenant snapshot.');
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineFloorCommand = {
+      eventId, tenantId: table.tenantId, aggregateId: table.id,
+      operation: 'update', occurredAt: new Date().toISOString(),
+      command: { commandType: 'table_status', tableId, baseStatus: table.status, status },
+    };
+    const active = localDatabaseRef.current;
+    try {
+      const response = await fetch(`/api/tables/${encodeURIComponent(tableId)}`, {
+        method: 'PATCH', headers: authHeaders(),
+        body: JSON.stringify({ status, baseStatus: table.status, syncEventId: eventId }),
+      });
+      const json = await response.json().catch(() => ({})) as {
+        error?: string; syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (!response.ok) {
+        if (response.status < 500) throw new Error(json.error || `Table status update rejected (HTTP ${response.status}).`);
+        throw Object.assign(new Error(json.error || 'Table service is temporarily unavailable.'), { retryable: true });
+      }
+      if (!json.syncReceipt || json.syncReceipt.eventId !== eventId ||
+          json.syncReceipt.tenantId !== table.tenantId ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' ||
+          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+        throw new Error('Table response did not include a matching sync receipt.');
+      }
+      if (active && active.identity.tenantId === table.tenantId && active.identity.actorId === authUser?.id) {
+        const queued = await listPendingOfflineFloorCommands(active.client, active.identity);
+        if (queued.some((item) => item.eventId === eventId)) {
+          await acknowledgePendingOfflineFloorCommand(active.client, active.identity, eventId, {
+            eventId, tenantId: table.tenantId, acceptedRevision: json.syncReceipt.acceptedRevision,
+          });
+          setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+        }
+      }
+      await fetchBootstrap(undefined, true);
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          active.identity.tenantId !== table.tenantId || active.identity.actorId !== authUser.id) throw error;
+      await queuePendingOfflineFloorCommand(active.client, active.identity, pending);
+      setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+      setData((previous) => previous ? {
+        ...previous,
+        tables: previous.tables.map((item) => item.id === tableId ? {
+          ...item, status, ...(status === 'available' ? { activeOrderId: undefined } : {}),
+        } : item),
+      } : previous);
+      setLocalDatabaseError('Table status saved privately on this device. Server will validate it against the latest table state when online.');
+    }
   };
 
   const handleAddTable = async (payload: { tenantId: string; label: string; seats: number }) => {
@@ -471,12 +1564,61 @@ export default function App() {
   };
 
   const handleAdvanceKitchen = async (orderId: string, kitchenStatus: KitchenStatus) => {
-    await fetch(`/api/orders/${orderId}/status`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify({ kitchenStatus }),
-    });
-    await fetchBootstrap();
+    const order = data?.orders.find((item) => item.id === orderId && item.tenantId === authUser?.tenantId);
+    if (!order) throw new Error('Order is not available in the authenticated tenant snapshot.');
+    const baseKitchenStatus = order.kitchenStatus || 'pending';
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineFloorCommand = {
+      eventId, tenantId: order.tenantId, aggregateId: order.id,
+      operation: 'update', occurredAt: new Date().toISOString(),
+      command: { commandType: 'order_kitchen_status', orderId, baseStatus: baseKitchenStatus, status: kitchenStatus },
+    };
+    const active = localDatabaseRef.current;
+    try {
+      const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+        method: 'PATCH', headers: authHeaders(),
+        body: JSON.stringify({ kitchenStatus, baseKitchenStatus, syncEventId: eventId }),
+      });
+      const json = await response.json().catch(() => ({})) as {
+        error?: string; syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (!response.ok) {
+        if (response.status < 500) throw new Error(json.error || `Kitchen status update rejected (HTTP ${response.status}).`);
+        throw Object.assign(new Error(json.error || 'Kitchen status service is unavailable.'), { retryable: true });
+      }
+      if (!json.syncReceipt || json.syncReceipt.eventId !== eventId ||
+          json.syncReceipt.tenantId !== order.tenantId ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' ||
+          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+        throw new Error('Kitchen status response did not include a matching sync receipt.');
+      }
+      if (active && active.identity.tenantId === order.tenantId && active.identity.actorId === authUser?.id) {
+        const queued = await listPendingOfflineFloorCommands(active.client, active.identity);
+        if (queued.some((item) => item.eventId === eventId)) {
+          await acknowledgePendingOfflineFloorCommand(active.client, active.identity, eventId, {
+            eventId, tenantId: order.tenantId, acceptedRevision: json.syncReceipt.acceptedRevision,
+          });
+          setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+        }
+      }
+      await fetchBootstrap(undefined, true);
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          active.identity.tenantId !== order.tenantId || active.identity.actorId !== authUser.id) throw error;
+      await queuePendingOfflineFloorCommand(active.client, active.identity, pending);
+      setPendingOfflineFloorCommands(await listPendingOfflineFloorCommands(active.client, active.identity));
+      setData((previous) => previous ? {
+        ...previous,
+        orders: previous.orders.map((item) => item.id === orderId ? { ...item, kitchenStatus } : item),
+        tables: kitchenStatus === 'served' && order.tableId
+          ? previous.tables.map((item) => item.id === order.tableId ? { ...item, status: 'available', activeOrderId: undefined } : item)
+          : previous.tables,
+      } : previous);
+      setLocalDatabaseError('Kitchen status saved privately on this device. Server will validate it against the latest order state when online.');
+    }
   };
 
   const handleRefundOrder = async (
@@ -600,34 +1742,141 @@ export default function App() {
     await submitInventoryApproval('ledger_entry', activeTenantId, { productId, ...payload }, `Manual ledger entry: ${productId}`, productId);
   };
 
+  const queueOrSendCustomerCommand = async (
+    pending: PendingOfflineCustomerCommand,
+    endpoint: string,
+    method: 'POST' | 'PATCH',
+    body: Record<string, unknown>,
+  ): Promise<void> => {
+    const active = localDatabaseRef.current;
+    const postBody = { ...body, syncEventId: pending.eventId };
+    try {
+      const response = await fetch(endpoint, {
+        method, headers: authHeaders(), body: JSON.stringify(postBody),
+      });
+      const json = await response.json().catch(() => ({})) as {
+        error?: string;
+        syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (!response.ok) {
+        if (response.status < 500) throw new Error(json.error || `Customer command rejected (HTTP ${response.status}).`);
+        throw Object.assign(new Error(json.error || `Customer service unavailable (HTTP ${response.status}).`), { retryable: true });
+      }
+      if (!json.syncReceipt || json.syncReceipt.eventId !== pending.eventId ||
+          json.syncReceipt.tenantId !== pending.tenantId ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' ||
+          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+        throw new Error('Server did not return a matching customer sync receipt; local command remains pending for a safe retry.');
+      }
+      if (active && active.identity.tenantId === pending.tenantId && active.identity.actorId === authUser?.id) {
+        const existingPending = await listPendingOfflineCustomerCommands(active.client, active.identity);
+        if (existingPending.some((item) => item.eventId === pending.eventId)) {
+          await acknowledgePendingOfflineCustomerCommand(active.client, active.identity, pending.eventId, {
+            eventId: json.syncReceipt.eventId,
+            tenantId: json.syncReceipt.tenantId,
+            acceptedRevision: json.syncReceipt.acceptedRevision,
+          });
+          setPendingOfflineCustomerCommands(await listPendingOfflineCustomerCommands(active.client, active.identity));
+        }
+      }
+      await fetchBootstrap(undefined, true);
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          active.identity.tenantId !== pending.tenantId ||
+          active.identity.tenantId !== authUser.tenantId ||
+          active.identity.actorId !== authUser.id) throw error;
+      if (pending.command.commandType === 'customer_credit' &&
+          pending.command.transaction.type === 'repayment' &&
+          (pending.command.transaction.paymentChannel || 'cash') === 'cash') {
+        throw new Error('Cash credit repayments cannot be queued offline because they must be attributed to the original cash shift. Use a verified non-cash channel or reconnect first.');
+      }
+      if (pending.command.commandType === 'customer_credit' &&
+          pending.command.transaction.type !== 'repayment' && authUser.role === 'cashier') {
+        throw new Error('Cashier accounts cannot create offline credit sales or manual adjustments; Manager/Owner approval is required.');
+      }
+      await queuePendingOfflineCustomerCommand(active.client, active.identity, pending);
+      setPendingOfflineCustomerCommands(await listPendingOfflineCustomerCommands(active.client, active.identity));
+      const queuedCommand = pending.command;
+      if (queuedCommand.commandType === 'customer_create') {
+        const customer: Customer = {
+          id: pending.aggregateId,
+          ...queuedCommand.customer,
+          loyaltyPoints: 0, totalSpentMmk: 0, visitCount: 0,
+          creditBalanceMmk: queuedCommand.customer.creditBalanceMmk || 0,
+          createdAt: pending.occurredAt,
+        };
+        setData((previous) => previous ? {
+          ...previous,
+          customers: [customer, ...previous.customers.filter((item) => item.id !== customer.id)],
+        } : previous);
+      } else if (queuedCommand.commandType === 'customer_update') {
+        setData((previous) => previous ? {
+          ...previous,
+          customers: previous.customers.map((item) =>
+            item.id === queuedCommand.customerId ? { ...item, ...queuedCommand.patch } : item
+          ),
+        } : previous);
+      } else {
+        setData((previous) => {
+          if (!previous) return previous;
+          const customer = previous.customers.find((item) => item.id === queuedCommand.customerId);
+          if (!customer) return previous;
+          const tx = queuedCommand.commandType === 'customer_credit' ? queuedCommand.transaction : null;
+          if (!tx) return previous;
+          const delta = tx.type === 'repayment' ? -tx.amountMmk :
+            tx.type === 'credit_sale' ? tx.amountMmk : (tx.deltaSign === -1 ? -tx.amountMmk : tx.amountMmk);
+          const balance = Math.max(0, customer.creditBalanceMmk + delta);
+          const transaction = {
+            id: pending.eventId, tenantId: customer.tenantId, customerId: customer.id,
+            customerName: customer.name, type: tx.type, amountMmk: tx.amountMmk,
+            balanceAfterMmk: balance, paymentChannel: tx.paymentChannel, note: tx.note || 'Pending offline credit transaction',
+            recordedBy: authUser?.name || '', createdAt: pending.occurredAt,
+          } as PosDatabase['creditTransactions'][number];
+          return {
+            ...previous,
+            customers: previous.customers.map((item) => item.id === customer.id ? { ...item, creditBalanceMmk: balance } : item),
+            creditTransactions: [transaction, ...previous.creditTransactions.filter((item) => item.id !== transaction.id)],
+          };
+        });
+      }
+      setLocalDatabaseError('Customer change saved privately on this device and will sync when the connection returns.');
+    }
+  };
+
   const handleCreateCustomer = async (payload: {
-    tenantId: string;
-    name: string;
-    phone: string;
-    email?: string;
-    notes?: string;
-    creditBalanceMmk?: number;
-    creditLimitMmk?: number;
+    tenantId: string; name: string; phone: string; email?: string; notes?: string;
+    creditBalanceMmk?: number; creditLimitMmk?: number; address?: string;
   }) => {
-    const res = await fetch('/api/customers', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Unable to create customer.');
-    await fetchBootstrap();
+    const eventId = crypto.randomUUID();
+    const customerPayload = {
+      tenantId: payload.tenantId, name: payload.name, phone: payload.phone,
+      email: payload.email, notes: payload.notes, address: payload.address,
+      creditBalanceMmk: payload.creditBalanceMmk ?? 0, creditLimitMmk: payload.creditLimitMmk,
+    };
+    const pending: PendingOfflineCustomerCommand = {
+      eventId, tenantId: payload.tenantId, aggregateId: `cust_${eventId}`,
+      operation: 'create', occurredAt: new Date().toISOString(),
+      command: { commandType: 'customer_create', customer: customerPayload },
+    };
+    await queueOrSendCustomerCommand(pending, '/api/customers', 'POST', customerPayload);
   };
 
   const handleUpdateCustomer = async (customerId: string, payload: Partial<Customer>) => {
-    const res = await fetch(`/api/customers/${customerId}`, {
-      method: 'PATCH',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Unable to update customer.');
-    await fetchBootstrap();
+    const patch = {
+      name: payload.name, phone: payload.phone, address: payload.address,
+      email: payload.email, notes: payload.notes, creditLimitMmk: payload.creditLimitMmk,
+    };
+    const tenantId = authUser?.tenantId || activeTenantId;
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineCustomerCommand = {
+      eventId, tenantId, aggregateId: customerId, operation: 'update',
+      occurredAt: new Date().toISOString(),
+      command: { commandType: 'customer_update', customerId, patch },
+    };
+    await queueOrSendCustomerCommand(pending, `/api/customers/${encodeURIComponent(customerId)}`, 'PATCH', patch);
   };
 
   const handleRecordCreditTransaction = async (
@@ -640,14 +1889,14 @@ export default function App() {
       note?: string;
     }
   ) => {
-    const res = await fetch(`/api/customers/${customerId}/credit`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.error || 'Unable to update customer credit ledger.');
-    await fetchBootstrap();
+    const tenantId = authUser?.tenantId || activeTenantId;
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineCustomerCommand = {
+      eventId, tenantId, aggregateId: customerId, operation: 'update',
+      occurredAt: new Date().toISOString(),
+      command: { commandType: 'customer_credit', customerId, transaction: payload },
+    };
+    await queueOrSendCustomerCommand(pending, `/api/customers/${encodeURIComponent(customerId)}/credit`, 'POST', payload);
   };
 
   const handleDeleteCustomer = async (customerId: string) => {
@@ -669,14 +1918,68 @@ export default function App() {
     amountMmk: number;
     paidFromCashDrawer: boolean;
   }) => {
-    const res = await fetch('/api/expenses', {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify(payload),
-    });
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || 'Unable to record expense.');
-    await fetchBootstrap();
+    const eventId = crypto.randomUUID();
+    const pending: PendingOfflineExpense = {
+      eventId, tenantId: payload.tenantId, aggregateId: `exp_${eventId}`,
+      occurredAt: new Date().toISOString(),
+      expense: {
+        category: payload.category, title: payload.title.trim(),
+        amountMmk: Math.round(payload.amountMmk), paidFromCashDrawer: false,
+      },
+    };
+    const body = { ...payload, syncEventId: eventId };
+    const active = localDatabaseRef.current;
+    try {
+      const response = await fetch('/api/expenses', {
+        method: 'POST', headers: authHeaders(), body: JSON.stringify(body),
+      });
+      const json = await response.json().catch(() => ({})) as {
+        error?: string;
+        syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
+      };
+      if (!response.ok) {
+        if (response.status < 500) throw new Error(json.error || 'Unable to record expense.');
+        throw Object.assign(new Error(json.error || 'Expense service is temporarily unavailable.'), { retryable: true });
+      }
+      if (!json.syncReceipt || json.syncReceipt.eventId !== eventId ||
+          json.syncReceipt.tenantId !== payload.tenantId ||
+          typeof json.syncReceipt.acceptedRevision !== 'number' ||
+          !Number.isSafeInteger(json.syncReceipt.acceptedRevision) || json.syncReceipt.acceptedRevision <= 0) {
+        throw new Error('Expense response did not include a matching sync receipt.');
+      }
+      if (active && active.identity.tenantId === payload.tenantId && active.identity.actorId === authUser?.id) {
+        const queued = await listPendingOfflineExpenses(active.client, active.identity);
+        if (queued.some((item) => item.eventId === eventId)) {
+          await acknowledgePendingOfflineExpense(active.client, active.identity, eventId, {
+            eventId, tenantId: payload.tenantId, acceptedRevision: json.syncReceipt.acceptedRevision,
+          });
+          setPendingOfflineExpenses(await listPendingOfflineExpenses(active.client, active.identity));
+        }
+      }
+      await fetchBootstrap(undefined, true);
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          !['store_owner', 'manager'].includes(authUser.role) || active.identity.tenantId !== payload.tenantId ||
+          active.identity.tenantId !== authUser.tenantId || active.identity.actorId !== authUser.id) throw error;
+      if (payload.paidFromCashDrawer) {
+        throw new Error('Cash-drawer expenses cannot be queued offline because they must be attributed to the original open shift. Reconnect before recording this expense.');
+      }
+      await queuePendingOfflineExpense(active.client, active.identity, pending);
+      setPendingOfflineExpenses(await listPendingOfflineExpenses(active.client, active.identity));
+      const localExpense: PosDatabase['expenses'][number] = {
+        id: pending.aggregateId, tenantId: payload.tenantId, category: payload.category,
+        title: payload.title.trim(), amountMmk: Math.round(payload.amountMmk),
+        paidFromCashDrawer: false, recordedBy: authUser.name, createdAt: pending.occurredAt,
+      };
+      setData((previous) => previous ? {
+        ...previous,
+        expenses: [localExpense, ...previous.expenses.filter((item) => item.id !== localExpense.id)],
+      } : previous);
+      setLocalDatabaseError('Expense saved privately on this device. It will sync when online.');
+    }
   };
 
   const handleDeleteExpense = async (expenseId: string) => {
@@ -693,20 +1996,28 @@ export default function App() {
 
   const handleOpenShift = async (cashierName: string, openingCashMmk: number) => {
     if (!activeTenant) return;
-    await fetch('/api/shifts/open', {
+    const response = await fetch('/api/shifts/open', {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ tenantId: activeTenant.id, cashierName, openingCashMmk }),
     });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || 'Unable to open cash shift. Reconnect and retry.');
+    }
     await fetchBootstrap();
   };
 
   const handleCloseShift = async (shiftId: string, actualCashMmk: number) => {
-    await fetch(`/api/shifts/${shiftId}/close`, {
+    const response = await fetch(`/api/shifts/${shiftId}/close`, {
       method: 'POST',
       headers: authHeaders(),
       body: JSON.stringify({ actualCashMmk }),
     });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || 'Unable to close cash shift. Reconnect and retry.');
+    }
     await fetchBootstrap();
   };
 
@@ -1075,7 +2386,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={fetchBootstrap}
+              onClick={() => { void fetchBootstrap(); }}
               className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
             >
               Retry Connection
@@ -1407,6 +2718,26 @@ export default function App() {
 
         <main className="flex-1 p-4 sm:p-6">
           <div className="mx-auto max-w-[1280px] space-y-4">
+            {operatorRole !== 'super_admin' && localDatabaseStatus === 'opening' && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-900" role="status">
+                Opening this device's local SQLite database…
+              </div>
+            )}
+            {operatorRole !== 'super_admin' && localDatabaseStatus === 'ready' && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900" role="status">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>Local SQLite database is open for this tenant and device. {bootstrapSource === 'cache' ? 'Showing the last authenticated local snapshot; server connection is unavailable. POS changes still require server connectivity.' : localSnapshotStatus === 'saving' ? 'Saving the latest bootstrap snapshot…' : localSnapshotStatus === 'saved' ? 'Latest authenticated bootstrap snapshot saved.' : localSnapshotStatus === 'unavailable' ? 'Bootstrap snapshot could not be saved.' : 'Waiting for authenticated bootstrap data.'} POS data is not yet running offline.</span>
+                  <button type="button" onClick={() => void fetchBootstrap()} disabled={loading} className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-50">
+                    {loading ? 'Refreshing…' : 'Refresh workspace'}
+                  </button>
+                </div>
+              </div>
+            )}
+            {operatorRole !== 'super_admin' && localDatabaseStatus === 'unavailable' && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950" role="alert">
+                Local SQLite is unavailable. Online POS remains available; offline storage is not ready. {localDatabaseError}
+              </div>
+            )}
             {data.platformConfig?.broadcastNotice && (
               <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-950">
                 <span className="font-semibold">Platform Notice: </span>
@@ -1432,6 +2763,8 @@ export default function App() {
                 copy={copy}
                 canApplyDiscount={activePermissions.applyDiscount}
                 maintenanceReadOnly={Boolean(data.platformConfig?.maintenanceReadOnly)}
+                pendingOfflineCheckouts={pendingOfflineCheckouts}
+                onSyncPendingCheckouts={handleSyncPendingOfflineWork}
                 onCompleteOrder={handleCompleteOrder}
                 onHoldTicket={handleHoldTicket}
                 onDeleteHeldTicket={handleDeleteHeldTicket}
