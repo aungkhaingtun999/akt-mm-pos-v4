@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Boxes,
@@ -61,6 +61,7 @@ import { IndexedDbDeviceIdentityStore } from './lib/indexeddb-device-identity-st
 import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-device-identity';
 import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
 import { initializeLocalPosSchema } from './lib/local-pos-database';
+import { initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot } from './lib/local-bootstrap-snapshot';
 
 type NavSection =
   | 'pos'
@@ -96,6 +97,9 @@ export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [localDatabaseStatus, setLocalDatabaseStatus] = useState<'idle' | 'opening' | 'ready' | 'unavailable'>('idle');
   const [localDatabaseError, setLocalDatabaseError] = useState<string | null>(null);
+  const [localSnapshotStatus, setLocalSnapshotStatus] = useState<'idle' | 'saving' | 'saved' | 'unavailable'>('idle');
+  const localDatabaseRef = useRef<{ client: OpfsSqliteWorkerClient; identity: Awaited<ReturnType<typeof createTenantDatabaseIdentity>> } | null>(null);
+  const localSnapshotWriteQueue = useRef<Promise<void>>(Promise.resolve());
 
   const [urlStoreId] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
@@ -231,8 +235,10 @@ export default function App() {
 
   useEffect(() => {
     if (!authToken || !authUser || authUser.role === 'super_admin') {
+      localDatabaseRef.current = null;
       setLocalDatabaseStatus('idle');
       setLocalDatabaseError(null);
+      setLocalSnapshotStatus('idle');
       return;
     }
 
@@ -269,6 +275,8 @@ export default function App() {
           return;
         }
         await initializeLocalPosSchema(client);
+        await initializeLocalBootstrapSnapshotSchema(client);
+        localDatabaseRef.current = { client, identity };
         await client.exec(
           'CREATE TABLE IF NOT EXISTS _akt_mm_local_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
         );
@@ -282,11 +290,13 @@ export default function App() {
         );
 
         if (cancelled) {
+          if (localDatabaseRef.current?.client === client) localDatabaseRef.current = null;
           await closeClient();
           return;
         }
         setLocalDatabaseStatus('ready');
       } catch (error) {
+        if (localDatabaseRef.current?.client === client) localDatabaseRef.current = null;
         if (!cancelled) {
           setLocalDatabaseStatus('unavailable');
           setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to open local SQLite storage.');
@@ -297,9 +307,47 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      if (localDatabaseRef.current?.client === client) localDatabaseRef.current = null;
       void closeClient();
     };
   }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role]);
+
+  useEffect(() => {
+    const active = localDatabaseRef.current;
+    const currentUser = data?.currentUser;
+    if (localDatabaseStatus !== 'ready' || !active || !data || !currentUser ||
+        currentUser.role === 'super_admin' ||
+        currentUser.tenantId !== active.identity.tenantId ||
+        currentUser.id !== active.identity.actorId ||
+        !['store_owner', 'manager', 'cashier'].includes(currentUser.role)) {
+      return;
+    }
+
+    let cancelled = false;
+    setLocalSnapshotStatus('saving');
+    const snapshot = {
+      tenantId: active.identity.tenantId,
+      actorId: active.identity.actorId,
+      role: currentUser.role as 'store_owner' | 'manager' | 'cashier',
+      fetchedAt: new Date().toISOString(),
+      payload: data as unknown as Record<string, unknown>,
+    };
+    const write = localSnapshotWriteQueue.current
+      .catch(() => undefined)
+      .then(() => saveLocalBootstrapSnapshot(active.client, active.identity, snapshot));
+    localSnapshotWriteQueue.current = write;
+    void write.then(() => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) {
+        setLocalSnapshotStatus('saved');
+      }
+    }).catch((error: unknown) => {
+      if (!cancelled && localDatabaseRef.current?.client === active.client) {
+        setLocalSnapshotStatus('unavailable');
+        setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to save the local bootstrap snapshot.');
+      }
+    });
+    return () => { cancelled = true; };
+  }, [data, localDatabaseStatus]);
 
   const activeTenant = useMemo(() => {
     if (!data) return undefined;
@@ -1492,7 +1540,7 @@ export default function App() {
             )}
             {operatorRole !== 'super_admin' && localDatabaseStatus === 'ready' && (
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900" role="status">
-                Local SQLite database is open for this tenant and device. POS data is not yet running offline.
+                Local SQLite database is open for this tenant and device. {localSnapshotStatus === 'saving' ? 'Saving the latest bootstrap snapshot…' : localSnapshotStatus === 'saved' ? 'Latest authenticated bootstrap snapshot saved.' : localSnapshotStatus === 'unavailable' ? 'Bootstrap snapshot could not be saved.' : 'Waiting for authenticated bootstrap data.'} POS data is not yet running offline.
               </div>
             )}
             {operatorRole !== 'super_admin' && localDatabaseStatus === 'unavailable' && (
