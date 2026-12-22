@@ -5868,13 +5868,14 @@ export async function startServer() {
       return;
     }
     const opening = Math.max(0, Math.round(body.openingCashMmk || 0));
+    const openedAt = new Date().toISOString();
     const newShift = {
-      id: `shf_${Date.now()}`,
+      id: `shf_${crypto.randomUUID()}`,
       tenantId: tenant.id,
       cashierId: auth.id,
       cashierName: auth.name,
       status: 'open' as const,
-      openedAt: new Date().toISOString(),
+      openedAt,
       openingCashMmk: opening,
       cashSalesMmk: 0,
       digitalSalesMmk: 0,
@@ -5882,8 +5883,28 @@ export async function startServer() {
       orderCount: 0,
     };
     db.shifts.unshift(newShift);
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: tenant.id,
+      eventId: `shift-open:${newShift.id}`,
+      aggregateType: 'shift',
+      aggregateId: newShift.id,
+      operation: 'create',
+      actorId: auth.id,
+      actorRole: auth.role,
+      occurredAt: openedAt,
+      payload: newShift,
+    });
+    recordAudit(db, req, {
+      tenantId: tenant.id,
+      tenantName: tenant.name,
+      action: 'Cash Shift Opened',
+      detail: `Opened cash shift ${newShift.id} with opening float ${opening} MMK.`,
+    });
     saveDb(db);
-    res.status(201).json({ shift: newShift });
+    res.status(201).json({
+      shift: newShift,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: tenant.id, acceptedRevision: syncChange.revision },
+    });
   });
 
   app.post('/api/shifts/:id/close', (req: AuthenticatedRequest, res) => {
@@ -5907,13 +5928,34 @@ export async function startServer() {
     }
     const body = req.body as { actualCashMmk?: number };
     const actual = Math.max(0, Math.round(body.actualCashMmk ?? shift.expectedCashMmk));
+    const closedAt = new Date().toISOString();
     shift.status = 'closed';
-    shift.closedAt = new Date().toISOString();
+    shift.closedAt = closedAt;
     shift.actualCashMmk = actual;
     shift.varianceMmk = actual - shift.expectedCashMmk;
+    const syncChange = appendTenantSyncChange(db, {
+      tenantId: shift.tenantId,
+      eventId: `shift-close:${shift.id}:${crypto.randomUUID()}`,
+      aggregateType: 'shift',
+      aggregateId: shift.id,
+      operation: 'update',
+      actorId: auth.id,
+      actorRole: auth.role,
+      occurredAt: closedAt,
+      payload: shift,
+    });
+    recordAudit(db, req, {
+      tenantId: shift.tenantId,
+      tenantName: db.tenants.find((tenant) => tenant.id === shift.tenantId)?.name || 'Unknown Tenant',
+      action: 'Cash Shift Closed',
+      detail: `Closed cash shift ${shift.id}; expected ${shift.expectedCashMmk} MMK, counted ${actual} MMK, variance ${shift.varianceMmk} MMK.`,
+    });
 
     saveDb(db);
-    res.json({ shift });
+    res.json({
+      shift,
+      syncReceipt: { eventId: syncChange.eventId, tenantId: shift.tenantId, acceptedRevision: syncChange.revision },
+    });
   });
 
   // RBAC Staff & Password Management
