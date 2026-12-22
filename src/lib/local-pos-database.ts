@@ -310,7 +310,7 @@ export async function claimPendingSyncEvents<TPayload = unknown>(
     for (const row of rows) {
       await client.exec(
         "UPDATE local_sync_outbox SET status = 'in_flight', attempts = attempts + 1, last_attempt_at = ? WHERE event_id = ? AND tenant_id = ? AND device_id = ? AND actor_id = ? AND status = 'pending'",
-        [claimedAt, row.event_id, identity.tenantId, identity.deviceId, identity.actorId],
+        [claimedAt, String(row.event_id), identity.tenantId, identity.deviceId, identity.actorId],
       );
     }
     await client.exec('COMMIT');
