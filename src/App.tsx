@@ -63,6 +63,7 @@ import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
 import { getTenantSyncCursor, initializeLocalPosSchema } from './lib/local-pos-database';
 import { getLocalBootstrapSnapshot, initializeLocalBootstrapSnapshotSchema, saveLocalBootstrapSnapshot, saveLocalBootstrapSnapshotWithSyncCursor } from './lib/local-bootstrap-snapshot';
 import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout, recordPendingOfflineCheckoutSyncError, type PendingOfflineCheckout } from './lib/offline-checkout';
+import { acknowledgePendingOfflineInventoryApproval, listPendingOfflineInventoryApprovals, queuePendingOfflineInventoryApproval, type PendingOfflineInventoryApproval } from './lib/offline-inventory-approvals';
 
 type NavSection =
   | 'pos'
@@ -100,6 +101,8 @@ export default function App() {
   const [localDatabaseError, setLocalDatabaseError] = useState<string | null>(null);
   const [localSnapshotStatus, setLocalSnapshotStatus] = useState<'idle' | 'saving' | 'saved' | 'unavailable'>('idle');
   const [pendingOfflineCheckouts, setPendingOfflineCheckouts] = useState<PendingOfflineCheckout[]>([]);
+  const [pendingOfflineInventoryApprovals, setPendingOfflineInventoryApprovals] = useState<PendingOfflineInventoryApproval[]>([]);
+  const inventoryApprovalSyncInFlightRef = useRef(false);
   const localDatabaseRef = useRef<{ client: OpfsSqliteWorkerClient; identity: Awaited<ReturnType<typeof createTenantDatabaseIdentity>> } | null>(null);
   const localSnapshotWriteQueue = useRef<Promise<void>>(Promise.resolve());
   const pendingSyncInFlightRef = useRef(false);
@@ -655,14 +658,46 @@ export default function App() {
     summary: string,
     productId?: string,
   ): Promise<InventoryApprovalRequest> => {
-    const res = await fetch('/api/inventory-approvals', {
-      method: 'POST', headers: authHeaders(),
-      body: JSON.stringify({ action, tenantId, productId, summary, payload }),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.error || 'Unable to submit approval request.');
-    await fetchInventoryApprovals();
-    return json.request as InventoryApprovalRequest;
+    const syncEventId = crypto.randomUUID();
+    const requestBody = { action, tenantId, productId, summary, payload, syncEventId };
+    try {
+      const res = await fetch('/api/inventory-approvals', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify(requestBody),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status < 500) throw new Error(json.error || 'Unable to submit approval request.');
+        throw Object.assign(new Error(json.error || 'Server is temporarily unavailable.'), { retryable: true });
+      }
+      await fetchInventoryApprovals();
+      return json.request as InventoryApprovalRequest;
+    } catch (error) {
+      const retryable = error instanceof TypeError ||
+        Boolean(error && typeof error === 'object' && 'retryable' in error &&
+          (error as { retryable?: unknown }).retryable === true);
+      const active = localDatabaseRef.current;
+      if (!retryable || !active || localDatabaseStatus !== 'ready' || !authUser ||
+          !['store_owner', 'manager', 'cashier'].includes(authUser.role) ||
+          active.identity.tenantId !== tenantId || active.identity.tenantId !== authUser.tenantId ||
+          active.identity.actorId !== authUser.id) {
+        throw error;
+      }
+      const createdAt = new Date().toISOString();
+      const pendingRequest: PendingOfflineInventoryApproval = {
+        requestId: syncEventId, tenantId, action, productId, summary,
+        payload: structuredClone(payload), createdAt,
+      };
+      await queuePendingOfflineInventoryApproval(active.client, active.identity, pendingRequest);
+      setPendingOfflineInventoryApprovals(await listPendingOfflineInventoryApprovals(active.client, active.identity));
+      const localRequest = {
+        id: syncEventId, tenantId, action, status: 'pending',
+        makerId: authUser.id, makerName: authUser.name, makerRole: authUser.role,
+        summary: `[PENDING SYNC] ${summary}`, payload: structuredClone(payload), createdAt,
+      } as InventoryApprovalRequest;
+      setApprovalRequests((previous) => [localRequest, ...previous.filter((item) => item.id !== localRequest.id)]);
+      return localRequest;
+    }
   };
 
   const handleReviewInventoryApproval = async (
