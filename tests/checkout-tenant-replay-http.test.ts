@@ -529,7 +529,7 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
       tenantId: tenantA.id, label: 'Offline held bill', customerName: 'Offline Guest',
       discountMmk: 0, items: [{
         cartKey: 'offline-held-line', productId: syncProduct.id, variantId: syncVariant.id,
-        title: syncProduct.name, variantTitle: syncVariant.variants[0]?.name || 'Default',
+        title: syncProduct.title, variantTitle: syncVariant.title,
         sku: syncVariant.sku, unitPriceMmk: 1000, quantity: 1, modifiers: [],
       }],
       syncEventId: heldTicketEvent,
