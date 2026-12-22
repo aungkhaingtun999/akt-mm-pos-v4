@@ -162,3 +162,53 @@ export async function getLocalBootstrapSnapshot(
   }
   return snapshot;
 }
+
+
+/**
+ * Atomically stores a permission-filtered server snapshot and the matching
+ * tenant/device/actor downsync cursor. A crash cannot advance the cursor
+ * without the snapshot being durable.
+ */
+export async function saveLocalBootstrapSnapshotWithSyncCursor(
+  client: OpfsSqliteWorkerClient,
+  identity: TenantDatabaseIdentity,
+  snapshot: LocalBootstrapSnapshot,
+  revision: number,
+): Promise<void> {
+  if (snapshot.tenantId !== identity.tenantId || snapshot.actorId !== identity.actorId) {
+    throw new Error('Bootstrap snapshot does not match the active tenant/device/actor identity.');
+  }
+  if (!Number.isSafeInteger(revision) || revision < 0) {
+    throw new Error('Tenant sync cursor must be a non-negative safe integer.');
+  }
+  validateLocalBootstrapSnapshot(snapshot);
+  const payloadJson = JSON.stringify(snapshot);
+  if (!payloadJson) throw new Error('Bootstrap snapshot could not be serialized.');
+
+  await client.exec('BEGIN IMMEDIATE');
+  try {
+    await client.exec(
+      `INSERT INTO local_bootstrap_snapshots
+        (tenant_id, actor_id, role, schema_version, fetched_at, payload_json)
+       VALUES (?, ?, ?, 1, ?, ?)
+       ON CONFLICT (tenant_id, actor_id) DO UPDATE SET
+         role = excluded.role,
+         schema_version = excluded.schema_version,
+         fetched_at = excluded.fetched_at,
+         payload_json = excluded.payload_json`,
+      [snapshot.tenantId, snapshot.actorId, snapshot.role, snapshot.fetchedAt, payloadJson],
+    );
+    await client.exec(
+      `INSERT INTO local_sync_actor_state (tenant_id, device_id, actor_id, cloud_revision, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (tenant_id, device_id, actor_id) DO UPDATE SET
+         cloud_revision = MAX(local_sync_actor_state.cloud_revision, excluded.cloud_revision),
+         updated_at = excluded.updated_at`,
+      [identity.tenantId, identity.deviceId, identity.actorId, revision, snapshot.fetchedAt],
+    );
+    await client.exec('COMMIT');
+  } catch (error) {
+    try { await client.exec('ROLLBACK'); } catch { /* preserve original failure */ }
+    throw error;
+  }
+}
