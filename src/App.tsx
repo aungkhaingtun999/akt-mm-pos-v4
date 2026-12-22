@@ -57,6 +57,9 @@ import { RentalAdminApp } from './components/RentalAdminApp';
 import { RoleSwitcherModal } from './components/RoleSwitcherModal';
 import { LoginScreen } from './components/LoginScreen';
 import { ReceiptModal } from './components/ReceiptModal';
+import { IndexedDbDeviceIdentityStore } from './lib/indexeddb-device-identity-store';
+import { createTenantDatabaseIdentity, getOrCreateDeviceId } from './lib/tenant-device-identity';
+import { OpfsSqliteWorkerClient } from './lib/opfs-sqlite-worker-client';
 
 type NavSection =
   | 'pos'
@@ -90,6 +93,8 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [localDatabaseStatus, setLocalDatabaseStatus] = useState<'idle' | 'opening' | 'ready' | 'unavailable'>('idle');
+  const [localDatabaseError, setLocalDatabaseError] = useState<string | null>(null);
 
   const [urlStoreId] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
@@ -222,6 +227,64 @@ export default function App() {
       fetchBootstrap();
     }
   }, [authToken, fetchBootstrap]);
+
+  useEffect(() => {
+    if (!authToken || !authUser || authUser.role === 'super_admin') {
+      setLocalDatabaseStatus('idle');
+      setLocalDatabaseError(null);
+      return;
+    }
+
+    let cancelled = false;
+    let closePromise: Promise<void> | null = null;
+    const client = new OpfsSqliteWorkerClient();
+    const closeClient = () => {
+      if (!closePromise) {
+        closePromise = client.close().catch(() => undefined);
+      }
+      return closePromise;
+    };
+
+    setLocalDatabaseStatus('opening');
+    setLocalDatabaseError(null);
+
+    void (async () => {
+      try {
+        const identityStore = new IndexedDbDeviceIdentityStore();
+        const deviceId = await getOrCreateDeviceId(identityStore);
+        const identity = await createTenantDatabaseIdentity(authUser, deviceId);
+        await client.open(identity);
+        await client.exec(
+          'CREATE TABLE IF NOT EXISTS _akt_mm_local_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+        );
+        await client.exec(
+          'INSERT OR REPLACE INTO _akt_mm_local_metadata (key, value) VALUES (?, ?)',
+          ['tenant_id', identity.tenantId],
+        );
+        await client.exec(
+          'INSERT OR REPLACE INTO _akt_mm_local_metadata (key, value) VALUES (?, ?)',
+          ['device_id', identity.deviceId],
+        );
+
+        if (cancelled) {
+          await closeClient();
+          return;
+        }
+        setLocalDatabaseStatus('ready');
+      } catch (error) {
+        if (!cancelled) {
+          setLocalDatabaseStatus('unavailable');
+          setLocalDatabaseError(error instanceof Error ? error.message : 'Unable to open local SQLite storage.');
+        }
+        await closeClient();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      void closeClient();
+    };
+  }, [authToken, authUser?.id, authUser?.tenantId, authUser?.role]);
 
   const activeTenant = useMemo(() => {
     if (!data) return undefined;
@@ -1407,6 +1470,21 @@ export default function App() {
 
         <main className="flex-1 p-4 sm:p-6">
           <div className="mx-auto max-w-[1280px] space-y-4">
+            {operatorRole !== 'super_admin' && localDatabaseStatus === 'opening' && (
+              <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-900" role="status">
+                Opening this device's local SQLite database…
+              </div>
+            )}
+            {operatorRole !== 'super_admin' && localDatabaseStatus === 'ready' && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900" role="status">
+                Local SQLite database is open for this tenant and device. POS data is not yet running offline.
+              </div>
+            )}
+            {operatorRole !== 'super_admin' && localDatabaseStatus === 'unavailable' && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950" role="alert">
+                Local SQLite is unavailable. Online POS remains available; offline storage is not ready. {localDatabaseError}
+              </div>
+            )}
             {data.platformConfig?.broadcastNotice && (
               <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-950">
                 <span className="font-semibold">Platform Notice: </span>
