@@ -623,7 +623,7 @@ export default function App() {
     }
   };
 
-  const handleSyncPendingCheckouts = async (): Promise<number> => {
+  const handleSyncPendingCheckouts = async (): Promise<Order[]> => {
     const active = localDatabaseRef.current;
     if (!authToken || !authUser || !active || localDatabaseStatus !== 'ready' ||
         active.identity.tenantId !== authUser.tenantId ||
@@ -632,7 +632,7 @@ export default function App() {
     }
 
     const pending = await listPendingOfflineCheckouts(active.client, active.identity);
-    let syncedCount = 0;
+    const syncedOrders: Order[] = [];
     for (const checkout of pending) {
       let response: Response;
       try {
@@ -681,12 +681,12 @@ export default function App() {
           totalMmk: json.order.totalMmk,
         },
       );
-      syncedCount += 1;
+      syncedOrders.push(json.order as Order);
       setPendingOfflineCheckouts(await listPendingOfflineCheckouts(active.client, active.identity));
     }
 
-    if (syncedCount > 0) await fetchBootstrap();
-    return syncedCount;
+    if (syncedOrders.length > 0) await fetchBootstrap();
+    return syncedOrders;
   };
 
   const handleHoldTicket = async (payload: {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -25,7 +25,8 @@ db.staffSignInIdentities = [{
   assignedAt: '2026-12-22T00:00:00.000Z',
 }];
 db.platformConfig.superAdminPasswordHash = hashPassword('Test-Only-SuperAdmin-2026!');
-await writeFile(path.join(dataDir, 'kala-pos-db.json'), JSON.stringify(db), 'utf8');
+const dbFile = path.join(dataDir, 'kala-pos-db.json');
+await writeFile(dbFile, JSON.stringify(db), 'utf8');
 
 const env = {
   ...process.env, NODE_ENV: 'development', AKT_MM_POS_TEST_MODE: '1',
@@ -150,6 +151,40 @@ try {
   assert.equal((await post401Bootstrap).status(), 200, 'Fresh login after a 401 should succeed.');
   const post401PendingPanel = page.getByRole('region', { name: 'Pending offline checkouts' });
   await post401PendingPanel.getByText(checkoutRequestId, { exact: true }).waitFor({ timeout: 15000 });
+
+  // Explicitly replay the saved intent through the existing server checkout
+  // validator. The server must create one canonical Order and return a receipt.
+  const beforeServerSyncDb = JSON.parse(await readFile(dbFile, 'utf8'));
+  const beforeServerSyncOrders = beforeServerSyncDb.orders.length;
+  const beforeServerSyncVariant = beforeServerSyncDb.products.find((product) => product.id === offlineProduct.id)!
+    .variants.find((variant) => variant.id === offlineProduct.variants[0].id)!;
+  const beforeServerSyncStock = beforeServerSyncVariant.inventoryQty;
+  const beforeServerSyncSaleLedger = beforeServerSyncDb.itemLedger.filter((entry) =>
+    entry.productId === offlineProduct.id && entry.variantId === offlineProduct.variants[0].id && entry.type === 'sale'
+  ).length;
+  const syncResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith('/api/orders') && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Validate & Sync Pending', exact: true }).click();
+  const syncResponse = await syncResponsePromise;
+  assert.equal(syncResponse.status(), 201, 'First server replay must create a validated Order.');
+  const syncBody = await syncResponse.json();
+  assert.equal(syncBody.order?.checkoutRequestId, checkoutRequestId);
+  assert.deepEqual(syncBody.syncReceipt, {
+    eventId: checkoutRequestId, tenantId, acceptedRevision: 1,
+  }, 'Server must return a matching revision-1 create receipt.');
+  await page.getByRole('region', { name: 'Pending offline checkouts' }).waitFor({ state: 'detached' });
+  await page.getByText(/Server validated and accepted 1 pending checkout/).waitFor();
+  const afterServerSyncDb = JSON.parse(await readFile(dbFile, 'utf8'));
+  assert.equal(afterServerSyncDb.orders.length, beforeServerSyncOrders + 1);
+  assert.equal(afterServerSyncDb.orders.filter((order) => order.checkoutRequestId === checkoutRequestId).length, 1);
+  const afterServerSyncVariant = afterServerSyncDb.products.find((product) => product.id === offlineProduct.id)!
+    .variants.find((variant) => variant.id === offlineProduct.variants[0].id)!;
+  assert.equal(afterServerSyncVariant.inventoryQty, beforeServerSyncStock - 1, 'Server sync must deduct stock exactly once.');
+  assert.equal(afterServerSyncDb.itemLedger.filter((entry) =>
+    entry.productId === offlineProduct.id && entry.variantId === offlineProduct.variants[0].id && entry.type === 'sale'
+  ).length, beforeServerSyncSaleLedger + 1, 'Server sync must write one sale ledger entry.');
+  console.log('E2E: explicit reconnect sync created one server Order, acknowledged local outbox, and deducted stock once.');
+
   assert.deepEqual(pageErrors, [], `Browser runtime errors: ${pageErrors.join('; ')}`);
   console.log('BOOTSTRAP OFFLINE FALLBACK AND POS OFFLINE CHECKOUT BROWSER E2E PASS');
   console.log('Verified: 503 uses actor-scoped snapshot; network-loss checkout queues locally; OPFS pending intent survives reload and 401 re-authentication; no completed receipt or duplicate mutation.');

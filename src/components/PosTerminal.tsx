@@ -55,7 +55,7 @@ interface PosTerminalProps {
   canApplyDiscount: boolean;
   maintenanceReadOnly: boolean;
   pendingOfflineCheckouts: PendingOfflineCheckout[];
-  onSyncPendingCheckouts: () => Promise<number>;
+  onSyncPendingCheckouts: () => Promise<Order[]>;
   onCompleteOrder: (payload: {
     checkoutRequestId: string;
     tenantId: string;
@@ -1144,10 +1144,11 @@ export const PosTerminal: React.FC<PosTerminalProps> = ({
                       onClick={async () => {
                         setSyncingPending(true);
                         try {
-                          const syncedCount = await onSyncPendingCheckouts();
-                          setFeedback({ type: 'success', message: syncedCount > 0
-                            ? `Server validated and accepted ${syncedCount} pending checkout(s). Orders are now server-confirmed.`
+                          const syncedOrders = await onSyncPendingCheckouts();
+                          setFeedback({ type: 'success', message: syncedOrders.length > 0
+                            ? `Server validated and accepted ${syncedOrders.length} pending checkout(s). Orders are now server-confirmed.`
                             : 'There are no pending checkouts to sync.' });
+                          if (syncedOrders.length === 1) onShowReceipt(syncedOrders[0]!);
                         } catch (error) {
                           setFeedback({ type: 'error', message: error instanceof Error ? error.message : 'Unable to sync pending checkouts.' });
                         } finally {
