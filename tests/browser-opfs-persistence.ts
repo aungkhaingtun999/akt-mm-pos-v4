@@ -267,7 +267,7 @@ async function run(): Promise<void> {
 
     stage = 'verifying durable pending offline checkout queue integration';
     const offlineCheckoutRequest = {
-      checkoutRequestId: '123e4567-e89b-42d3-a456-426614174022',
+      checkoutRequestId: crypto.randomUUID(),
       tenantId: identities[0]!.tenantId,
       customerName: 'Browser Offline Test',
       paymentMethod: 'cash' as const,
