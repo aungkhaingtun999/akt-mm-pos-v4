@@ -1,4 +1,4 @@
-import type { DeviceIdentityStore } from './tenant-device-identity.ts';
+import type { DeviceIdentityStore, IdFactory } from './tenant-device-identity.ts';
 
 const DATABASE_NAME = 'akt-mm-device-identity';
 const DATABASE_VERSION = 1;
@@ -33,11 +33,20 @@ export class IndexedDbDeviceIdentityStore implements DeviceIdentityStore {
       return await new Promise((resolve, reject) => {
         const transaction = database.transaction(STORE_NAME, 'readonly');
         const request = transaction.objectStore(STORE_NAME).get(key);
+        let value: string | null = null;
         request.onsuccess = () => {
-          const value = request.result?.value;
-          resolve(typeof value === 'string' ? value : null);
+          const record = request.result as { key: string; value: unknown } | undefined;
+          if (record !== undefined) {
+            if (typeof record.value !== 'string') {
+              reject(new Error('Stored device identity record is malformed.'));
+              transaction.abort();
+              return;
+            }
+            value = record.value;
+          }
         };
-        request.onerror = () => reject(request.error ?? new Error('Unable to read device identity.'));
+        transaction.oncomplete = () => resolve(value);
+        transaction.onerror = () => reject(transaction.error ?? new Error('Unable to read device identity.'));
         transaction.onabort = () => reject(transaction.error ?? new Error('Device identity read was aborted.'));
       });
     } finally {
@@ -49,11 +58,52 @@ export class IndexedDbDeviceIdentityStore implements DeviceIdentityStore {
     const database = await openIdentityDatabase();
     try {
       await new Promise<void>((resolve, reject) => {
-        const transaction = database.transaction(STORE_NAME, 'readwrite', { durability: 'strict' });
+        const transaction = database.transaction(STORE_NAME, 'readwrite');
         transaction.objectStore(STORE_NAME).put({ key, value });
         transaction.oncomplete = () => resolve();
         transaction.onerror = () => reject(transaction.error ?? new Error('Unable to write device identity.'));
         transaction.onabort = () => reject(transaction.error ?? new Error('Device identity write was aborted.'));
+      });
+    } finally {
+      database.close();
+    }
+  }
+
+  /**
+   * The read and first write happen in one readwrite transaction. IndexedDB
+   * serializes overlapping readwrite transactions for this object store, so
+   * two tabs racing on first launch receive the same persisted device ID.
+   */
+  async getOrCreate(key: string, create: IdFactory): Promise<string> {
+    const database = await openIdentityDatabase();
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        const transaction = database.transaction(STORE_NAME, 'readwrite');
+        const store = transaction.objectStore(STORE_NAME);
+        const request = store.get(key);
+        let value: string | null = null;
+
+        request.onsuccess = () => {
+          const record = request.result as { key: string; value: unknown } | undefined;
+          if (record !== undefined) {
+            if (typeof record.value !== 'string') {
+              reject(new Error('Stored device identity record is malformed.'));
+              transaction.abort();
+              return;
+            }
+            value = record.value;
+            return;
+          }
+          value = create();
+          store.put({ key, value });
+        };
+
+        transaction.oncomplete = () => {
+          if (value === null) reject(new Error('Device identity transaction completed without a value.'));
+          else resolve(value);
+        };
+        transaction.onerror = () => reject(transaction.error ?? new Error('Unable to create device identity.'));
+        transaction.onabort = () => reject(transaction.error ?? new Error('Device identity transaction was aborted.'));
       });
     } finally {
       database.close();
