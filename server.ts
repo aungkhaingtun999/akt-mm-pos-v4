@@ -2457,6 +2457,10 @@ export async function startServer() {
         const expense = projected.expenses.find((item) => item.id === change.aggregateId);
         return expense ? { ...change, payload: expense } : null;
       }
+      if (change.aggregateType === 'held_ticket') {
+        const ticket = projected.heldTickets.find((item) => item.id === change.aggregateId);
+        return ticket ? { ...change, payload: ticket } : null;
+      }
       if (change.aggregateType === 'shift') {
         const shift = projected.shifts.find((item) => item.id === change.aggregateId);
         return shift ? { ...change, payload: shift } : null;
@@ -2479,7 +2483,7 @@ export async function startServer() {
       nextCursor: page.nextCursor,
       latestRevision: page.latestRevision,
       hasMore: page.hasMore,
-      supportedAggregates: ['order', 'product', 'stock_movement', 'customer', 'shift', 'table', 'approval_request', 'customer_credit', 'expense'],
+      supportedAggregates: ['order', 'product', 'stock_movement', 'customer', 'shift', 'table', 'approval_request', 'customer_credit', 'expense', 'held_ticket'],
     });
   });
 
