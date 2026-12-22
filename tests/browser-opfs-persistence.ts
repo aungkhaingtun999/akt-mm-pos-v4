@@ -8,6 +8,9 @@ import {
   getLocalRecord,
   initializeLocalPosSchema,
   listPendingSyncEvents,
+  listPendingSyncEventsForIdentity,
+  claimPendingSyncEvents,
+  acknowledgeLocalSyncEventForIdentity,
 } from '../src/lib/local-pos-database.ts';
 import type { SyncEvent } from '../src/lib/offline-sync-contract.ts';
 import { acknowledgePendingOfflineCheckout, listPendingOfflineCheckouts, queuePendingOfflineCheckout } from '../src/lib/offline-checkout.ts';
@@ -199,6 +202,54 @@ async function run(): Promise<void> {
     if (!changedPayloadConflict) throw new Error('Idempotent retry accepted a changed payload.');
     const afterConflict = await getLocalRecord(clients[0]!, retryEvent.tenantId, 'order', retryEvent.aggregateId);
     if (afterConflict?.localRevision !== 1) throw new Error('Conflicting retry changed the aggregate revision.');
+
+    stage = 'verifying actor-scoped outbox isolation on a shared tenant/device database';
+    const sameDeviceCashier = await createTenantDatabaseIdentity(
+      { id: 'browser-test-cashier-shared-device', role: 'cashier', tenantId: identities[0]!.tenantId },
+      identities[0]!.deviceId,
+    );
+    const actorAEvent: SyncEvent<{ marker: string }> = {
+      eventId: '123e4567-e89b-42d3-a456-426614174030',
+      tenantId: identities[0]!.tenantId, deviceId: identities[0]!.deviceId,
+      actorId: identities[0]!.actorId, aggregateType: 'customer', aggregateId: 'actor-a-customer',
+      operation: 'create', baseRevision: 0, occurredAt: '2026-12-22T00:05:00.000Z',
+      payload: { marker: 'owner-private-pending' },
+    };
+    const actorBEvent: SyncEvent<{ marker: string }> = {
+      ...actorAEvent, eventId: '123e4567-e89b-42d3-a456-426614174031',
+      actorId: sameDeviceCashier.actorId, aggregateId: 'actor-b-customer',
+      payload: { marker: 'cashier-private-pending' },
+    };
+    await commitLocalMutation(clients[0]!, identities[0]!, actorAEvent);
+    await commitLocalMutation(clients[0]!, sameDeviceCashier, actorBEvent);
+    const ownerVisible = await listPendingSyncEventsForIdentity(clients[0]!, identities[0]!);
+    const cashierVisible = await listPendingSyncEventsForIdentity(clients[0]!, sameDeviceCashier);
+    if (ownerVisible.some((event) => event.eventId === actorBEvent.eventId) ||
+        cashierVisible.some((event) => event.eventId === actorAEvent.eventId)) {
+      throw new Error('Actor-scoped outbox listing exposed another actor pending event.');
+    }
+    const ownerClaim = await claimPendingSyncEvents(clients[0]!, identities[0]!, '2026-12-22T00:06:00.000Z');
+    if (ownerClaim.length !== 1 || ownerClaim[0]?.eventId !== actorAEvent.eventId) {
+      throw new Error('Actor-scoped claim included another actor or omitted the current actor event.');
+    }
+    const cashierStillPending = await listPendingSyncEventsForIdentity(clients[0]!, sameDeviceCashier);
+    if (cashierStillPending.length !== 1 || cashierStillPending[0]?.eventId !== actorBEvent.eventId) {
+      throw new Error('Claiming one actor event changed another actor pending event.');
+    }
+    let crossActorAckRejected = false;
+    try {
+      await acknowledgeLocalSyncEventForIdentity(clients[0]!, identities[0]!, {
+        eventId: actorBEvent.eventId, tenantId: actorBEvent.tenantId, acceptedRevision: 1,
+      });
+    } catch { crossActorAckRejected = true; }
+    if (!crossActorAckRejected) throw new Error('Actor A acknowledged Actor B pending event.');
+    await acknowledgeLocalSyncEventForIdentity(clients[0]!, identities[0]!, {
+      eventId: actorAEvent.eventId, tenantId: actorAEvent.tenantId, acceptedRevision: 1,
+    });
+    const cashierAfterOwnerAck = await listPendingSyncEventsForIdentity(clients[0]!, sameDeviceCashier);
+    if (cashierAfterOwnerAck.length !== 1 || cashierAfterOwnerAck[0]?.eventId !== actorBEvent.eventId) {
+      throw new Error('Acknowledging Actor A event altered Actor B pending event.');
+    }
 
     stage = 'verifying durable pending offline checkout queue integration';
     const offlineCheckoutRequest = {
