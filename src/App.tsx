@@ -1016,7 +1016,7 @@ export default function App() {
         if (pending.command.commandType === 'customer_create') {
           endpoint = '/api/customers';
           body = pending.command.customer as unknown as Record<string, unknown>;
-        } else if (pending.command.commandType === 'customer_update') {
+        } else if (queuedCommand.commandType === 'customer_update') {
           endpoint = `/api/customers/${encodeURIComponent(pending.command.customerId)}`;
           method = 'PATCH';
           body = pending.command.patch as Record<string, unknown>;
@@ -1377,12 +1377,13 @@ export default function App() {
           active.identity.actorId !== authUser.id) throw error;
       await queuePendingOfflineCustomerCommand(active.client, active.identity, pending);
       setPendingOfflineCustomerCommands(await listPendingOfflineCustomerCommands(active.client, active.identity));
-      if (pending.command.commandType === 'customer_create') {
+      const queuedCommand = pending.command;
+      if (queuedCommand.commandType === 'customer_create') {
         const customer: Customer = {
           id: pending.aggregateId,
-          ...pending.command.customer,
+          ...queuedCommand.customer,
           loyaltyPoints: 0, totalSpentMmk: 0, visitCount: 0,
-          creditBalanceMmk: pending.command.customer.creditBalanceMmk || 0,
+          creditBalanceMmk: queuedCommand.customer.creditBalanceMmk || 0,
           createdAt: pending.occurredAt,
         };
         setData((previous) => previous ? {
@@ -1393,15 +1394,16 @@ export default function App() {
         setData((previous) => previous ? {
           ...previous,
           customers: previous.customers.map((item) =>
-            item.id === pending.command.customerId ? { ...item, ...pending.command.patch } : item
+            item.id === queuedCommand.customerId ? { ...item, ...queuedCommand.patch } : item
           ),
         } : previous);
       } else {
         setData((previous) => {
           if (!previous) return previous;
-          const customer = previous.customers.find((item) => item.id === pending.command.customerId);
+          const customer = previous.customers.find((item) => item.id === queuedCommand.customerId);
           if (!customer) return previous;
-          const tx = pending.command.transaction;
+          const tx = queuedCommand.commandType === 'customer_credit' ? queuedCommand.transaction : null;
+          if (!tx) return previous;
           const delta = tx.type === 'repayment' ? -tx.amountMmk :
             tx.type === 'credit_sale' ? tx.amountMmk : (tx.deltaSign === -1 ? -tx.amountMmk : tx.amountMmk);
           const balance = Math.max(0, customer.creditBalanceMmk + delta);
