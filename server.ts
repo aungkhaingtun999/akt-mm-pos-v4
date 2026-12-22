@@ -5225,12 +5225,41 @@ export async function startServer() {
       notes?: string;
       creditBalanceMmk?: number;
       creditLimitMmk?: number;
+      syncEventId?: string;
     };
     if (!body.tenantId || !body.name?.trim() || !body.phone?.trim()) {
       res.status(400).json({ error: 'Customer name and phone are required.' });
       return;
     }
     if (!assertTenantAccess(auth, body.tenantId, res)) return;
+    const syncEventId = body.syncEventId?.trim();
+    let requestFingerprint: string | undefined;
+    if (syncEventId) {
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(syncEventId)) {
+        res.status(400).json({ error: 'Sync event ID must be a UUID.' }); return;
+      }
+      requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+        tenantId: body.tenantId, name: body.name.trim(), phone: body.phone.trim(),
+        address: body.address?.trim() || undefined, email: body.email?.trim() || undefined,
+        notes: body.notes?.trim() || undefined, creditBalanceMmk: body.creditBalanceMmk || 0,
+        creditLimitMmk: body.creditLimitMmk,
+      })).digest('hex');
+      const previous = (db.tenantSyncChanges || []).find((change) =>
+        change.tenantId === body.tenantId && change.eventId === syncEventId && change.aggregateType === 'customer'
+      );
+      if (previous) {
+        if (previous.actorId !== auth.id || previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Customer sync event ID was already used with different details or actor.' }); return;
+        }
+        const existingCustomer = db.customers.find((item) => item.id === previous.aggregateId);
+        if (!existingCustomer) { res.status(409).json({ error: 'Previously accepted customer is unavailable.' }); return; }
+        res.status(200).json({
+          customer: existingCustomer, idempotentReplay: true,
+          syncReceipt: { eventId: syncEventId, tenantId: body.tenantId, acceptedRevision: previous.revision },
+        });
+        return;
+      }
+    }
     const initCredit = Math.max(0, Math.round(body.creditBalanceMmk || 0));
     const customer: Customer = {
       id: `cust_${Date.now()}`,
@@ -5251,8 +5280,9 @@ export async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.customers.unshift(customer);
+    let openingCredit: CreditTransaction | undefined;
     if (initCredit > 0) {
-      db.creditTransactions.unshift({
+      openingCredit = {
         id: `ct_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         tenantId: body.tenantId,
         customerId: customer.id,
@@ -5263,10 +5293,26 @@ export async function startServer() {
         note: 'Opening customer credit balance',
         recordedBy: auth.name,
         createdAt: new Date().toISOString(),
+      };
+      db.creditTransactions.unshift(openingCredit);
+    }
+    let syncReceipt: { eventId: string; tenantId: string; acceptedRevision: number } | undefined;
+    if (syncEventId && requestFingerprint) {
+      const accepted = appendTenantSyncChange(db, {
+        tenantId: body.tenantId, eventId: syncEventId, aggregateType: 'customer',
+        aggregateId: customer.id, operation: 'create', actorId: auth.id, actorRole: auth.role,
+        occurredAt: customer.createdAt, payload: customer, payloadFingerprint: requestFingerprint,
+      });
+      syncReceipt = { eventId: syncEventId, tenantId: body.tenantId, acceptedRevision: accepted.revision };
+      if (openingCredit) appendTenantSyncChange(db, {
+        tenantId: body.tenantId, eventId: `${syncEventId}:opening-credit`,
+        aggregateType: 'customer_credit', aggregateId: openingCredit.id, operation: 'create',
+        actorId: auth.id, actorRole: auth.role, occurredAt: openingCredit.createdAt,
+        payload: openingCredit, payloadFingerprint: `${requestFingerprint}:opening-credit`,
       });
     }
     saveDb(db);
-    res.status(201).json({ customer });
+    res.status(201).json({ customer, ...(syncReceipt ? { syncReceipt } : {}) });
   });
 
   app.patch('/api/customers/:id', (req: AuthenticatedRequest, res) => {
