@@ -304,7 +304,8 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
       request?: { id?: string; status?: string };
       syncReceipt?: { eventId?: string; tenantId?: string; acceptedRevision?: number };
     };
-    assert.ok(approvalResult.request?.id, 'Maker approval request must be persisted.');
+    const approvalId = approvalResult.request?.id;
+    assert.ok(approvalId, 'Maker approval request must be persisted.');
     assert.equal(approvalResult.syncReceipt?.tenantId, tenantA.id);
     assert.ok((approvalResult.syncReceipt?.acceptedRevision || 0) > beforeApprovalRevision);
 
@@ -317,11 +318,11 @@ test('HTTP checkout replay is tenant-scoped and does not mutate data on a foreig
       changes?: Array<{ aggregateType: string; aggregateId: string; payload?: { makerId?: string } }>;
     };
     assert.ok(checkerFeed.changes?.some((change) =>
-      change.aggregateType === 'approval_request' && change.aggregateId === approvalResult.request!.id
+      change.aggregateType === 'approval_request' && change.aggregateId === approvalId
     ), 'Authorized Checker must receive the maker approval request through downsync.');
 
     const approvalReviewResponse = await fetch(
-      `${baseUrl}/api/inventory-approvals/${encodeURIComponent(approvalResult.request.id)}/review`,
+      `${baseUrl}/api/inventory-approvals/${encodeURIComponent(approvalId)}/review`,
       {
         method: 'POST',
         headers: { authorization: `Bearer ${checkerToken}`, 'content-type': 'application/json' },
