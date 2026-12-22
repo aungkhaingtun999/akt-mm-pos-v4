@@ -173,7 +173,7 @@ export async function recordPendingOfflineCheckoutSyncError(
     }
 
     const rows = await client.select<Record<string, unknown>>(
-      `SELECT payload_json FROM local_pending_records
+      `SELECT payload_json, local_revision FROM local_pending_records
        WHERE tenant_id = ? AND device_id = ? AND actor_id = ?
          AND aggregate_type = 'order' AND aggregate_id = ?`,
       [identity.tenantId, identity.deviceId, identity.actorId, checkoutRequestId],
@@ -362,13 +362,13 @@ export async function acknowledgePendingOfflineCheckout(
     await client.exec(
       `INSERT INTO local_pos_records
         (tenant_id, aggregate_type, aggregate_id, payload_json, local_revision, is_deleted, updated_at)
-       VALUES (?, 'order', ?, ?, 1, 0, ?)
+       VALUES (?, 'order', ?, ?, ?, 0, ?)
        ON CONFLICT (tenant_id, aggregate_type, aggregate_id) DO UPDATE SET
          payload_json = excluded.payload_json,
          local_revision = local_pos_records.local_revision + 1,
          is_deleted = 0,
          updated_at = excluded.updated_at`,
-      [identity.tenantId, checkoutRequestId, JSON.stringify(syncedPayload), syncedAt],
+      [identity.tenantId, checkoutRequestId, JSON.stringify(syncedPayload), Number(record.local_revision) + 1, syncedAt],
     );
     await client.exec(
       `DELETE FROM local_pending_records
