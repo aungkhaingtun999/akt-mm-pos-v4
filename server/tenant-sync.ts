@@ -41,7 +41,11 @@ export function appendTenantSyncChange(
     return existing;
   }
 
-  const revision = (db.tenantSyncRevisions[input.tenantId] || 0) + 1;
+  const currentRevision = db.tenantSyncRevisions[input.tenantId] ?? 0;
+  if (!Number.isSafeInteger(currentRevision) || currentRevision < 0) {
+    throw new Error('Stored tenant sync revision is invalid.');
+  }
+  const revision = currentRevision + 1;
   if (!Number.isSafeInteger(revision)) throw new Error('Tenant sync revision is out of range.');
   const change: TenantSyncChange = {
     tenantId: input.tenantId,
