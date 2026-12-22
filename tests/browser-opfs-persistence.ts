@@ -210,15 +210,15 @@ async function run(): Promise<void> {
       identities[0]!.deviceId,
     );
     const actorAEvent: SyncEvent<{ marker: string }> = {
-      eventId: '123e4567-e89b-42d3-a456-426614174030',
+      eventId: crypto.randomUUID(),
       tenantId: identities[0]!.tenantId, deviceId: identities[0]!.deviceId,
-      actorId: identities[0]!.actorId, aggregateType: 'customer', aggregateId: 'actor-a-customer',
+      actorId: identities[0]!.actorId, aggregateType: 'customer', aggregateId: `actor-a-customer-${crypto.randomUUID()}`,
       operation: 'create', baseRevision: 0, occurredAt: '2026-12-22T00:05:00.000Z',
       payload: { marker: 'owner-private-pending' },
     };
     const actorBEvent: SyncEvent<{ marker: string }> = {
-      ...actorAEvent, eventId: '123e4567-e89b-42d3-a456-426614174031',
-      actorId: sameDeviceCashier.actorId, aggregateId: 'actor-b-customer',
+      ...actorAEvent, eventId: crypto.randomUUID(),
+      actorId: sameDeviceCashier.actorId, aggregateId: `actor-b-customer-${crypto.randomUUID()}`,
       payload: { marker: 'cashier-private-pending' },
     };
     await commitLocalMutation(clients[0]!, identities[0]!, actorAEvent);
