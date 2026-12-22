@@ -5245,11 +5245,11 @@ export async function startServer() {
         creditLimitMmk: body.creditLimitMmk,
       })).digest('hex');
       const previous = (db.tenantSyncChanges || []).find((change) =>
-        change.tenantId === body.tenantId && change.eventId === syncEventId && change.aggregateType === 'customer'
+        change.tenantId === body.tenantId && change.eventId === syncEventId
       );
       if (previous) {
-        if (previous.actorId !== auth.id || previous.payloadFingerprint !== requestFingerprint) {
-          res.status(409).json({ error: 'Customer sync event ID was already used with different details or actor.' }); return;
+        if (previous.aggregateType !== 'customer' || previous.actorId !== auth.id || previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Customer sync event ID was already used with a different domain, details, or actor.' }); return;
         }
         const existingCustomer = db.customers.find((item) => item.id === previous.aggregateId);
         if (!existingCustomer) { res.status(409).json({ error: 'Previously accepted customer is unavailable.' }); return; }
@@ -5341,12 +5341,12 @@ export async function startServer() {
         customerId: customer.id, tenantId: customer.tenantId, patch,
       })).digest('hex');
       const previous = (db.tenantSyncChanges || []).find((change) =>
-        change.tenantId === customer.tenantId && change.eventId === syncEventId && change.aggregateType === 'customer'
+        change.tenantId === customer.tenantId && change.eventId === syncEventId
       );
       if (previous) {
-        if (previous.actorId !== auth.id || previous.aggregateId !== customer.id ||
+        if (previous.aggregateType !== 'customer' || previous.actorId !== auth.id || previous.aggregateId !== customer.id ||
             previous.payloadFingerprint !== requestFingerprint) {
-          res.status(409).json({ error: 'Customer update sync event ID was already used with different details or actor.' }); return;
+          res.status(409).json({ error: 'Customer update sync event ID was already used with a different domain, details, or actor.' }); return;
         }
         const currentCustomer = db.customers.find((item) => item.id === customer.id);
         if (!currentCustomer) { res.status(409).json({ error: 'Previously updated customer is unavailable.' }); return; }
@@ -5421,12 +5421,11 @@ export async function startServer() {
         paymentChannel: body.paymentChannel || 'cash', note: body.note?.trim() || '',
       })).digest('hex');
       const previous = (db.tenantSyncChanges || []).find((change) =>
-        change.tenantId === customer.tenantId && change.eventId === syncEventId &&
-        change.aggregateType === 'customer_credit'
+        change.tenantId === customer.tenantId && change.eventId === syncEventId
       );
       if (previous) {
-        if (previous.actorId !== auth.id || previous.payloadFingerprint !== requestFingerprint) {
-          res.status(409).json({ error: 'Credit sync event ID was already used with different details or actor.' }); return;
+        if (previous.aggregateType !== 'customer_credit' || previous.actorId !== auth.id || previous.aggregateId === customer.id || previous.payloadFingerprint !== requestFingerprint) {
+          res.status(409).json({ error: 'Credit sync event ID was already used with a different domain, details, or actor.' }); return;
         }
         const transaction = db.creditTransactions.find((item) => item.id === previous.aggregateId);
         if (!transaction) { res.status(409).json({ error: 'Previously accepted credit transaction is unavailable.' }); return; }
