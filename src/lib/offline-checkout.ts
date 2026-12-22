@@ -1,7 +1,7 @@
 import type { PaymentMethod, SelectedModifier } from '../types/pos.ts';
 import type { TenantDatabaseIdentity } from './tenant-device-identity.ts';
 import type { SyncEvent, SyncReceipt } from './offline-sync-contract.ts';
-import { commitLocalMutationIdempotent, getLocalRecord, listPendingSyncEvents } from './local-pos-database.ts';
+import { commitLocalMutationIdempotent, getLocalRecord, getLocalPendingRecord, listPendingSyncEventsForIdentity } from './local-pos-database.ts';
 import type { OpfsSqliteWorkerClient } from './opfs-sqlite-worker-client.ts';
 
 export interface OfflineCheckoutRequest {
@@ -173,9 +173,10 @@ export async function recordPendingOfflineCheckoutSyncError(
     }
 
     const rows = await client.select<Record<string, unknown>>(
-      `SELECT payload_json FROM local_pos_records
-       WHERE tenant_id = ? AND aggregate_type = 'order' AND aggregate_id = ?`,
-      [identity.tenantId, checkoutRequestId],
+      `SELECT payload_json FROM local_pending_records
+       WHERE tenant_id = ? AND device_id = ? AND actor_id = ?
+         AND aggregate_type = 'order' AND aggregate_id = ?`,
+      [identity.tenantId, identity.deviceId, identity.actorId, checkoutRequestId],
     );
     const row = rows[0];
     if (!row || typeof row.payload_json !== 'string') throw new Error('Pending checkout local record is missing.');
@@ -193,9 +194,11 @@ export async function recordPendingOfflineCheckoutSyncError(
       lastSyncError: { status: failure.status, message, detectedAt },
     };
     await client.exec(
-      `UPDATE local_pos_records SET payload_json = ?, local_revision = local_revision + 1, updated_at = ?
-       WHERE tenant_id = ? AND aggregate_type = 'order' AND aggregate_id = ?`,
-      [JSON.stringify(updated), detectedAt, identity.tenantId, checkoutRequestId],
+      `UPDATE local_pending_records
+       SET payload_json = ?, local_revision = local_revision + 1, updated_at = ?
+       WHERE tenant_id = ? AND device_id = ? AND actor_id = ?
+         AND aggregate_type = 'order' AND aggregate_id = ?`,
+      [JSON.stringify(updated), detectedAt, identity.tenantId, identity.deviceId, identity.actorId, checkoutRequestId],
     );
     await client.exec('COMMIT');
   } catch (error) {
@@ -218,15 +221,14 @@ export async function queuePendingOfflineCheckout(
 
 /** List only this authenticated actor's pending checkout intents on this tenant/device DB. */
 export async function listPendingOfflineCheckouts(client: OpfsSqliteWorkerClient, identity: TenantDatabaseIdentity, limit = 1000): Promise<PendingOfflineCheckout[]> {
-  const events = await listPendingSyncEvents<PendingOfflineCheckout>(client, identity.tenantId, limit);
+  const events = await listPendingSyncEventsForIdentity<PendingOfflineCheckout>(client, identity, limit);
   const scopedEvents = events.filter((event) =>
-    event.actorId === identity.actorId && event.deviceId === identity.deviceId &&
     event.aggregateType === 'order' && event.operation === 'create'
   );
   // Read the aggregate payload, not the immutable outbox event payload. Sync
   // failure metadata belongs to the local record and must not alter retry identity.
   const records = await Promise.all(scopedEvents.map((event) =>
-    getLocalRecord<PendingOfflineCheckout>(client, identity.tenantId, 'order', event.aggregateId)
+    getLocalPendingRecord<PendingOfflineCheckout>(client, identity, 'order', event.aggregateId)
   ));
   return records.map((record) => record?.payload).filter((payload): payload is PendingOfflineCheckout => {
     if (!payload) return false;
@@ -295,12 +297,31 @@ export async function acknowledgePendingOfflineCheckout(
     }
 
     const recordRows = await client.select<Record<string, unknown>>(
-      `SELECT payload_json FROM local_pos_records
-       WHERE tenant_id = ? AND aggregate_type = 'order' AND aggregate_id = ?`,
-      [identity.tenantId, checkoutRequestId],
+      `SELECT payload_json FROM local_pending_records
+       WHERE tenant_id = ? AND device_id = ? AND actor_id = ?
+         AND aggregate_type = 'order' AND aggregate_id = ?`,
+      [identity.tenantId, identity.deviceId, identity.actorId, checkoutRequestId],
     );
     const record = recordRows[0];
     if (!record || typeof record.payload_json !== 'string') {
+      if (outbox.status === 'acknowledged') {
+        const acceptedRows = await client.select<Record<string, unknown>>(
+          `SELECT payload_json FROM local_pos_records
+           WHERE tenant_id = ? AND aggregate_type = 'order' AND aggregate_id = ?`,
+          [identity.tenantId, checkoutRequestId],
+        );
+        const accepted = acceptedRows[0];
+        if (accepted && typeof accepted.payload_json === 'string') {
+          const acceptedPayload = JSON.parse(accepted.payload_json) as Record<string, unknown>;
+          if (acceptedPayload.status === 'synced' && acceptedPayload.serverOrderId === order.id &&
+              acceptedPayload.serverDisplayId === order.displayId &&
+              Number(acceptedPayload.serverTotalMmk) === order.totalMmk &&
+              Number(outbox.acknowledged_revision) === receipt.acceptedRevision) {
+            await client.exec('COMMIT');
+            return;
+          }
+        }
+      }
       throw new Error('Pending checkout local record is missing.');
     }
     let currentPayload: Record<string, unknown>;
@@ -339,10 +360,21 @@ export async function acknowledgePendingOfflineCheckout(
       serverTotalMmk: order.totalMmk,
     };
     await client.exec(
-      `UPDATE local_pos_records
-       SET payload_json = ?, local_revision = local_revision + 1, updated_at = ?
-       WHERE tenant_id = ? AND aggregate_type = 'order' AND aggregate_id = ?`,
-      [JSON.stringify(syncedPayload), syncedAt, identity.tenantId, checkoutRequestId],
+      `INSERT INTO local_pos_records
+        (tenant_id, aggregate_type, aggregate_id, payload_json, local_revision, is_deleted, updated_at)
+       VALUES (?, 'order', ?, ?, 1, 0, ?)
+       ON CONFLICT (tenant_id, aggregate_type, aggregate_id) DO UPDATE SET
+         payload_json = excluded.payload_json,
+         local_revision = local_pos_records.local_revision + 1,
+         is_deleted = 0,
+         updated_at = excluded.updated_at`,
+      [identity.tenantId, checkoutRequestId, JSON.stringify(syncedPayload), syncedAt],
+    );
+    await client.exec(
+      `DELETE FROM local_pending_records
+       WHERE tenant_id = ? AND device_id = ? AND actor_id = ?
+         AND aggregate_type = 'order' AND aggregate_id = ?`,
+      [identity.tenantId, identity.deviceId, identity.actorId, checkoutRequestId],
     );
     await client.exec(
       `UPDATE local_sync_outbox
