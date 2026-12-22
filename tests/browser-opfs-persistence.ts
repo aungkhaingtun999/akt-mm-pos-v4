@@ -6,6 +6,7 @@ import {
   commitLocalMutation,
   commitLocalMutationIdempotent,
   getLocalRecord,
+  getLocalPendingRecord,
   initializeLocalPosSchema,
   listPendingSyncEvents,
   listPendingSyncEventsForIdentity,
@@ -119,14 +120,14 @@ async function run(): Promise<void> {
       payload: { displayId: 'BROWSER-TEST-001', totalMmk: 12500 },
     };
 
-    let localOrder = await getLocalRecord<{ displayId: string; totalMmk: number }>(
-      clients[0]!, orderEvent.tenantId, 'order', orderEvent.aggregateId,
+    let localOrder = await getLocalPendingRecord<{ displayId: string; totalMmk: number }>(
+      clients[0]!, identities[0]!, 'order', orderEvent.aggregateId,
     );
     const hadLocalOrder = Boolean(localOrder);
     if (!localOrder) {
       await commitLocalMutation(clients[0]!, identities[0]!, orderEvent);
-      localOrder = await getLocalRecord<{ displayId: string; totalMmk: number }>(
-        clients[0]!, orderEvent.tenantId, 'order', orderEvent.aggregateId,
+      localOrder = await getLocalPendingRecord<{ displayId: string; totalMmk: number }>(
+        clients[0]!, identities[0]!, 'order', orderEvent.aggregateId,
       );
     }
     if (!localOrder || localOrder.payload.displayId !== orderEvent.payload.displayId ||
@@ -180,7 +181,7 @@ async function run(): Promise<void> {
     };
     await commitLocalMutationIdempotent(clients[0]!, identities[0]!, retryEvent);
     await commitLocalMutationIdempotent(clients[0]!, identities[0]!, retryEvent);
-    const retryRecord = await getLocalRecord<{ displayId: string; totalMmk: number }>(clients[0]!, retryEvent.tenantId, 'order', retryEvent.aggregateId);
+    const retryRecord = await getLocalPendingRecord<{ displayId: string; totalMmk: number }>(clients[0]!, identities[0]!, 'order', retryEvent.aggregateId);
     if (retryRecord?.localRevision !== 1 || retryRecord.payload.totalMmk !== 25000) {
       throw new Error('Exact idempotent retry changed the local aggregate or revision.');
     }
@@ -222,6 +223,16 @@ async function run(): Promise<void> {
     };
     await commitLocalMutation(clients[0]!, identities[0]!, actorAEvent);
     await commitLocalMutation(clients[0]!, sameDeviceCashier, actorBEvent);
+    const ownerPrivateRecord = await getLocalPendingRecord(clients[0]!, identities[0]!, 'customer', actorAEvent.aggregateId);
+    const cashierPrivateRecord = await getLocalPendingRecord(clients[0]!, sameDeviceCashier, 'customer', actorBEvent.aggregateId);
+    const crossActorRecord = await getLocalPendingRecord(clients[0]!, identities[0]!, 'customer', actorBEvent.aggregateId);
+    const sharedUnacceptedA = await getLocalRecord(clients[0]!, identities[0]!.tenantId, 'customer', actorAEvent.aggregateId);
+    const sharedUnacceptedB = await getLocalRecord(clients[0]!, identities[0]!.tenantId, 'customer', actorBEvent.aggregateId);
+    if (ownerPrivateRecord?.payload.marker !== 'owner-private-pending' ||
+        cashierPrivateRecord?.payload.marker !== 'cashier-private-pending' ||
+        crossActorRecord || sharedUnacceptedA || sharedUnacceptedB) {
+      throw new Error('Private pending records leaked across actors or into the shared accepted-data table.');
+    }
     const ownerVisible = await listPendingSyncEventsForIdentity(clients[0]!, identities[0]!);
     const cashierVisible = await listPendingSyncEventsForIdentity(clients[0]!, sameDeviceCashier);
     if (ownerVisible.some((event) => event.eventId === actorBEvent.eventId) ||
@@ -267,9 +278,9 @@ async function run(): Promise<void> {
     await queuePendingOfflineCheckout(
       clients[0]!, identities[0]!, offlineCheckoutRequest, '2026-12-22T00:03:00.000Z',
     );
-    const queuedRecord = await getLocalRecord<{
+    const queuedRecord = await getLocalPendingRecord<{
       kind: string; status: string; checkoutRequestId: string;
-    }>(clients[0]!, identities[0]!.tenantId, 'order', offlineCheckoutRequest.checkoutRequestId);
+    }>(clients[0]!, identities[0]!, 'order', offlineCheckoutRequest.checkoutRequestId);
     const queuedRows = await clients[0]!.select<{ event_id: string; status: string }>(
       'SELECT event_id, status FROM local_sync_outbox WHERE event_id = ?',
       [offlineCheckoutRequest.checkoutRequestId],
