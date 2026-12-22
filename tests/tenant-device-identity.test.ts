@@ -10,6 +10,13 @@ class MemoryIdentityStore implements DeviceIdentityStore {
   readonly values = new Map<string, string>();
   async get(key: string): Promise<string | null> { return this.values.get(key) ?? null; }
   async put(key: string, value: string): Promise<void> { this.values.set(key, value); }
+  async getOrCreate(key: string, create: () => string): Promise<string> {
+    const existing = this.values.get(key);
+    if (existing !== undefined) return existing;
+    const value = create();
+    this.values.set(key, value);
+    return value;
+  }
 }
 
 const deviceA = '123e4567-e89b-42d3-a456-426614174000';
@@ -22,6 +29,18 @@ test('creates a durable device ID once and reuses it on later logins', async () 
   const second = await getOrCreateDeviceId(store, () => { generated += 1; return deviceB; });
   assert.equal(first, deviceA);
   assert.equal(second, deviceA);
+  assert.equal(generated, 1);
+});
+
+
+test('uses one atomic identity when multiple first-run callers race', async () => {
+  const store = new MemoryIdentityStore();
+  let generated = 0;
+  const [first, second] = await Promise.all([
+    getOrCreateDeviceId(store, () => { generated += 1; return deviceA; }),
+    getOrCreateDeviceId(store, () => { generated += 1; return deviceB; }),
+  ]);
+  assert.equal(first, second);
   assert.equal(generated, 1);
 });
 
