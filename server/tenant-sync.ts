@@ -28,7 +28,18 @@ export function appendTenantSyncChange(
   const existing = db.tenantSyncChanges.find(
     (change) => change.tenantId === input.tenantId && change.eventId === input.eventId,
   );
-  if (existing) return existing;
+  if (existing) {
+    const exactRetry =
+      existing.aggregateType === input.aggregateType &&
+      existing.aggregateId === input.aggregateId &&
+      existing.operation === input.operation &&
+      existing.actorId === input.actorId &&
+      existing.actorRole === input.actorRole &&
+      existing.occurredAt === (input.occurredAt || existing.occurredAt) &&
+      JSON.stringify(existing.payload) === JSON.stringify(input.payload);
+    if (!exactRetry) throw new Error('Tenant sync event ID was reused with different accepted change data.');
+    return existing;
+  }
 
   const revision = (db.tenantSyncRevisions[input.tenantId] || 0) + 1;
   if (!Number.isSafeInteger(revision)) throw new Error('Tenant sync revision is out of range.');
@@ -66,7 +77,7 @@ export function readTenantSyncChanges(
     .filter((change) => change.tenantId === tenantId && change.revision > afterRevision)
     .sort((a, b) => a.revision - b.revision);
   const page = ordered.slice(0, limit);
-  const nextCursor = page.length ? page[page.length - 1]!.revision : afterRevision;
+  const nextCursor = page.length ? page[page.length - 1]!.revision : Math.max(afterRevision, latestRevision);
   return {
     changes: page.map((change) => structuredClone(change)),
     nextCursor,
