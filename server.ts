@@ -5902,7 +5902,12 @@ export async function startServer() {
       res.status(400).json({ error: 'You already have an open shift for this store. Another cashier may have their own active shift.' });
       return;
     }
-    const opening = Math.max(0, Math.round(body.openingCashMmk || 0));
+    const openingInput = body.openingCashMmk ?? 0;
+    if (typeof openingInput !== 'number' || !Number.isFinite(openingInput) || openingInput < 0) {
+      res.status(400).json({ error: 'Opening cash must be a finite non-negative MMK amount.' });
+      return;
+    }
+    const opening = Math.round(openingInput);
     const openedAt = new Date().toISOString();
     const newShift = {
       id: `shf_${crypto.randomUUID()}`,
@@ -5958,7 +5963,16 @@ export async function startServer() {
     }
     if (!assertTenantAccess(auth, shift.tenantId, res)) return;
     const body = req.body as { actualCashMmk?: number };
-    const actual = Math.max(0, Math.round(body.actualCashMmk ?? shift.expectedCashMmk));
+    const actualInput = body.actualCashMmk ?? shift.expectedCashMmk;
+    if (typeof actualInput !== 'number' || !Number.isFinite(actualInput) || actualInput < 0) {
+      res.status(400).json({ error: 'Closing cash count must be a finite non-negative MMK amount.' });
+      return;
+    }
+    if (typeof shift.expectedCashMmk !== 'number' || !Number.isFinite(shift.expectedCashMmk) || shift.expectedCashMmk < 0) {
+      res.status(409).json({ error: 'Stored expected cash is invalid. Manual reconciliation is required; the shift was not closed.' });
+      return;
+    }
+    const actual = Math.round(actualInput);
     if (shift.status === 'closed') {
       const previousClose = (db.tenantSyncChanges || [])
         .filter((change) => change.tenantId === shift.tenantId &&
